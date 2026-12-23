@@ -72,9 +72,8 @@ jobs:
         run: |
           TAG="v${BUILD_VERSION_NAME}"
           COMMIT_MSG="$(git log -1 --pretty=%s)"
+          NOTES=$(printf "自动构建版本 %s (build %s)\n\n更新内容：%s" "$TAG" "$BUILD_VERSION_CODE" "$COMMIT_MSG")
           gh release create "$TAG" "dist/DingDongJi-v${BUILD_VERSION_NAME}.apk" \
             --title "叮咚记 ${TAG}" \
-            --notes "自动构建版本 ${TAG} (build ${BUILD_VERSION_CODE})
-
-更新内容：${COMMIT_MSG}" \
+            --notes "$NOTES" \
             --latest || gh release upload "$TAG" "dist/DingDongJi-v${BUILD_VERSION_NAME}.apk" --clobber
