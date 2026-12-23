@@ -25,6 +25,19 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
+      - name: Restore fixed debug keystore (if configured in Secrets)
+        env:
+          KEYSTORE_B64: ${{ secrets.TASKBRAIN_DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            mkdir -p "$HOME/.android"
+            echo "$KEYSTORE_B64" | base64 --decode > "$HOME/.android/taskbrain-debug.jks"
+            echo "TASKBRAIN_KEYSTORE_PATH=$HOME/.android/taskbrain-debug.jks" >> "$GITHUB_ENV"
+            echo "Fixed debug keystore restored."
+          else
+            echo "No TASKBRAIN_DEBUG_KEYSTORE_B64 secret found; using ephemeral Gradle debug keystore."
+          fi
+
       - name: Build Debug APK
         run: gradle assembleDebug --stacktrace
 

@@ -14,11 +14,23 @@ android {
         applicationId = "com.hemon.taskbrain"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0.0"
+        versionCode = 2
+        versionName = "2.0.0"
 
         vectorDrawables {
             useSupportLibrary = true
+        }
+    }
+
+    signingConfigs {
+        getByName("debug") {
+            val fixedKsPath = System.getenv("TASKBRAIN_KEYSTORE_PATH")
+            if (!fixedKsPath.isNullOrBlank() && file(fixedKsPath).exists()) {
+                storeFile = file(fixedKsPath)
+                storePassword = System.getenv("TASKBRAIN_KEYSTORE_PASS") ?: "taskbrain_debug"
+                keyAlias = System.getenv("TASKBRAIN_KEY_ALIAS") ?: "taskbrain_debug"
+                keyPassword = System.getenv("TASKBRAIN_KEY_PASS") ?: "taskbrain_debug"
+            }
         }
     }
 
