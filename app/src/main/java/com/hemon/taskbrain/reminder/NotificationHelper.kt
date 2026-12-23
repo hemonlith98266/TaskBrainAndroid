@@ -1,0 +1,184 @@
+package com.hemon.taskbrain.reminder
+
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
+import android.os.Build
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
+import com.hemon.taskbrain.MainActivity
+import com.hemon.taskbrain.R
+import com.hemon.taskbrain.data.local.TaskEntity
+import com.hemon.taskbrain.util.TimeUtils
+
+/**
+ * 双通知渠道与死磕提醒通知构建器
+ * - channel_urgent（权重 >= 90）：强震动波形 + 系统闹钟铃声
+ * - channel_normal（权重 < 90）：常规高优横幅 + 默认提示音
+ */
+class NotificationHelper(private val context: Context) {
+
+    companion object {
+        const val CHANNEL_URGENT = "channel_urgent"
+        const val CHANNEL_NORMAL = "channel_normal"
+        const val EXTRA_TASK_ID = "extra_task_id"
+        const val EXTRA_ACTION_TYPE = "extra_action_type"
+
+        const val ACTION_DONE = "com.hemon.taskbrain.ACTION_DONE"
+        const val ACTION_SNOOZE_1H = "com.hemon.taskbrain.ACTION_SNOOZE_1H"
+        const val ACTION_SNOOZE_MORNING = "com.hemon.taskbrain.ACTION_SNOOZE_MORNING"
+    }
+
+    /** 初始化双通知渠道（应用启动时调用） */
+    fun ensureChannels() {
+        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
+        val urgentSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val urgentAudioAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+
+        val urgentChannel = NotificationChannel(
+            CHANNEL_URGENT,
+            context.getString(R.string.channel_urgent_name),
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = context.getString(R.string.channel_urgent_desc)
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0L, 450L, 180L, 450L, 180L, 600L)
+            setSound(urgentSound, urgentAudioAttrs)
+            lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+            setBypassDnd(true)
+        }
+
+        val normalChannel = NotificationChannel(
+            CHANNEL_NORMAL,
+            context.getString(R.string.channel_normal_name),
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = context.getString(R.string.channel_normal_desc)
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0L, 250L, 150L, 250L)
+            lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
+        }
+
+        manager.createNotificationChannel(urgentChannel)
+        manager.createNotificationChannel(normalChannel)
+    }
+
+    /** 检查是否已授予通知权限 */
+    fun hasNotificationPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            NotificationManagerCompat.from(context).areNotificationsEnabled()
+        }
+    }
+
+    /** 弹出任务提醒通知，附带 3 个纯本地 1ms 快捷操作按钮 */
+    fun showTaskNotification(task: TaskEntity, timezone: String) {
+        if (!hasNotificationPermission()) return
+        ensureChannels()
+
+        val channelId = if (task.weight >= 90) CHANNEL_URGENT else CHANNEL_NORMAL
+        val prefix = if (task.nagCount > 0) "⚠️第${task.nagCount}次催办 " else ""
+        val contentTitle = "$prefix[${task.weight}] ${task.title}"
+
+        val firstLine = if (task.nextAction.isNotBlank()) {
+            "▶ ${task.nextAction}"
+        } else {
+            "▶ 请立即处理该待办任务"
+        }
+
+        val metaParts = mutableListOf<String>()
+        if (task.snoozeCount > 0) metaParts.add("已顺延${task.snoozeCount}次")
+        if (task.dueAtMillis != null) {
+            metaParts.add("硬截止 ${TimeUtils.formatFriendly(task.dueAtMillis, timezone)}")
+        }
+        val bodyText = buildString {
+            append(firstLine)
+            if (metaParts.isNotEmpty()) {
+                append("\n")
+                append(metaParts.joinToString(" · "))
+            }
+            if (task.notes.isNotBlank()) {
+                append("\n")
+                append(task.notes.take(120))
+            }
+        }
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            putExtra(EXTRA_TASK_ID, task.id)
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            context,
+            notificationIdFor(task.id),
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val donePi = buildActionPendingIntent(task.id, ACTION_DONE, 1)
+        val snooze1hPi = buildActionPendingIntent(task.id, ACTION_SNOOZE_1H, 2)
+        val morningPi = buildActionPendingIntent(task.id, ACTION_SNOOZE_MORNING, 3)
+
+        val notification = NotificationCompat.Builder(context, channelId)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle(contentTitle)
+            .setContentText(firstLine)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
+            .setPriority(
+                if (task.weight >= 90) NotificationCompat.PRIORITY_MAX
+                else NotificationCompat.PRIORITY_HIGH
+            )
+            .setCategory(
+                if (task.weight >= 90) NotificationCompat.CATEGORY_ALARM
+                else NotificationCompat.CATEGORY_REMINDER
+            )
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(false)
+            .setContentIntent(openPendingIntent)
+            .addAction(0, "✅ 已完成", donePi)
+            .addAction(0, "⏰ +1小时", snooze1hPi)
+            .addAction(0, "☀️ 明早9:30", morningPi)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notificationIdFor(task.id), notification)
+        }
+    }
+
+    /** 立刻消除指定任务的通知 */
+    fun cancelNotification(taskId: Long) {
+        NotificationManagerCompat.from(context).cancel(notificationIdFor(taskId))
+    }
+
+    private fun buildActionPendingIntent(taskId: Long, action: String, slot: Int): PendingIntent {
+        val intent = Intent(context, NotificationActionReceiver::class.java).apply {
+            this.action = action
+            putExtra(EXTRA_TASK_ID, taskId)
+            putExtra(EXTRA_ACTION_TYPE, action)
+        }
+        val reqCode = ((taskId.toInt() and 0x0FFFFFFF) * 10) + slot
+        return PendingIntent.getBroadcast(
+            context,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun notificationIdFor(taskId: Long): Int = (taskId % Int.MAX_VALUE).toInt().coerceAtLeast(1)
+}

@@ -1,0 +1,39 @@
+package com.hemon.taskbrain.reminder
+
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import com.hemon.taskbrain.TaskBrainApp
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+
+/**
+ * 开机、系统时间修改、跨时区或应用覆盖安装后的闹钟自愈接收器
+ */
+class BootReceiver : BroadcastReceiver() {
+
+    override fun onReceive(context: Context, intent: Intent) {
+        val action = intent.action ?: return
+        val validActions = setOf(
+            Intent.ACTION_BOOT_COMPLETED,
+            Intent.ACTION_TIME_CHANGED,
+            Intent.ACTION_TIMEZONE_CHANGED,
+            Intent.ACTION_MY_PACKAGE_REPLACED
+        )
+        if (action !in validActions) return
+
+        val pendingResult = goAsync()
+        val app = context.applicationContext as TaskBrainApp
+
+        CoroutineScope(Dispatchers.IO).launch {
+            try {
+                val todos = app.database.taskDao().getAllTodoTasks()
+                val settings = app.settingsRepository.getCurrentSettings()
+                app.reminderScheduler.rescheduleAllTodo(todos, settings)
+            } finally {
+                pendingResult.finish()
+            }
+        }
+    }
+}

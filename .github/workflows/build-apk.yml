@@ -1,0 +1,42 @@
+name: Build TaskBrain Debug APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.11.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11.1'
+
+      - name: Build Debug APK
+        run: gradle assembleDebug --stacktrace
+
+      - name: Rename APK Artifact
+        run: |
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk dist/TaskBrain-debug.apk
+          ls -lh dist/TaskBrain-debug.apk
+
+      - name: Upload TaskBrain-debug.apk
+        uses: actions/upload-artifact@v4
+        with:
+          name: TaskBrain-debug-apk
+          path: dist/TaskBrain-debug.apk
+          retention-days: 30

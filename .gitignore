@@ -1,0 +1,22 @@
+# Gradle & Build outputs
+.gradle/
+build/
+app/build/
+
+# Android Studio / IntelliJ
+local.properties
+.idea/
+*.iml
+captures/
+.cxx/
+.navigation/
+
+# Keystores & Secrets
+*.jks
+*.keystore
+*.p12
+
+# Dist & OS files
+dist/
+.DS_Store
+Thumbs.db

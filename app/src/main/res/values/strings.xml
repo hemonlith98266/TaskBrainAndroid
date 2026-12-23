@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">TaskBrain</string>
+    <string name="channel_urgent_name">紧急死磕提醒</string>
+    <string name="channel_urgent_desc">权重 90 及以上的高优任务，强震动与高感知闹钟提示音</string>
+    <string name="channel_normal_name">常规任务提醒</string>
+    <string name="channel_normal_desc">权重低于 90 的普通任务提醒</string>
+</resources>
