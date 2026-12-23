@@ -53,6 +53,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -205,12 +207,41 @@ fun TaskDetailScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // 金属拉丝状态卡
+                // 62° 双光带各向异性金属拉丝状态卡（复刻标杆 05_钱包-账户列表）
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(22.dp))
+                        .clip(RoundedCornerShape(24.dp))
                         .background(Brush.linearGradient(metallicGradient))
+                        .drawBehind {
+                            drawRect(
+                                brush = Brush.linearGradient(
+                                    colorStops = arrayOf(
+                                        0.00f to Color.Transparent,
+                                        0.26f to Color.White.copy(alpha = 0.04f),
+                                        0.38f to Color.White.copy(alpha = 0.16f),
+                                        0.48f to Color.White.copy(alpha = 0.03f),
+                                        0.58f to Color.White.copy(alpha = 0.11f),
+                                        0.68f to Color.Transparent,
+                                        1.00f to Color.Black.copy(alpha = 0.14f)
+                                    ),
+                                    start = Offset(0f, 0f),
+                                    end = Offset(size.width, size.height * 0.54f)
+                                )
+                            )
+                            drawLine(
+                                brush = Brush.horizontalGradient(
+                                    listOf(
+                                        Color.White.copy(alpha = 0.08f),
+                                        Color.White.copy(alpha = 0.42f),
+                                        Color.White.copy(alpha = 0.08f)
+                                    )
+                                ),
+                                start = Offset(24.dp.toPx(), 0.6.dp.toPx()),
+                                end = Offset(size.width - 24.dp.toPx(), 0.6.dp.toPx()),
+                                strokeWidth = 1.dp.toPx()
+                            )
+                        }
                         .padding(18.dp)
                 ) {
                     Row(

@@ -16,29 +16,49 @@ import androidx.compose.ui.unit.sp
 import com.hemon.taskbrain.data.settings.ThemeMode
 
 /**
- * 双主题统一视觉令牌：
- * - 深色：深空黑曜石液态玻璃 (obsidian-glass-ui)
- * - 浅色：Apple Cupertino 清爽冷白浮雕磨砂 (my-ui-style)
+ * 双主题艺术品级光影与材质令牌：
+ * - 深色：暗夜黑曜石氛围舞台 (#06070A + #18223D 光晕) + 去硬框实体纸票 + 5层菲涅尔液态玻璃
+ * - 浅色：温润白瓷与羊皮棉纸 (#EEF1F6 亚麻灰底 + #FFFFFF->#FAFBFD 珍珠白纸票 + 冷蓝双层环境柔影 + 通透冷水晶)
  */
 @Immutable
 data class TaskBrainTokens(
     val isDark: Boolean,
+    // L0 氛围画布舞台
     val bgCanvas: Color,
     val bgCanvasBottom: Color,
     val bgAmbientTop: Color,
+    val bgAmbientMid: Color,
+    // L1/L2 实体表面微渐变（绝不使用死板单色块）
     val surfaceCard: Color,
+    val surfaceCardStart: Color,
+    val surfaceCardEnd: Color,
     val surfaceCardElevated: Color,
     val surfaceSubtle: Color,
     val pillTrack: Color,
-    val glassBg: Color,
-    val glassActivePill: Color,
-    val glassBorderTop: Color,
-    val glassBorderBottom: Color,
+    // 顶部微光受光棱线 & 阴影色
+    val topSpecularHighlight: Color,
     val rimBorder: Color,
     val rimBorderStrong: Color,
+    val shadowAmbient: Color,
+    val shadowContact: Color,
+    // L3 5层菲涅尔液态水晶玻璃
+    val glassBgTop: Color,
+    val glassBgBottom: Color,
+    val glassBg: Color,
+    val glassVolumeTop: Color,
+    val glassVolumeBottom: Color,
+    val glassFresnelTop: Color,
+    val glassFresnelSide: Color,
+    val glassFresnelBottom: Color,
+    val glassActivePillTop: Color,
+    val glassActivePillBottom: Color,
+    val glassBorderTop: Color,
+    val glassBorderBottom: Color,
+    // 文字层级
     val textPrimary: Color,
     val textSecondary: Color,
     val textMuted: Color,
+    // 雅致克制语义色（低饱和高级感，拒绝廉价荧光原色）
     val accentBlue: Color,
     val onAccent: Color,
     val semanticIndigo: Color,
@@ -46,22 +66,43 @@ data class TaskBrainTokens(
     val semanticWarning: Color,
     val semanticUrgent: Color,
     val stampColor: Color,
-    val stubUrgentBg: Color,
+    // 实体票据右侧存根斜向渐变色板
+    val stubUrgentStart: Color,
+    val stubUrgentEnd: Color,
     val stubUrgentFg: Color,
-    val stubImportantBg: Color,
+    val stubImportantStart: Color,
+    val stubImportantEnd: Color,
     val stubImportantFg: Color,
-    val stubNormalBg: Color,
+    val stubNormalStart: Color,
+    val stubNormalEnd: Color,
     val stubNormalFg: Color,
-    val stubDoneBg: Color,
+    val stubDoneStart: Color,
+    val stubDoneEnd: Color,
     val stubDoneFg: Color,
-    val stubArchivedBg: Color,
+    val stubArchivedStart: Color,
+    val stubArchivedEnd: Color,
     val stubArchivedFg: Color,
-    val perforationLine: Color
+    // 兼容访问
+    val stubUrgentBg: Color,
+    val stubImportantBg: Color,
+    val stubNormalBg: Color,
+    val stubDoneBg: Color,
+    val stubArchivedBg: Color,
+    // 实体锯齿缝与模切落差影
+    val perforationGapColor: Color,
+    val perforationDropShadow: Color,
+    val hatchLineColor: Color
 ) {
     fun weightAccent(weight: Int): Color = when {
         weight >= 90 -> stubUrgentFg
         weight >= 70 -> stubImportantFg
         else -> stubNormalFg
+    }
+
+    fun stubGradientForWeight(weight: Int): Pair<Color, Color> = when {
+        weight >= 90 -> stubUrgentStart to stubUrgentEnd
+        weight >= 70 -> stubImportantStart to stubImportantEnd
+        else -> stubNormalStart to stubNormalEnd
     }
 
     fun stubBgForWeight(weight: Int): Color = when {
@@ -73,90 +114,143 @@ data class TaskBrainTokens(
 
 val DarkTaskBrainTokens = TaskBrainTokens(
     isDark = true,
-    bgCanvas = Color(0xFF0A0B0E),
-    bgCanvasBottom = Color(0xFF0A0B0E),
-    bgAmbientTop = Color(0xFF181E34),
-    surfaceCard = Color(0xFF171920),
-    surfaceCardElevated = Color(0xFF1E2029),
-    surfaceSubtle = Color(0xFF252834),
-    pillTrack = Color(0xFF13151C),
-    glassBg = Color(0xE01A1D26),
-    glassActivePill = Color(0x33FFFFFF),
-    glassBorderTop = Color(0x38FFFFFF),
-    glassBorderBottom = Color(0x14FFFFFF),
-    rimBorder = Color(0x1EFFFFFF),
-    rimBorderStrong = Color(0x2EFFFFFF),
-    textPrimary = Color(0xFFF5F6F8),
-    textSecondary = Color(0xFF9EA2AE),
-    textMuted = Color(0xFF6B707E),
-    accentBlue = Color(0xFF4DA3FF),
+    bgCanvas = Color(0xFF06070A),
+    bgCanvasBottom = Color(0xFF050608),
+    bgAmbientTop = Color(0xFF18223D),
+    bgAmbientMid = Color(0xFF0E1324),
+    surfaceCard = Color(0xFF191B22),
+    surfaceCardStart = Color(0xFF1F222B),
+    surfaceCardEnd = Color(0xFF15171D),
+    surfaceCardElevated = Color(0xFF20232C),
+    surfaceSubtle = Color(0xFF262A36),
+    pillTrack = Color(0xFF12141B),
+    topSpecularHighlight = Color(0x1CFFFFFF),
+    rimBorder = Color(0x12FFFFFF),
+    rimBorderStrong = Color(0x22FFFFFF),
+    shadowAmbient = Color(0x88000000),
+    shadowContact = Color(0x66000000),
+    glassBgTop = Color(0xCC1E222E),
+    glassBgBottom = Color(0xDC12141C),
+    glassBg = Color(0xD4181B24),
+    glassVolumeTop = Color(0x1EFFFFFF),
+    glassVolumeBottom = Color(0x30000000),
+    glassFresnelTop = Color(0x78FFFFFF),
+    glassFresnelSide = Color(0x0EFFFFFF),
+    glassFresnelBottom = Color(0x38FFFFFF),
+    glassActivePillTop = Color(0x32FFFFFF),
+    glassActivePillBottom = Color(0x16FFFFFF),
+    glassBorderTop = Color(0x52FFFFFF),
+    glassBorderBottom = Color(0x1CFFFFFF),
+    textPrimary = Color(0xFFF4F6FA),
+    textSecondary = Color(0xFF8E95A5),
+    textMuted = Color(0xFF5D6475),
+    accentBlue = Color(0xFF62A0FF),
     onAccent = Color(0xFF041426),
-    semanticIndigo = Color(0xFF6B7BFF),
-    semanticGreen = Color(0xFF34C759),
-    semanticWarning = Color(0xFFFF9F43),
-    semanticUrgent = Color(0xFFFF453A),
-    stampColor = Color(0xFFFF5252),
-    stubUrgentBg = Color(0xFF382024),
-    stubUrgentFg = Color(0xFFFF5A52),
-    stubImportantBg = Color(0xFF36271C),
-    stubImportantFg = Color(0xFFFFA94D),
-    stubNormalBg = Color(0xFF1F2D42),
-    stubNormalFg = Color(0xFF5CAEFF),
-    stubDoneBg = Color(0xFF1B3328),
-    stubDoneFg = Color(0xFF34C759),
-    stubArchivedBg = Color(0xFF252730),
-    stubArchivedFg = Color(0xFF8E929B),
-    perforationLine = Color(0x26FFFFFF)
+    semanticIndigo = Color(0xFF6E7BF2),
+    semanticGreen = Color(0xFF4ADE80),
+    semanticWarning = Color(0xFFF29D4B),
+    semanticUrgent = Color(0xFFF2635A),
+    stampColor = Color(0xFFE04A42),
+    stubUrgentStart = Color(0xFF3A2023),
+    stubUrgentEnd = Color(0xFF271518),
+    stubUrgentFg = Color(0xFFF2635A),
+    stubImportantStart = Color(0xFF38291A),
+    stubImportantEnd = Color(0xFF261C12),
+    stubImportantFg = Color(0xFFF29D4B),
+    stubNormalStart = Color(0xFF212B40),
+    stubNormalEnd = Color(0xFF161E2E),
+    stubNormalFg = Color(0xFF68A4FF),
+    stubDoneStart = Color(0xFF1E3328),
+    stubDoneEnd = Color(0xFF14241C),
+    stubDoneFg = Color(0xFF4ADE80),
+    stubArchivedStart = Color(0xFF252832),
+    stubArchivedEnd = Color(0xFF1C1E26),
+    stubArchivedFg = Color(0xFF8E95A5),
+    stubUrgentBg = Color(0xFF341D20),
+    stubImportantBg = Color(0xFF332518),
+    stubNormalBg = Color(0xFF1E283C),
+    stubDoneBg = Color(0xFF1A2E23),
+    stubArchivedBg = Color(0xFF232630),
+    perforationGapColor = Color(0xFF06070A),
+    perforationDropShadow = Color(0x42000000),
+    hatchLineColor = Color(0x16FFFFFF)
 )
 
 val LightTaskBrainTokens = TaskBrainTokens(
     isDark = false,
-    bgCanvas = Color(0xFFFCFDFF),
-    bgCanvasBottom = Color(0xFFF4F7FC),
-    bgAmbientTop = Color(0xFFE8F1FF),
+    // 画布永远比珍珠白卡片暗半阶，零边框自然浮雕！
+    bgCanvas = Color(0xFFEEF1F6),
+    bgCanvasBottom = Color(0xFFE7ECF3),
+    bgAmbientTop = Color(0xFFDCE8FA),
+    bgAmbientMid = Color(0xFFE8EFF9),
     surfaceCard = Color(0xFFFFFFFF),
+    surfaceCardStart = Color(0xFFFFFFFF),
+    surfaceCardEnd = Color(0xFFFAFBFD),
     surfaceCardElevated = Color(0xFFFFFFFF),
-    surfaceSubtle = Color(0xFFF1F4F9),
-    pillTrack = Color(0xFFEAEFF7),
-    glassBg = Color(0xEBFFFFFF),
-    glassActivePill = Color(0xFFFFFFFF),
+    surfaceSubtle = Color(0xFFEAEFF7),
+    pillTrack = Color(0xFFE4E9F2),
+    topSpecularHighlight = Color(0xF5FFFFFF),
+    rimBorder = Color(0x0E0F1E38),
+    rimBorderStrong = Color(0x1C0F1E38),
+    shadowAmbient = Color(0x161B2E4B),
+    shadowContact = Color(0x0D0F172A),
+    glassBgTop = Color(0xE8FFFFFF),
+    glassBgBottom = Color(0xD8F2F6FC),
+    glassBg = Color(0xE0FFFFFF),
+    glassVolumeTop = Color(0xA6FFFFFF),
+    glassVolumeBottom = Color(0x0C1B2E4B),
+    glassFresnelTop = Color(0xFAFFFFFF),
+    glassFresnelSide = Color(0x10142646),
+    glassFresnelBottom = Color(0x24142646),
+    glassActivePillTop = Color(0xFFFFFFFF),
+    glassActivePillBottom = Color(0xFFF3F6FB),
     glassBorderTop = Color(0xFFFFFFFF),
-    glassBorderBottom = Color(0xFFD9E2EF),
-    rimBorder = Color(0xFFE2E7F0),
-    rimBorderStrong = Color(0xFFD0D9E8),
-    textPrimary = Color(0xFF12161F),
-    textSecondary = Color(0xFF5A6374),
-    textMuted = Color(0xFF8B95A7),
-    accentBlue = Color(0xFF007AFF),
+    glassBorderBottom = Color(0x20142646),
+    textPrimary = Color(0xFF141821),
+    textSecondary = Color(0xFF5D6678),
+    textMuted = Color(0xFF8F99AC),
+    // 雅致群青陶瓷蓝，告别刺眼荧光蓝
+    accentBlue = Color(0xFF2868C7),
     onAccent = Color.White,
-    semanticIndigo = Color(0xFF5856D6),
-    semanticGreen = Color(0xFF1E9E46),
-    semanticWarning = Color(0xFFD97706),
-    semanticUrgent = Color(0xFFD93025),
-    stampColor = Color(0xFFC62828),
-    stubUrgentBg = Color(0xFFFDECEC),
-    stubUrgentFg = Color(0xFFC62828),
-    stubImportantBg = Color(0xFFFEF4E6),
-    stubImportantFg = Color(0xFFB45309),
-    stubNormalBg = Color(0xFFEBF4FF),
-    stubNormalFg = Color(0xFF0063D1),
-    stubDoneBg = Color(0xFFE8F7EE),
-    stubDoneFg = Color(0xFF15803D),
-    stubArchivedBg = Color(0xFFF1F3F7),
+    semanticIndigo = Color(0xFF5558C9),
+    semanticGreen = Color(0xFF1E824C),
+    semanticWarning = Color(0xFFC46A14),
+    semanticUrgent = Color(0xFFC93A32),
+    stampColor = Color(0xFFC9382E),
+    // 温润羊皮棉纸副券色板
+    stubUrgentStart = Color(0xFFFDF0EC),
+    stubUrgentEnd = Color(0xFFF6DFD8),
+    stubUrgentFg = Color(0xFFC93A32),
+    stubImportantStart = Color(0xFFFEF6E8),
+    stubImportantEnd = Color(0xFFF6E6CB),
+    stubImportantFg = Color(0xFFC46A14),
+    stubNormalStart = Color(0xFFEEF4FC),
+    stubNormalEnd = Color(0xFFDFEAF7),
+    stubNormalFg = Color(0xFF2563BE),
+    stubDoneStart = Color(0xFFECF7F0),
+    stubDoneEnd = Color(0xFFDCEEE3),
+    stubDoneFg = Color(0xFF1E824C),
+    stubArchivedStart = Color(0xFFF0F2F7),
+    stubArchivedEnd = Color(0xFFE5E9F0),
     stubArchivedFg = Color(0xFF64748B),
-    perforationLine = Color(0xFFD5DCE8)
+    stubUrgentBg = Color(0xFFFAE8E3),
+    stubImportantBg = Color(0xFFFAEFDB),
+    stubNormalBg = Color(0xFFE7F0FA),
+    stubDoneBg = Color(0xFFE4F3EA),
+    stubArchivedBg = Color(0xFFECEFF4),
+    perforationGapColor = Color(0xFFEEF1F6),
+    perforationDropShadow = Color(0x140F172A),
+    hatchLineColor = Color(0x141B2E4B)
 )
 
 val LocalTaskBrainTokens = staticCompositionLocalOf { DarkTaskBrainTokens }
 
-/** 根据任务权重返回极简等级短标 */
 fun weightShortLabel(weight: Int): String = when {
     weight >= 90 -> "死磕"
     weight >= 70 -> "重点"
     else -> "常规"
 }
 
-/** 根据任务权重返回分级标签 */
 fun weightLevelLabel(weight: Int): String = when {
     weight >= 90 -> "紧急死磕"
     weight >= 70 -> "重点推进"
@@ -166,7 +260,7 @@ fun weightLevelLabel(weight: Int): String = when {
 private val FullDarkColorScheme = darkColorScheme(
     primary = DarkTaskBrainTokens.accentBlue,
     onPrimary = DarkTaskBrainTokens.onAccent,
-    primaryContainer = Color(0xFF183152),
+    primaryContainer = Color(0xFF182C4C),
     onPrimaryContainer = Color(0xFFD6E9FF),
     secondary = DarkTaskBrainTokens.semanticIndigo,
     onSecondary = Color.White,
@@ -177,16 +271,16 @@ private val FullDarkColorScheme = darkColorScheme(
     onSurface = DarkTaskBrainTokens.textPrimary,
     surfaceVariant = DarkTaskBrainTokens.surfaceSubtle,
     onSurfaceVariant = DarkTaskBrainTokens.textSecondary,
-    surfaceContainerLowest = Color(0xFF0A0B0E),
-    surfaceContainerLow = Color(0xFF14161D),
-    surfaceContainer = Color(0xFF171920),
-    surfaceContainerHigh = Color(0xFF1E2029),
-    surfaceContainerHighest = Color(0xFF252834),
+    surfaceContainerLowest = Color(0xFF06070A),
+    surfaceContainerLow = Color(0xFF13151C),
+    surfaceContainer = Color(0xFF191B22),
+    surfaceContainerHigh = Color(0xFF20232C),
+    surfaceContainerHighest = Color(0xFF282C38),
     outline = DarkTaskBrainTokens.rimBorderStrong,
     outlineVariant = DarkTaskBrainTokens.rimBorder,
-    inverseSurface = Color(0xFFF5F6F8),
-    inverseOnSurface = Color(0xFF12161F),
-    scrim = Color(0xA6000000),
+    inverseSurface = Color(0xFFF4F6FA),
+    inverseOnSurface = Color(0xFF141821),
+    scrim = Color(0xAD000000),
     error = DarkTaskBrainTokens.semanticUrgent,
     errorContainer = Color(0xFF3E191C),
     onErrorContainer = Color(0xFFFFB4AB)
@@ -195,8 +289,8 @@ private val FullDarkColorScheme = darkColorScheme(
 private val FullLightColorScheme = lightColorScheme(
     primary = LightTaskBrainTokens.accentBlue,
     onPrimary = Color.White,
-    primaryContainer = Color(0xFFE1EFFF),
-    onPrimaryContainer = Color(0xFF00326E),
+    primaryContainer = Color(0xFFDFECFF),
+    onPrimaryContainer = Color(0xFF0A2E66),
     secondary = LightTaskBrainTokens.semanticIndigo,
     onSecondary = Color.White,
     tertiary = LightTaskBrainTokens.semanticWarning,
@@ -207,21 +301,27 @@ private val FullLightColorScheme = lightColorScheme(
     surfaceVariant = LightTaskBrainTokens.surfaceSubtle,
     onSurfaceVariant = LightTaskBrainTokens.textSecondary,
     surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFF8FAFE),
-    surfaceContainer = Color(0xFFF3F6FB),
-    surfaceContainerHigh = Color(0xFFEDF1F8),
-    surfaceContainerHighest = Color(0xFFE5ECF6),
+    surfaceContainerLow = Color(0xFFF6F8FC),
+    surfaceContainer = Color(0xFFEEF1F6),
+    surfaceContainerHigh = Color(0xFFE6EBF3),
+    surfaceContainerHighest = Color(0xFFDEE5F0),
     outline = LightTaskBrainTokens.rimBorderStrong,
     outlineVariant = LightTaskBrainTokens.rimBorder,
-    inverseSurface = Color(0xFF171920),
-    inverseOnSurface = Color(0xFFF5F6F8),
-    scrim = Color(0x520B1324),
+    inverseSurface = Color(0xFF181C24),
+    inverseOnSurface = Color(0xFFF4F6FA),
+    scrim = Color(0x4D0F1B33),
     error = LightTaskBrainTokens.semanticUrgent,
-    errorContainer = Color(0xFFFDECEC),
+    errorContainer = Color(0xFFFCEAE6),
     onErrorContainer = Color(0xFF8C1D18)
 )
 
 private val TaskBrainTypography = Typography(
+    headlineLarge = TextStyle(
+        fontSize = 32.sp,
+        lineHeight = 38.sp,
+        fontWeight = FontWeight.Black,
+        letterSpacing = (-0.6).sp
+    ),
     headlineMedium = TextStyle(
         fontSize = 26.sp,
         lineHeight = 32.sp,
@@ -235,9 +335,10 @@ private val TaskBrainTypography = Typography(
         letterSpacing = (-0.2).sp
     ),
     titleMedium = TextStyle(
-        fontSize = 15.sp,
-        lineHeight = 21.sp,
-        fontWeight = FontWeight.SemiBold
+        fontSize = 16.sp,
+        lineHeight = 22.sp,
+        fontWeight = FontWeight.SemiBold,
+        letterSpacing = (-0.1).sp
     ),
     bodyMedium = TextStyle(
         fontSize = 14.sp,
@@ -245,12 +346,12 @@ private val TaskBrainTypography = Typography(
         fontWeight = FontWeight.Normal
     ),
     bodySmall = TextStyle(
-        fontSize = 12.sp,
+        fontSize = 12.5.sp,
         lineHeight = 17.sp,
         fontWeight = FontWeight.Normal
     ),
     labelMedium = TextStyle(
-        fontSize = 12.sp,
+        fontSize = 12.5.sp,
         lineHeight = 16.sp,
         fontWeight = FontWeight.Medium
     ),

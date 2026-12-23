@@ -9,7 +9,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -51,7 +50,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -63,16 +61,21 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.hemon.taskbrain.data.local.RecurrenceRule
 import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
 import com.hemon.taskbrain.data.settings.CardQuickAction
 import com.hemon.taskbrain.data.settings.SettingsState
-import com.hemon.taskbrain.ui.components.CompactStatusStrip
+import com.hemon.taskbrain.ui.components.ArtisticProgressTicket
 import com.hemon.taskbrain.ui.components.CustomizableTaskTicketCard
 import com.hemon.taskbrain.ui.components.ObsidianCard
 import com.hemon.taskbrain.ui.components.ObsidianGlassCircleButton
@@ -82,12 +85,14 @@ import com.hemon.taskbrain.ui.components.PermanentQuickCaptureBar
 import com.hemon.taskbrain.ui.components.TaskBrainCanvas
 import com.hemon.taskbrain.ui.components.TopViewSegmentedSwitcher
 import com.hemon.taskbrain.ui.components.bounceClick
+import com.hemon.taskbrain.ui.components.liquidGlassSurface
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.ui.viewmodel.CaptureBarUiState
 import com.hemon.taskbrain.ui.viewmodel.FocusTab
 import com.hemon.taskbrain.ui.viewmodel.TaskSortMode
 import com.hemon.taskbrain.ui.viewmodel.TopSection
 import com.hemon.taskbrain.util.TimeUtils
+import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -95,10 +100,11 @@ import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * 界面 1：TaskBrain V2 极简备忘录主界面
- * - 固定顶栏：仅留「清单 / 日历」2 段弹簧切换 + 右上角「搜索」「设置」两枚圆形玻璃钮
- * - 固定底栏：永远专属于一条常驻液态玻璃「打字 / 语音 / 发图 / AI 发送」一体极速输入条
- * - 态势条、筛选/#标签胶囊与条件浮现的「傻瓜救场」胶囊全部放进 LazyColumn 随滚动自然让位
+ * 界面 1：Apple 艺术品级极简备忘录首页
+ * - 固定顶栏：轻量水滴分段（清单 / 日历）+ 2 枚 5 层菲涅尔水晶圆钮（搜索 / 设置），彻底无硬框
+ * - 开放式杂志大标题与大数字直接呼吸在氛围光晕中 + 实体电影票锯齿进度条
+ * - 无框横向清爽筛选文字流 + 真物理锯齿实体票据列表（右滑撕票完成、轻点原地弹簧展开自定义 3 槽位）
+ * - 固定底栏：唯一常驻 5 层菲涅尔液态水晶「打字 / 语音 / 发图 / AI 发送」极速输入岛
  */
 @Composable
 fun FocusScreen(
@@ -144,6 +150,7 @@ fun FocusScreen(
     }
 
     val allTodo = remember(allTasks) { allTasks.filter { it.task.status == TaskStatus.TODO } }
+    val doneOnlyCount = remember(allTasks) { allTasks.count { it.task.status == TaskStatus.DONE } }
     val overdueCount = remember(allTodo, now) { allTodo.count { it.task.remindAtMillis < now } }
     val urgentCount = remember(allTodo) { allTodo.count { it.task.weight >= 90 } }
     val showRescueCapsule = allTodo.size >= 5 || overdueCount >= 2
@@ -152,11 +159,15 @@ fun FocusScreen(
         allTasks.flatMap { it.task.tagList }.distinct().take(12)
     }
 
-    // 日历视图状态
     val todayDate = remember(settings.timezone) { TimeUtils.toLocalDate(now, settings.timezone) }
+    val dateSubtitle = remember(settings.timezone) {
+        val zone = TimeUtils.safeZoneId(settings.timezone)
+        Instant.ofEpochMilli(now).atZone(zone)
+            .format(DateTimeFormatter.ofPattern("EEEE · M月d日", Locale.CHINA))
+    }
+
     var visibleMonth by remember { mutableStateOf(YearMonth.from(todayDate)) }
     var selectedDate by remember { mutableStateOf(todayDate) }
-
     var showArchiveConfirm by remember { mutableStateOf(false) }
     var showManualDialog by remember { mutableStateOf(false) }
 
@@ -166,11 +177,11 @@ fun FocusScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            // 1. 唯一固定顶栏：清单 / 日历 2 段弹簧胶囊 + 搜索 / 设置两枚玻璃圆钮
+            // 1. 固定极简顶栏（无硬框）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -195,7 +206,6 @@ fun FocusScreen(
                 )
             }
 
-            // 可展开全局关键词搜索条
             AnimatedVisibility(visible = searchActive) {
                 ObsidianTextField(
                     value = searchQuery,
@@ -203,11 +213,11 @@ fun FocusScreen(
                     label = "搜标题、动作、备注、子步骤或 #标签...",
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 4.dp)
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
                 )
             }
 
-            // 2. 中间可滚动主内容区（清单 / 日历交叉淡入）
+            // 2. 滚动内容舞台
             Box(modifier = Modifier.weight(1f)) {
                 AnimatedContent(
                     targetState = topSection,
@@ -223,7 +233,9 @@ fun FocusScreen(
                             ListSectionContent(
                                 allTasks = allTasks,
                                 allTodo = allTodo,
+                                doneOnlyCount = doneOnlyCount,
                                 urgentCount = urgentCount,
+                                dateSubtitle = dateSubtitle,
                                 showRescueCapsule = showRescueCapsule,
                                 allTags = allTags,
                                 settings = settings,
@@ -269,7 +281,7 @@ fun FocusScreen(
                 }
             }
 
-            // 3. 底部唯一常驻液态玻璃一体极速输入条（单处消费 navigationBarsPadding().imePadding()）
+            // 3. 底部唯一常驻 5 层菲涅尔液态水晶极速输入岛
             val placeholder = if (topSection == TopSection.CALENDAR) {
                 "为 ${selectedDate.monthValue}月${selectedDate.dayOfMonth}日 记一条备忘..."
             } else {
@@ -297,12 +309,7 @@ fun FocusScreen(
             containerColor = tokens.surfaceCardElevated,
             shape = RoundedCornerShape(24.dp),
             title = { Text("一键归档过期低优备忘", color = tokens.textPrimary, fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    "将把所有已过提醒时间且权重 < 70 的待办移入归档并取消闹钟。确认继续？",
-                    color = tokens.textSecondary
-                )
-            },
+            text = { Text("将把所有已过提醒时间且权重 < 70 的待办移入归档并取消闹钟。确认继续？", color = tokens.textSecondary) },
             confirmButton = {
                 TextButton(onClick = {
                     showArchiveConfirm = false
@@ -310,9 +317,7 @@ fun FocusScreen(
                 }) { Text("确认归档", color = tokens.semanticWarning, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
-                TextButton(onClick = { showArchiveConfirm = false }) {
-                    Text("取消", color = tokens.textSecondary)
-                }
+                TextButton(onClick = { showArchiveConfirm = false }) { Text("取消", color = tokens.textSecondary) }
             }
         )
     }
@@ -343,7 +348,9 @@ fun FocusScreen(
 private fun ListSectionContent(
     allTasks: List<TaskWithSubSteps>,
     allTodo: List<TaskWithSubSteps>,
+    doneOnlyCount: Int,
     urgentCount: Int,
+    dateSubtitle: String,
     showRescueCapsule: Boolean,
     allTags: List<String>,
     settings: SettingsState,
@@ -365,7 +372,6 @@ private fun ListSectionContent(
     onDeleteTask: (Long) -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
-    val now = System.currentTimeMillis()
     val query = searchQuery.trim().lowercase()
 
     val baseFiltered = remember(allTasks, selectedTag, query) {
@@ -405,68 +411,134 @@ private fun ListSectionContent(
     }
 
     val nextUpcoming = remember(allTodo) { allTodo.minByOrNull { it.task.remindAtMillis } }
-    val nextLine = remember(nextUpcoming, settings.timezone) {
-        when {
-            nextUpcoming == null -> "待办已清零，随时在底部输入框记一条或微信分享截图"
-            nextUpcoming.task.remindAtMillis < now -> "已有逾期：${nextUpcoming.task.title} · 建议优先处理"
-            else -> "下次提醒 ${TimeUtils.formatFriendly(nextUpcoming.task.remindAtMillis, settings.timezone)} · ${nextUpcoming.task.title}"
-        }
-    }
+    val nextTitle = nextUpcoming?.task?.title ?: "当前待办已清零"
+    val nextTime = nextUpcoming?.let { TimeUtils.formatFriendly(it.task.remindAtMillis, settings.timezone) }.orEmpty()
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 条件浮现「傻瓜救场」极薄液态玻璃胶囊（待办 >= 5 或 逾期 >= 2 时出现）
-        if (showRescueCapsule) {
-            item(key = "rescue_capsule") {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .bounceClick(onClick = onOpenRescueMode),
-                    shape = RoundedCornerShape(999.dp),
-                    color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.16f else 0.10f),
-                    border = BorderStroke(
-                        width = 0.85.dp,
-                        brush = Brush.horizontalGradient(listOf(tokens.accentBlue.copy(alpha = 0.5f), tokens.semanticIndigo.copy(alpha = 0.5f)))
-                    ),
-                    tonalElevation = 0.dp
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
+        // 1. 开放式 Apple 杂志大标题 + 巨数态势（直接呼吸在氛围光晕上，零外框！）
+        item(key = "editorial_hero") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 2.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.Bottom,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = when (selectedTab) {
+                            FocusTab.TODAY_AND_OVERDUE -> "今天"
+                            FocusTab.ALL_TODO -> "全部"
+                            FocusTab.DONE_AND_ARCHIVED -> "已完成"
+                        },
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = tokens.textPrimary
+                    )
+                    Text(
+                        text = dateSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textSecondary
+                    )
+                }
+
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = buildAnnotatedString {
+                            withStyle(
+                                SpanStyle(
+                                    fontSize = 34.sp,
+                                    fontWeight = FontWeight.Black,
+                                    color = tokens.textPrimary,
+                                    fontFeatureSettings = "tnum"
+                                )
+                            ) {
+                                append("${allTodo.size}")
+                            }
+                            withStyle(
+                                SpanStyle(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = tokens.textSecondary
+                                )
+                            ) {
+                                append(" 项待办")
+                            }
+                        }
+                    )
+                    if (urgentCount > 0) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Icon(Icons.Default.AutoAwesome, null, tint = tokens.accentBlue, modifier = Modifier.size(15.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(tokens.semanticUrgent)
+                            )
                             Text(
-                                text = "脑子累了？点我接管，先干 1 件 →",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = tokens.accentBlue,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
+                                text = "$urgentCount 项紧急死磕",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.semanticUrgent,
+                                fontWeight = FontWeight.SemiBold
                             )
                         }
+                    } else {
+                        Text(
+                            text = "右滑撕票 · 轻点展开",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textMuted
+                        )
                     }
                 }
             }
         }
 
-        // 精简态势票据条（随滚动让位）
-        item(key = "status_strip") {
-            CompactStatusStrip(
+        // 2. 实体电影票锯齿进度条（复刻标杆 10_今天-概览）
+        item(key = "progress_ticket") {
+            ArtisticProgressTicket(
+                doneCount = doneOnlyCount,
                 todoCount = allTodo.size,
-                urgentCount = urgentCount,
-                nextReminderLine = nextLine
+                nextReminderTitle = nextTitle,
+                nextReminderTime = nextTime
             )
         }
 
-        // 单行横向滚动筛选 + #标签 + 排序 + 手动新增 + 归档胶囊
-        item(key = "filter_row") {
+        // 3. 条件浮现「傻瓜救场」菲涅尔液态玻璃胶囊（待办 >= 5 或 逾期 >= 2 时出现）
+        if (showRescueCapsule) {
+            item(key = "rescue_capsule") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bounceClick(onClick = onOpenRescueMode)
+                        .liquidGlassSurface(cornerRadius = 999.dp, tokens = tokens, elevation = 6.dp)
+                        .padding(horizontal = 16.dp, vertical = 11.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Icon(Icons.Default.AutoAwesome, null, tint = tokens.accentBlue, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "脑子累了？点我接管，先干 1 件 →",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.textPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+
+        // 4. 彻底去框的横向清爽文字筛选流（选中态微凸白瓷/水滴底，未选中无底无框）
+        item(key = "borderless_filter_row") {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -475,16 +547,15 @@ private fun ListSectionContent(
                 val tabCounts = listOf(todayAndOverdue.size, allTodoFiltered.size, doneAndArchived.size)
                 items(FocusTab.entries.size) { idx ->
                     val tab = FocusTab.entries[idx]
-                    val active = selectedTab == tab
-                    FilterPill(
+                    BorderlessFilterItem(
                         label = "${tab.label} ${tabCounts[idx]}",
-                        selected = active,
+                        selected = selectedTab == tab,
                         onClick = { onSelectTab(tab) }
                     )
                 }
 
                 item {
-                    FilterPill(
+                    BorderlessFilterItem(
                         label = if (sortMode == TaskSortMode.WEIGHT_DESC) "权重↓" else "时间↑",
                         selected = false,
                         icon = Icons.Default.SwapVert,
@@ -493,7 +564,7 @@ private fun ListSectionContent(
                 }
 
                 items(allTags) { tag ->
-                    FilterPill(
+                    BorderlessFilterItem(
                         label = "#$tag",
                         selected = selectedTag == tag,
                         onClick = { onToggleTag(tag) }
@@ -501,7 +572,7 @@ private fun ListSectionContent(
                 }
 
                 item {
-                    FilterPill(
+                    BorderlessFilterItem(
                         label = "手动记",
                         selected = false,
                         icon = Icons.Default.Add,
@@ -510,7 +581,7 @@ private fun ListSectionContent(
                 }
 
                 item {
-                    FilterPill(
+                    BorderlessFilterItem(
                         label = "清低优",
                         selected = false,
                         icon = Icons.Default.CleaningServices,
@@ -520,14 +591,14 @@ private fun ListSectionContent(
             }
         }
 
-        // 任务票据列表
+        // 5. 真物理锯齿实体票据列表
         if (displayed.isEmpty()) {
             item(key = "empty_list") {
                 ObsidianCard(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(top = 8.dp),
-                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 32.dp)
+                        .padding(top = 6.dp),
+                    contentPadding = PaddingValues(horizontal = 24.dp, vertical = 34.dp)
                 ) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
@@ -543,7 +614,7 @@ private fun ListSectionContent(
                         Text(
                             text = if (query.isNotEmpty() || selectedTag != null) "没有匹配的备忘"
                             else when (selectedTab) {
-                                FocusTab.TODAY_AND_OVERDUE -> "今日清单已清空"
+                                FocusTab.TODAY_AND_OVERDUE -> "今日已清零，保持松弛"
                                 FocusTab.ALL_TODO -> "暂无待办备忘"
                                 FocusTab.DONE_AND_ARCHIVED -> "暂无已完成或归档记录"
                             },
@@ -551,7 +622,7 @@ private fun ListSectionContent(
                             color = tokens.textPrimary
                         )
                         Text(
-                            text = "直接在底部输入文字、点麦说话或选图，AI 自动拆解排闹钟",
+                            text = "直接在底部液态玻璃条打字、语音或发图，AI 自动为你拆解排期",
                             style = MaterialTheme.typography.bodySmall,
                             color = tokens.textSecondary,
                             textAlign = TextAlign.Center
@@ -615,7 +686,7 @@ private fun CalendarSectionContent(
     }
 
     val firstOfMonth = visibleMonth.atDay(1)
-    val leadingBlanks = (firstOfMonth.dayOfWeek.value - 1).coerceIn(0, 6) // 周一=0
+    val leadingBlanks = (firstOfMonth.dayOfWeek.value - 1).coerceIn(0, 6)
     val daysInMonth = visibleMonth.lengthOfMonth()
     val totalCells = ((leadingBlanks + daysInMonth + 6) / 7) * 7
     val monthTitle = remember(visibleMonth) {
@@ -624,15 +695,15 @@ private fun CalendarSectionContent(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "calendar_card") {
             ObsidianCard(
                 modifier = Modifier.fillMaxWidth(),
-                contentPadding = PaddingValues(14.dp)
+                cornerRadius = 24.dp,
+                contentPadding = PaddingValues(16.dp)
             ) {
-                // 月份头部
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -642,26 +713,21 @@ private fun CalendarSectionContent(
                         IconButton(onClick = { onChangeMonth(visibleMonth.minusMonths(1)) }, modifier = Modifier.size(32.dp)) {
                             Icon(Icons.Default.ChevronLeft, "上月", tint = tokens.textSecondary)
                         }
-                        Text(
-                            text = monthTitle,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = tokens.textPrimary
-                        )
+                        Text(monthTitle, style = MaterialTheme.typography.titleLarge, color = tokens.textPrimary)
                         IconButton(onClick = { onChangeMonth(visibleMonth.plusMonths(1)) }, modifier = Modifier.size(32.dp)) {
                             Icon(Icons.Default.ChevronRight, "下月", tint = tokens.textSecondary)
                         }
                     }
 
-                    FilterPill(
+                    BorderlessFilterItem(
                         label = "回今天",
                         selected = selectedDate == todayDate && visibleMonth == YearMonth.from(todayDate),
                         onClick = { onSelectDate(todayDate) }
                     )
                 }
 
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(10.dp))
 
-                // 星期表头
                 Row(modifier = Modifier.fillMaxWidth()) {
                     listOf("一", "二", "三", "四", "五", "六", "日").forEach { w ->
                         Text(
@@ -674,14 +740,13 @@ private fun CalendarSectionContent(
                     }
                 }
 
-                Spacer(modifier = Modifier.height(6.dp))
+                Spacer(modifier = Modifier.height(8.dp))
 
-                // 7 列圆角日历格子
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
                     for (rowStart in 0 until totalCells step 7) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             for (col in 0 until 7) {
                                 val cellIndex = rowStart + col
@@ -693,26 +758,23 @@ private fun CalendarSectionContent(
                                     val isSelected = date == selectedDate
                                     val maxWeight = dayTodos.maxOfOrNull { it.task.weight } ?: 0
 
-                                    Surface(
+                                    Box(
                                         modifier = Modifier
                                             .weight(1f)
                                             .aspectRatio(1f)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(
+                                                when {
+                                                    isSelected && !tokens.isDark -> Color(0xFF181C24)
+                                                    isSelected && tokens.isDark -> tokens.accentBlue.copy(alpha = 0.24f)
+                                                    isToday -> tokens.stampColor.copy(alpha = if (tokens.isDark) 0.16f else 0.10f)
+                                                    else -> tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.40f else 0.65f)
+                                                }
+                                            )
                                             .clickable { onSelectDate(date) },
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = when {
-                                            isSelected -> tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.24f else 0.14f)
-                                            isToday -> tokens.surfaceSubtle
-                                            else -> tokens.surfaceSubtle.copy(alpha = 0.45f)
-                                        },
-                                        border = when {
-                                            isSelected -> BorderStroke(1.dp, tokens.accentBlue)
-                                            isToday -> BorderStroke(0.9.dp, tokens.stampColor.copy(alpha = 0.65f))
-                                            else -> null
-                                        },
-                                        tonalElevation = 0.dp
+                                        contentAlignment = Alignment.Center
                                     ) {
                                         Column(
-                                            modifier = Modifier.fillMaxSize(),
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                             verticalArrangement = Arrangement.Center
                                         ) {
@@ -721,29 +783,23 @@ private fun CalendarSectionContent(
                                                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                                 fontWeight = if (isToday || isSelected) FontWeight.Bold else FontWeight.Medium,
                                                 color = when {
+                                                    isSelected && !tokens.isDark -> Color.White
+                                                    isSelected && tokens.isDark -> tokens.accentBlue
                                                     isToday -> tokens.stampColor
-                                                    isSelected -> tokens.accentBlue
                                                     else -> tokens.textPrimary
                                                 }
                                             )
                                             if (dayTodos.isNotEmpty()) {
                                                 Spacer(modifier = Modifier.height(2.dp))
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                                ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(5.dp)
-                                                            .clip(CircleShape)
-                                                            .background(tokens.weightAccent(maxWeight))
-                                                    )
-                                                    Text(
-                                                        text = "${dayTodos.size}",
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                                        color = tokens.textSecondary
-                                                    )
-                                                }
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(5.dp)
+                                                        .clip(CircleShape)
+                                                        .background(
+                                                            if (isSelected && !tokens.isDark) Color.White
+                                                            else tokens.weightAccent(maxWeight)
+                                                        )
+                                                )
                                             }
                                         }
                                     }
@@ -762,18 +818,15 @@ private fun CalendarSectionContent(
                 text = "${selectedDate.monthValue}月${selectedDate.dayOfMonth}日 · ${selectedDayTasks.size} 项安排",
                 style = MaterialTheme.typography.titleMedium,
                 color = tokens.textPrimary,
-                modifier = Modifier.padding(top = 4.dp, start = 2.dp)
+                modifier = Modifier.padding(top = 2.dp, start = 2.dp)
             )
         }
 
         if (selectedDayTasks.isEmpty()) {
             item(key = "calendar_empty") {
-                ObsidianCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(20.dp)
-                ) {
+                ObsidianCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(22.dp)) {
                     Text(
-                        text = "这一天暂无安排，可在底部直接输入为该日添加备忘",
+                        text = "这一天暂无安排，可在底部液态玻璃条直接记录",
                         style = MaterialTheme.typography.bodySmall,
                         color = tokens.textSecondary,
                         textAlign = TextAlign.Center,
@@ -800,46 +853,56 @@ private fun CalendarSectionContent(
     }
 }
 
+/**
+ * 彻底去硬框的轻量筛选文字项：
+ * 选中态呈现 Apple 原生微凸白瓷/水滴小底（绝不用刺眼实心荧光蓝），未选中态完全无底无框！
+ */
 @Composable
-private fun FilterPill(
+private fun BorderlessFilterItem(
     label: String,
     selected: Boolean,
     onClick: () -> Unit,
     icon: androidx.compose.ui.graphics.vector.ImageVector? = null
 ) {
     val tokens = LocalTaskBrainTokens.current
-    Surface(
-        modifier = Modifier.bounceClick(onClick = onClick),
-        shape = RoundedCornerShape(999.dp),
-        color = if (selected) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.22f else 0.14f) else tokens.surfaceCard,
-        border = BorderStroke(
-            width = if (selected) 0.9.dp else 0.7.dp,
-            color = if (selected) tokens.accentBlue else tokens.rimBorder
-        ),
-        tonalElevation = 0.dp
+    val bgModifier = if (selected) {
+        Modifier
+            .shadow(
+                elevation = if (tokens.isDark) 3.dp else 5.dp,
+                shape = RoundedCornerShape(999.dp),
+                ambientColor = tokens.shadowAmbient,
+                spotColor = tokens.shadowContact
+            )
+            .clip(RoundedCornerShape(999.dp))
+            .background(if (tokens.isDark) Color.White.copy(alpha = 0.12f) else tokens.surfaceCard)
+    } else {
+        Modifier.clip(RoundedCornerShape(999.dp))
+    }
+
+    Row(
+        modifier = Modifier
+            .bounceClick(onClick = onClick)
+            .then(bgModifier)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (selected) tokens.accentBlue else tokens.textSecondary,
-                    modifier = Modifier.size(13.dp)
-                )
-            }
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                color = if (selected) tokens.accentBlue else tokens.textSecondary,
-                maxLines = 1,
-                softWrap = false
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) tokens.textPrimary else tokens.textMuted,
+                modifier = Modifier.size(13.dp)
             )
         }
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = if (selected) tokens.textPrimary else tokens.textSecondary,
+            maxLines = 1,
+            softWrap = false
+        )
     }
 }
 
@@ -863,25 +926,28 @@ private fun QuickPickTimeDialog(
         title = { Text("快速改期 · $taskTitle", color = tokens.textPrimary, style = MaterialTheme.typography.titleMedium) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ObsidianTextField(
-                    value = timeText,
-                    onValueChange = { timeText = it },
-                    label = "提醒时间 (YYYY-MM-DD HH:mm)",
-                    modifier = Modifier.fillMaxWidth()
-                )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    FilterPill("+30m", false, {
-                        timeText = TimeUtils.formatDateTime(System.currentTimeMillis() + 30 * 60_000L, timezone)
-                    })
-                    FilterPill("+2h", false, {
-                        timeText = TimeUtils.formatDateTime(System.currentTimeMillis() + 120 * 60_000L, timezone)
-                    })
-                    FilterPill("今晚20:00", false, {
-                        timeText = TimeUtils.formatDateTime(TimeUtils.computeTonight20(timezone), timezone)
-                    })
-                    FilterPill("明早9:30", false, {
-                        timeText = TimeUtils.formatDateTime(TimeUtils.computeNextMorning930(timezone), timezone)
-                    })
+                ObsidianTextField(timeText, { timeText = it }, "提醒时间 (YYYY-MM-DD HH:mm)", Modifier.fillMaxWidth())
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    item {
+                        BorderlessFilterItem("+30m", true, {
+                            timeText = TimeUtils.formatDateTime(System.currentTimeMillis() + 30 * 60_000L, timezone)
+                        })
+                    }
+                    item {
+                        BorderlessFilterItem("+2h", true, {
+                            timeText = TimeUtils.formatDateTime(System.currentTimeMillis() + 120 * 60_000L, timezone)
+                        })
+                    }
+                    item {
+                        BorderlessFilterItem("今晚20:00", true, {
+                            timeText = TimeUtils.formatDateTime(TimeUtils.computeTonight20(timezone), timezone)
+                        })
+                    }
+                    item {
+                        BorderlessFilterItem("明早9:30", true, {
+                            timeText = TimeUtils.formatDateTime(TimeUtils.computeNextMorning930(timezone), timezone)
+                        })
+                    }
                 }
             }
         },
@@ -927,13 +993,10 @@ private fun ManualTaskDialog(
             ) {
                 ObsidianTextField(title, { title = it }, "锁屏短标题 *", Modifier.fillMaxWidth())
                 ObsidianTextField(nextAction, { nextAction = it }, "首行具体动作", Modifier.fillMaxWidth())
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text("权重评分", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
                     Text(
-                        text = "${weightSlider.roundToInt()}",
+                        "${weightSlider.roundToInt()}",
                         style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
                         color = tokens.weightAccent(weightSlider.roundToInt())
                     )
@@ -951,17 +1014,17 @@ private fun ManualTaskDialog(
                 ObsidianTextField(remindTime, { remindTime = it }, "提醒时间 (YYYY-MM-DD HH:mm)", Modifier.fillMaxWidth())
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     item {
-                        FilterPill("+30m", false, {
+                        BorderlessFilterItem("+30m", true, {
                             remindTime = TimeUtils.formatDateTime(System.currentTimeMillis() + 30 * 60_000L, timezone)
                         })
                     }
                     item {
-                        FilterPill("+2h", false, {
+                        BorderlessFilterItem("+2h", true, {
                             remindTime = TimeUtils.formatDateTime(System.currentTimeMillis() + 120 * 60_000L, timezone)
                         })
                     }
                     item {
-                        FilterPill("明早9:30", false, {
+                        BorderlessFilterItem("明早9:30", true, {
                             remindTime = TimeUtils.formatDateTime(TimeUtils.computeNextMorning930(timezone), timezone)
                         })
                     }
@@ -976,7 +1039,7 @@ private fun ManualTaskDialog(
                         RecurrenceRule.MONTHLY to "每月"
                     )
                     items(rules) { (code, label) ->
-                        FilterPill(label, recurrence == code, { recurrence = code })
+                        BorderlessFilterItem(label, recurrence == code, { recurrence = code })
                     }
                 }
                 ObsidianTextField(tagsText, { tagsText = it }, "标签（逗号分隔，如 工作,财务）", Modifier.fillMaxWidth())
