@@ -7,6 +7,7 @@ import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
@@ -666,10 +667,10 @@ fun MetallicSpotlightTaskCard(
         else -> listOf(Color(0xFF5C6679), Color(0xFF4A5365))
     }
 
-    // 确定性喷砂微颗粒点阵（缓存一次，零帧分配）
+    // 确定性喷砂微颗粒点阵（轻量 48 点，保证展开/收起动画 120Hz 满帧零掉帧）
     val beadGrains = remember {
         val rng = Random(20261223L)
-        List(160) {
+        List(48) {
             floatArrayOf(
                 rng.nextFloat(),
                 rng.nextFloat(),
@@ -708,12 +709,12 @@ fun MetallicSpotlightTaskCard(
                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     onToggleFocus()
                 },
-                onDoubleClick = {
-                    if (isTempFocusMode) {
+                onDoubleClick = if (isTempFocusMode) {
+                    {
                         view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                         onClearTempFocus()
                     }
-                }
+                } else null
             )
             .shadow(
                 elevation = if (isFocused || isTempFocusMode) 14.dp else if (tokens.isDark) 10.dp else 11.dp,
@@ -787,7 +788,12 @@ fun MetallicSpotlightTaskCard(
             }
             .padding(horizontal = 18.dp, vertical = 16.dp)
     ) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // 上半部主信息区独立使用 spacedBy，避免外层 spacedBy 在 AnimatedVisibility 收起尾帧产生 10dp 瞬移卡顿
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
             if (isTempFocusMode) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -885,7 +891,7 @@ fun MetallicSpotlightTaskCard(
                     text = task.nextAction,
                     style = MaterialTheme.typography.bodySmall,
                     color = Color.White.copy(alpha = 0.80f),
-                    maxLines = if (isFocused) 2 else 1,
+                    maxLines = 2,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -909,15 +915,18 @@ fun MetallicSpotlightTaskCard(
                     color = Color.White
                 )
             }
+            }
 
-            // 聚焦态卡内无缝延展：单一平滑垂直过渡，彻底避免与外层 animateContentSize 双重打架卡顿
+            // 聚焦态卡内无缝延展：顶部 10dp 间距纳入 AnimatedVisibility 内部，收起一气呵成零尾帧跳变
             AnimatedVisibility(
                 visible = isFocused,
-                enter = expandVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 460f)) + fadeIn(tween(150)),
-                exit = shrinkVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 500f)) + fadeOut(tween(110))
+                enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(200, easing = FastOutSlowInEasing)) + fadeOut(tween(150))
             ) {
                 Column(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 10.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     Box(
@@ -1546,11 +1555,11 @@ fun CustomizableTaskTicketCard(
                 }
             }
 
-            // 下半部：纸票内部无缝延展的紧凑细节折页（下一步 + ≤2 条可原地勾选子步骤或备注/截止 + 3 槽位与详情）
+            // 下半部：纸票内部无缝延展的紧凑细节折页（对称 200ms 丝滑曲线，零顿挫）
             AnimatedVisibility(
                 visible = isFocused,
-                enter = expandVertically(spring(0.82f, 440f)) + fadeIn(tween(150)),
-                exit = shrinkVertically(spring(0.86f, 460f)) + fadeOut(tween(110))
+                enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
+                exit = shrinkVertically(tween(200, easing = FastOutSlowInEasing)) + fadeOut(tween(150))
             ) {
                 Column(
                     modifier = Modifier

@@ -12,16 +12,24 @@ object AiPromptBuilder {
 
     private val compactJson = Json { encodeDefaults = true }
 
-    /** 构建支持批量拆解、短序号查重、周期与受控标签库的 System Prompt */
+    /** 构建支持批量拆解、短序号查重、周期、受控标签库与动态夜间免打扰时段的 System Prompt */
     fun buildSystemPrompt(
         timezone: String,
-        preferredTags: List<String> = listOf("工作", "生活", "财务", "学习")
+        preferredTags: List<String> = listOf("工作", "生活", "财务", "学习"),
+        quietHoursEnabled: Boolean = true,
+        quietStartLabel: String = "23:00",
+        quietEndLabel: String = "08:30"
     ): String {
         val tagConstraint = if (preferredTags.isNotEmpty()) {
             val joined = preferredTags.joinToString("、")
             "严格从用户常用标签库【$joined】中选择最贴合的 1 个（最多不超过 1 个，不含 #）；严禁随意自造“门禁”“监控”“预算”“沟通”等零碎的一次性标签；若确实无匹配可返回空数组 []。"
         } else {
             "仅在高度明确时给 1 个简短大类标签（不含 #），避免造出零碎的一次性标签。"
+        }
+        val quietRuleLine = if (quietHoursEnabled) {
+            "仅规则 B 触发夜间免打扰：若推算落在用户设定的 `$quietStartLabel - $quietEndLabel`，顺延至下一个 `$quietEndLabel`。"
+        } else {
+            "用户已关闭夜间免打扰，规则 B 按权重直接推算，不额外顺延。"
         }
         return """
 你是 TaskBrain 的专属任务拆解与排期大脑。你的任务是把用户的文字、语音转写、图片（微信/企微/飞书聊天截图、邮件、单据、通知等）或文档附件（Word、Excel、PPT、PDF、文本等）精准解析为 1 条或多条（最多 8 条）结构化任务 JSON。
@@ -33,12 +41,17 @@ object AiPromptBuilder {
 【时间排期规则】
 - 规则 A（显式/相对时间绝对优先）：
   只要用户输入提到具体时刻或相对时长（如“1小时后”、“30分钟后”、“今晚23:15”、“明早8点”、“每周五下午3点”），必须精确计算落点并设 `"is_explicit_time": true`，严禁应用夜间免打扰或顺延次日。
-- 规则 B（无明确时间自动排期）：
+- 规则 B（无明确时间自动排期与错峰规则）：
   仅当用户完全未提任何时间时按权重自动推算，设 `"is_explicit_time": false`：
   - weight >= 90：当前时间 + 30 分钟
   - weight 70..89：当前时间 + 2 小时
   - weight < 70：次日 09:30
-  仅规则 B 触发夜间免打扰：若推算落在 `22:00 - 07:30`，顺延至下一个 `09:30`。
+  $quietRuleLine
+- 规则 C（批量导入/多条拆解强制错峰，严禁全部堆在同一个时间点！）：
+  当一次解析出 2 条及以上无明确时间的任务（例如导入 Word / Excel / 会议纪要）时，必须按权重从高到低**错峰分配到不同工作时间段**，严禁把多条任务全挤在 `09:30` 等同一时刻：
+  - `weight >= 90`（死磕）：优先排在最前面（如次日 `09:00`、`09:40`、`10:20`，每项间隔 30–45 分钟）。
+  - `weight 70..89`（重点）：依次错峰排在上午中后段与下午（如 `10:30`、`11:15`、`14:00`、`15:00`、`16:00`，每项间隔 45–60 分钟，自动避开午休 `12:00 - 13:30`）。
+  - `weight < 70`（常规）：排在下午较晚或更次日错峰时段（如 `16:30`、`17:15` 或隔日 `10:00`）。
 
 【字段硬约束】
 1. `remind_time`：必填，严格 `YYYY-MM-DD HH:mm`（24小时制）。

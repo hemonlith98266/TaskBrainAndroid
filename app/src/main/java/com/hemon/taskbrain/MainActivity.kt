@@ -317,6 +317,9 @@ class MainActivity : ComponentActivity() {
                                 onUpdateNagInterval = viewModel::updateNagInterval,
                                 onUpdateTempFocusDefaultMinutes = viewModel::updateTempFocusDefaultMinutes,
                                 onSetQuietHoursForNag = viewModel::setQuietHoursForNag,
+                                onUpdateQuietHoursWindow = viewModel::updateQuietHoursWindow,
+                                onSetReminderSoundMode = viewModel::setReminderSoundMode,
+                                onPreviewReminderSound = viewModel::previewReminderSound,
                                 onExportBackup = {
                                     exportBackupLauncher.launch("叮咚记_backup_${LocalDate.now()}.json")
                                 },

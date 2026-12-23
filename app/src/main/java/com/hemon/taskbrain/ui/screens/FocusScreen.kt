@@ -655,7 +655,7 @@ private fun ListSectionContent(
                 }
 
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     BorderlessFilterItem(
@@ -664,12 +664,29 @@ private fun ListSectionContent(
                         icon = Icons.Default.SwapVert,
                         onClick = onToggleSort
                     )
-                    BorderlessFilterItem(
-                        label = if (selectedTag != null) "#${selectedTag.take(4)}" else "标签",
-                        selected = selectedTag != null,
-                        icon = if (selectedTag == null) Icons.Default.Tag else null,
-                        onClick = onOpenTagSheet
-                    )
+                    if (selectedTag != null) {
+                        BorderlessFilterItem(
+                            label = "#${selectedTag.take(3)}",
+                            selected = true,
+                            onClick = onOpenTagSheet
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .bounceClick(onClick = onOpenTagSheet)
+                                .clip(CircleShape)
+                                .background(tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.72f else 0.88f)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Tag,
+                                contentDescription = "标签筛选与管理",
+                                tint = tokens.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .size(30.dp)
@@ -1063,9 +1080,9 @@ private fun BorderlessFilterItem(
         modifier = Modifier
             .bounceClick(onClick = onClick)
             .then(bgModifier)
-            .padding(horizontal = 12.dp, vertical = 7.dp),
+            .padding(horizontal = if (selected) 10.dp else 7.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         if (icon != null) {
             Icon(

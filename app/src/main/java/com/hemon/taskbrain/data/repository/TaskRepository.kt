@@ -139,13 +139,17 @@ class TaskRepository(
     suspend fun prepareBatchPreviewItems(
         drafts: List<AiTaskDraft>,
         snapshotMap: Map<String, TodoSnapshotRef>,
-        forceFirstAsTopPriority: Boolean = false
+        forceFirstAsTopPriority: Boolean = false,
+        timezone: String = TimeUtils.DEFAULT_TIMEZONE,
+        quietHoursEnabled: Boolean = true,
+        quietStartMinutes: Int = 23 * 60,
+        quietEndMinutes: Int = 8 * 60 + 30
     ): List<BatchPreviewItem> {
         val existingTodos = dao.getAllTodoTasks()
         val seenCreateNorms = mutableSetOf<String>()
         val mergedUpdates = LinkedHashMap<String, AiTaskDraft>()
         val mergedCounts = mutableMapOf<String, Int>()
-        val creates = mutableListOf<AiTaskDraft>()
+        val rawCreates = mutableListOf<AiTaskDraft>()
 
         // 同目标 targetRef 的多条 update 自动合并
         for (draft in drafts) {
@@ -156,9 +160,18 @@ class TaskRepository(
                 mergedUpdates[refKey] = if (prev == null) draft else mergeDraftPatch(prev, draft)
                 mergedCounts[refKey] = (mergedCounts[refKey] ?: 0) + 1
             } else {
-                creates.add(draft)
+                rawCreates.add(draft)
             }
         }
+
+        // 端侧智能错峰兜底：防止导入 Word/Excel 等批量拆解出多条任务时扎堆挤在同一时间点（如全堆在明早 09:30）
+        val creates = staggerBatchDraftTimes(
+            drafts = rawCreates,
+            timezone = timezone,
+            quietHoursEnabled = quietHoursEnabled,
+            quietStartMinutes = quietStartMinutes,
+            quietEndMinutes = quietEndMinutes
+        )
 
         val items = mutableListOf<BatchPreviewItem>()
         var seq = 0
@@ -932,6 +945,99 @@ class TaskRepository(
         val inter = bigramsA.intersect(bigramsB).size.toFloat()
         val union = bigramsA.union(bigramsB).size.toFloat()
         return (inter / union) >= 0.72f
+    }
+
+    /**
+     * 批量新建任务端侧智能错峰排期：
+     * - 显式时间（isExplicitTime == true）尊重原文，仅登记为已占用时间槽；
+     * - 非显式时间任务按权重降序依次分配：若与已有任务时间间隔 < 30 分钟，按权重自动顺延错峰
+     *   （死磕 +35m / 重点 +50m / 常规 +60m），并自动避开午休 12:00–13:30 与用户设定的夜间免打扰时段。
+     */
+    private fun staggerBatchDraftTimes(
+        drafts: List<AiTaskDraft>,
+        timezone: String,
+        quietHoursEnabled: Boolean,
+        quietStartMinutes: Int,
+        quietEndMinutes: Int
+    ): List<AiTaskDraft> {
+        if (drafts.size <= 1) return drafts
+
+        val now = System.currentTimeMillis()
+        val zone = TimeUtils.safeZoneId(timezone)
+        val result = drafts.toMutableList()
+
+        // 按权重降序处理，确保最高优先级任务优先拿到最早的黄金时间段
+        val order = drafts.indices.sortedByDescending { drafts[it].weight }
+        val occupiedSlots = mutableListOf<Long>()
+
+        for (idx in order) {
+            val draft = result[idx]
+            val parsed = TimeUtils.parseDateTimeMillis(draft.remindTime, timezone)
+                ?: computeFallbackRemindMillis(draft.weight, timezone, now)
+
+            if (draft.isExplicitTime) {
+                occupiedSlots.add(parsed)
+                continue
+            }
+
+            val stepMinutes = when {
+                draft.weight >= 90 -> 35L
+                draft.weight >= 70 -> 50L
+                else -> 60L
+            }
+            var candidate = alignToActiveWorkSlot(
+                millis = parsed,
+                zoneIdStr = timezone,
+                zone = zone,
+                quietHoursEnabled = quietHoursEnabled,
+                quietStartMinutes = quietStartMinutes,
+                quietEndMinutes = quietEndMinutes
+            )
+
+            // 若与同批任意已排定任务间隔小于 30 分钟，则向后顺延错峰
+            var guard = 0
+            while (occupiedSlots.any { kotlin.math.abs(it - candidate) < 30 * 60_000L } && guard < 24) {
+                guard++
+                candidate = alignToActiveWorkSlot(
+                    millis = candidate + stepMinutes * 60_000L,
+                    zoneIdStr = timezone,
+                    zone = zone,
+                    quietHoursEnabled = quietHoursEnabled,
+                    quietStartMinutes = quietStartMinutes,
+                    quietEndMinutes = quietEndMinutes
+                )
+            }
+
+            occupiedSlots.add(candidate)
+            result[idx] = draft.copy(remindTime = TimeUtils.formatDateTime(candidate, timezone))
+        }
+        return result
+    }
+
+    /** 自动避开午休（12:00–13:30）与用户设定的夜间免打扰时段 */
+    private fun alignToActiveWorkSlot(
+        millis: Long,
+        zoneIdStr: String,
+        zone: java.time.ZoneId,
+        quietHoursEnabled: Boolean,
+        quietStartMinutes: Int,
+        quietEndMinutes: Int
+    ): Long {
+        var cur = millis
+        repeat(3) {
+            if (quietHoursEnabled && TimeUtils.isInQuietHours(cur, zoneIdStr, quietStartMinutes, quietEndMinutes)) {
+                cur = TimeUtils.nextQuietEndMillis(cur, zoneIdStr, quietStartMinutes, quietEndMinutes)
+            }
+            val zdt = java.time.Instant.ofEpochMilli(cur).atZone(zone)
+            val minuteOfDay = zdt.hour * 60 + zdt.minute
+            // 避开午休 12:00–13:30，平滑跳到 14:00
+            if (minuteOfDay in (12 * 60) until (13 * 60 + 30)) {
+                cur = java.time.ZonedDateTime.of(zdt.toLocalDate(), java.time.LocalTime.of(14, 0), zone)
+                    .toInstant()
+                    .toEpochMilli()
+            }
+        }
+        return cur
     }
 
     private fun computeFallbackRemindMillis(weight: Int, timezone: String, now: Long): Long {

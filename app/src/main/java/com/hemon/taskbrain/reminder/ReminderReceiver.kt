@@ -39,7 +39,8 @@ class ReminderReceiver : BroadcastReceiver() {
                         app.notificationHelper.showTaskNotification(
                             task = task,
                             timezone = settings.timezone,
-                            isTempFocusCheckIn = true
+                            isTempFocusCheckIn = true,
+                            soundMode = settings.reminderSoundMode
                         )
                     }
                     val cleared = app.settingsRepository.getCurrentSettings()
@@ -53,13 +54,36 @@ class ReminderReceiver : BroadcastReceiver() {
                     return@launch
                 }
 
+                // 夜间免打扰：落入用户设定的免打扰时段内，不亮屏、不弹通知、不响铃不震动，自动顺延至结束时刻准点补发
+                if (settings.quietHoursForNag && TimeUtils.isInQuietHours(
+                        millis = now,
+                        zoneIdStr = settings.timezone,
+                        quietStartMinutes = settings.quietStartMinutes,
+                        quietEndMinutes = settings.quietEndMinutes
+                    )
+                ) {
+                    val resumeAt = TimeUtils.nextQuietEndMillis(
+                        nowMillis = now,
+                        zoneIdStr = settings.timezone,
+                        quietStartMinutes = settings.quietStartMinutes,
+                        quietEndMinutes = settings.quietEndMinutes
+                    )
+                    app.reminderScheduler.scheduleTask(taskId, resumeAt)
+                    return@launch
+                }
+
                 // 若当前正处于其他任务的「第一要务短时专心」静默窗口内，自动顺延到窗口结束 30 秒后补发，零打扰零漏催
                 if (settings.hasActiveTempFocus(now) && settings.tempFocusTaskId != taskId) {
                     app.reminderScheduler.scheduleTask(taskId, settings.tempFocusUntilMillis + 30_000L)
                     return@launch
                 }
 
-                app.notificationHelper.showTaskNotification(task, settings.timezone)
+                app.notificationHelper.showTaskNotification(
+                    task = task,
+                    timezone = settings.timezone,
+                    isTempFocusCheckIn = false,
+                    soundMode = settings.reminderSoundMode
+                )
 
                 val updatedTask = task.copy(
                     nagCount = task.nagCount + 1,
@@ -72,7 +96,9 @@ class ReminderReceiver : BroadcastReceiver() {
                     nowMillis = now,
                     intervalMinutes = settings.nagIntervalMinutes,
                     quietHoursEnabled = settings.quietHoursForNag,
-                    zoneIdStr = settings.timezone
+                    zoneIdStr = settings.timezone,
+                    quietStartMinutes = settings.quietStartMinutes,
+                    quietEndMinutes = settings.quietEndMinutes
                 )
                 app.reminderScheduler.scheduleTask(taskId, nextNagMillis)
             } finally {

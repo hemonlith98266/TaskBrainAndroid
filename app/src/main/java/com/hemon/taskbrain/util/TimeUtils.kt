@@ -229,38 +229,96 @@ object TimeUtils {
         return candidate.toInstant().toEpochMilli()
     }
 
+    /** 判断指定时间戳是否落在用户设定的夜间免打扰区间内 */
+    fun isInQuietHours(
+        millis: Long,
+        zoneIdStr: String,
+        quietStartMinutes: Int,
+        quietEndMinutes: Int
+    ): Boolean {
+        if (quietStartMinutes == quietEndMinutes) return false
+        val zone = safeZoneId(zoneIdStr)
+        val localTime = Instant.ofEpochMilli(millis).atZone(zone).toLocalTime()
+        val s = quietStartMinutes.coerceIn(0, 23 * 60 + 59)
+        val e = quietEndMinutes.coerceIn(0, 23 * 60 + 59)
+        val quietStart = LocalTime.of(s / 60, s % 60)
+        val quietEnd = LocalTime.of(e / 60, e % 60)
+        return if (quietStart.isAfter(quietEnd)) {
+            !localTime.isBefore(quietStart) || localTime.isBefore(quietEnd)
+        } else {
+            !localTime.isBefore(quietStart) && localTime.isBefore(quietEnd)
+        }
+    }
+
+    /** 计算下一次夜间免打扰结束的精确时间戳 */
+    fun nextQuietEndMillis(
+        nowMillis: Long,
+        zoneIdStr: String,
+        quietStartMinutes: Int,
+        quietEndMinutes: Int
+    ): Long {
+        val zone = safeZoneId(zoneIdStr)
+        val nowZdt = Instant.ofEpochMilli(nowMillis).atZone(zone)
+        val s = quietStartMinutes.coerceIn(0, 23 * 60 + 59)
+        val e = quietEndMinutes.coerceIn(0, 23 * 60 + 59)
+        val quietStart = LocalTime.of(s / 60, s % 60)
+        val quietEnd = LocalTime.of(e / 60, e % 60)
+        val targetDate = if (quietStart.isAfter(quietEnd) && !nowZdt.toLocalTime().isBefore(quietStart)) {
+            nowZdt.toLocalDate().plusDays(1)
+        } else {
+            nowZdt.toLocalDate()
+        }
+        return ZonedDateTime.of(targetDate, quietEnd, zone).toInstant().toEpochMilli()
+    }
+
     /**
      * 计算自动复催的下一次触发时间：
-     * 仅针对自动复催（nagCount >= 1）开启夜间静默时，若目标时间落在 23:30–08:30，
-     * 则自动挂起到下一个 09:00 继续催办。
+     * 开启夜间免打扰时，若目标时间落在用户设定的 [quietStartMinutes, quietEndMinutes) 区间内，
+     * 自动顺延至该免打扰时段结束时刻（quietEnd）准点恢复提醒（支持跨午夜与同日区间）。
      */
     fun computeNextNagTime(
         nowMillis: Long,
         intervalMinutes: Int,
         quietHoursEnabled: Boolean,
-        zoneIdStr: String
+        zoneIdStr: String,
+        quietStartMinutes: Int = 23 * 60,
+        quietEndMinutes: Int = 8 * 60 + 30
     ): Long {
         val rawNextMillis = nowMillis + intervalMinutes.coerceAtLeast(1) * 60_000L
-        if (!quietHoursEnabled) return rawNextMillis
+        if (!quietHoursEnabled || quietStartMinutes == quietEndMinutes) return rawNextMillis
 
         val zone = safeZoneId(zoneIdStr)
         val candidate = Instant.ofEpochMilli(rawNextMillis).atZone(zone)
         val localTime = candidate.toLocalTime()
-        val quietStart = LocalTime.of(23, 30)
-        val quietEnd = LocalTime.of(8, 30)
+        val s = quietStartMinutes.coerceIn(0, 23 * 60 + 59)
+        val e = quietEndMinutes.coerceIn(0, 23 * 60 + 59)
+        val quietStart = LocalTime.of(s / 60, s % 60)
+        val quietEnd = LocalTime.of(e / 60, e % 60)
 
-        return when {
-            !localTime.isBefore(quietStart) -> {
-                ZonedDateTime.of(candidate.toLocalDate().plusDays(1), LocalTime.of(9, 0), zone)
+        return if (quietStart.isAfter(quietEnd)) {
+            // 跨午夜免打扰（如 23:00 – 08:30）
+            when {
+                !localTime.isBefore(quietStart) -> {
+                    ZonedDateTime.of(candidate.toLocalDate().plusDays(1), quietEnd, zone)
+                        .toInstant()
+                        .toEpochMilli()
+                }
+                localTime.isBefore(quietEnd) -> {
+                    ZonedDateTime.of(candidate.toLocalDate(), quietEnd, zone)
+                        .toInstant()
+                        .toEpochMilli()
+                }
+                else -> rawNextMillis
+            }
+        } else {
+            // 同日免打扰（如 01:00 – 08:00）
+            if (!localTime.isBefore(quietStart) && localTime.isBefore(quietEnd)) {
+                ZonedDateTime.of(candidate.toLocalDate(), quietEnd, zone)
                     .toInstant()
                     .toEpochMilli()
+            } else {
+                rawNextMillis
             }
-            localTime.isBefore(quietEnd) -> {
-                ZonedDateTime.of(candidate.toLocalDate(), LocalTime.of(9, 0), zone)
-                    .toInstant()
-                    .toEpochMilli()
-            }
-            else -> rawNextMillis
         }
     }
 

@@ -8,14 +8,21 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
+import android.media.MediaPlayer
+import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
+import android.os.PowerManager
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.hemon.taskbrain.MainActivity
 import com.hemon.taskbrain.R
 import com.hemon.taskbrain.data.local.TaskEntity
+import com.hemon.taskbrain.data.settings.ReminderSoundMode
 import com.hemon.taskbrain.util.TimeUtils
 
 /**
@@ -29,11 +36,13 @@ class NotificationHelper(private val context: Context) {
     companion object {
         private const val LEGACY_CHANNEL_URGENT = "channel_urgent"
         private const val LEGACY_CHANNEL_NORMAL = "channel_normal"
+        private const val LEGACY_CHANNEL_URGENT_DD = "channel_urgent_dingdong"
+        private const val LEGACY_CHANNEL_NORMAL_DD = "channel_normal_dingdong"
 
-        // 升级渠道 ID 以确保覆盖安装后立即启用专属「叮咚」提醒音
-        const val CHANNEL_URGENT = "channel_urgent_dingdong"
-        const val CHANNEL_NORMAL = "channel_normal_dingdong"
         const val CHANNEL_INFO = "channel_info"
+
+        fun urgentChannelId(mode: ReminderSoundMode): String = "channel_urgent_${mode.id}"
+        fun normalChannelId(mode: ReminderSoundMode): String = "channel_normal_${mode.id}"
 
         const val EXTRA_TASK_ID = "extra_task_id"
         const val EXTRA_ACTION_TYPE = "extra_action_type"
@@ -45,48 +54,58 @@ class NotificationHelper(private val context: Context) {
         const val ACTION_UNDO_DONE = "com.hemon.taskbrain.ACTION_UNDO_DONE"
     }
 
-    /** 初始化三通知渠道并绑定「叮咚记」专属叮咚提醒音 */
-    fun ensureChannels() {
+    /** 初始化指定音效模式对应的通知渠道（Android 8+ 按音效独立建渠道确保切换立即生效） */
+    fun ensureChannels(soundMode: ReminderSoundMode = ReminderSoundMode.MARIMBA) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-        // 清理旧版系统默认音渠道，避免通知设置里出现重复渠道
+        // 清理旧版渠道
         manager.deleteNotificationChannel(LEGACY_CHANNEL_URGENT)
         manager.deleteNotificationChannel(LEGACY_CHANNEL_NORMAL)
+        manager.deleteNotificationChannel(LEGACY_CHANNEL_URGENT_DD)
+        manager.deleteNotificationChannel(LEGACY_CHANNEL_NORMAL_DD)
 
-        val urgentSound = Uri.parse("android.resource://${context.packageName}/${R.raw.dingdong_urgent}")
+        val urgentSound = soundUriFor(soundMode, isUrgent = true)
         val urgentAudioAttrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ALARM)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
 
         val urgentChannel = NotificationChannel(
-            CHANNEL_URGENT,
-            context.getString(R.string.channel_urgent_name),
+            urgentChannelId(soundMode),
+            "${context.getString(R.string.channel_urgent_name)}（${soundMode.label}）",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
             description = context.getString(R.string.channel_urgent_desc)
             enableVibration(true)
             vibrationPattern = longArrayOf(0L, 450L, 180L, 450L, 180L, 600L)
-            setSound(urgentSound, urgentAudioAttrs)
+            if (urgentSound != null) {
+                setSound(urgentSound, urgentAudioAttrs)
+            } else {
+                setSound(null, null)
+            }
             lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
             setBypassDnd(true)
         }
 
-        val normalSound = Uri.parse("android.resource://${context.packageName}/${R.raw.dingdong_normal}")
+        val normalSound = soundUriFor(soundMode, isUrgent = false)
         val normalAudioAttrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_NOTIFICATION)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
 
         val normalChannel = NotificationChannel(
-            CHANNEL_NORMAL,
-            context.getString(R.string.channel_normal_name),
+            normalChannelId(soundMode),
+            "${context.getString(R.string.channel_normal_name)}（${soundMode.label}）",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
             description = context.getString(R.string.channel_normal_desc)
             enableVibration(true)
-            vibrationPattern = longArrayOf(0L, 250L, 150L, 250L)
-            setSound(normalSound, normalAudioAttrs)
+            vibrationPattern = longArrayOf(0L, 280L, 140L, 280L)
+            if (normalSound != null) {
+                setSound(normalSound, normalAudioAttrs)
+            } else {
+                setSound(null, null)
+            }
             lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
         }
 
@@ -105,6 +124,73 @@ class NotificationHelper(private val context: Context) {
         manager.createNotificationChannel(infoChannel)
     }
 
+    /** 设置页试听当前选中的提醒音效（仅震动模式则触发震动反馈） */
+    fun previewSound(mode: ReminderSoundMode) {
+        if (mode == ReminderSoundMode.VIBRATE_ONLY) {
+            runCatching {
+                val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
+                } else {
+                    @Suppress("DEPRECATION")
+                    context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+                }
+                vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0L, 220L, 110L, 220L), -1))
+            }
+            return
+        }
+        val uri = soundUriFor(mode, isUrgent = false) ?: return
+        runCatching {
+            val mp = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                )
+                setDataSource(context, uri)
+                setOnCompletionListener { it.release() }
+                setOnErrorListener { player, _, _ ->
+                    player.release()
+                    true
+                }
+                prepare()
+                start()
+            }
+            mp.isLooping = false
+        }
+    }
+
+    /** 提醒到达时唤醒熄屏点亮屏幕（4 秒后自动释放，不额外耗电） */
+    @Suppress("DEPRECATION")
+    fun wakeScreenForReminder() {
+        runCatching {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+            if (!pm.isInteractive) {
+                val wl = pm.newWakeLock(
+                    PowerManager.SCREEN_BRIGHT_WAKE_LOCK or
+                        PowerManager.ACQUIRE_CAUSES_WAKEUP or
+                        PowerManager.ON_AFTER_RELEASE,
+                    "DingDongJi:ReminderWake"
+                )
+                wl.acquire(4_000L)
+            }
+        }
+    }
+
+    private fun soundUriFor(mode: ReminderSoundMode, isUrgent: Boolean): Uri? {
+        return when (mode) {
+            ReminderSoundMode.MARIMBA -> Uri.parse(
+                "android.resource://${context.packageName}/${if (isUrgent) R.raw.dingdong_urgent else R.raw.dingdong_normal}"
+            )
+            ReminderSoundMode.CHIME -> Uri.parse("android.resource://${context.packageName}/${R.raw.tone_chime}")
+            ReminderSoundMode.DROP -> Uri.parse("android.resource://${context.packageName}/${R.raw.tone_drop}")
+            ReminderSoundMode.SYSTEM -> RingtoneManager.getDefaultUri(
+                if (isUrgent) RingtoneManager.TYPE_ALARM else RingtoneManager.TYPE_NOTIFICATION
+            ) ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+            ReminderSoundMode.VIBRATE_ONLY -> null
+        }
+    }
+
     fun hasNotificationPermission(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
@@ -116,12 +202,22 @@ class NotificationHelper(private val context: Context) {
         }
     }
 
-    /** 弹出任务提醒通知，附带 3 个纯本地 1ms 快捷操作按钮 */
-    fun showTaskNotification(task: TaskEntity, timezone: String, isTempFocusCheckIn: Boolean = false) {
+    /** 弹出任务提醒通知，支持多音效/纯震动模式与来提醒自动亮屏 */
+    fun showTaskNotification(
+        task: TaskEntity,
+        timezone: String,
+        isTempFocusCheckIn: Boolean = false,
+        soundMode: ReminderSoundMode = ReminderSoundMode.MARIMBA
+    ) {
         if (!hasNotificationPermission()) return
-        ensureChannels()
+        ensureChannels(soundMode)
+        wakeScreenForReminder()
 
-        val channelId = if (task.weight >= 90 || isTempFocusCheckIn) CHANNEL_URGENT else CHANNEL_NORMAL
+        val channelId = if (task.weight >= 90 || isTempFocusCheckIn) {
+            urgentChannelId(soundMode)
+        } else {
+            normalChannelId(soundMode)
+        }
         val prefix = when {
             isTempFocusCheckIn -> "此刻 · "
             task.nagCount > 0 -> "⚠️第${task.nagCount}次催办 "

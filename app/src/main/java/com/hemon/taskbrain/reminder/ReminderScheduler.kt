@@ -125,7 +125,9 @@ class ReminderScheduler(private val context: Context) {
                         nowMillis = now,
                         intervalMinutes = settings.nagIntervalMinutes,
                         quietHoursEnabled = settings.quietHoursForNag,
-                        zoneIdStr = settings.timezone
+                        zoneIdStr = settings.timezone,
+                        quietStartMinutes = settings.quietStartMinutes,
+                        quietEndMinutes = settings.quietEndMinutes
                     )
                 }
                 else -> {

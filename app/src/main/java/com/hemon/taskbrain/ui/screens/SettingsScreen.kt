@@ -1,5 +1,6 @@
 package com.hemon.taskbrain.ui.screens
 
+import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -90,6 +92,7 @@ import com.hemon.taskbrain.ai.ApiPingResult
 import com.hemon.taskbrain.data.settings.AiProviderPreset
 import com.hemon.taskbrain.data.settings.CardPreset
 import com.hemon.taskbrain.data.settings.CardQuickAction
+import com.hemon.taskbrain.data.settings.ReminderSoundMode
 import com.hemon.taskbrain.data.settings.SettingsState
 import com.hemon.taskbrain.data.settings.ThemeMode
 import com.hemon.taskbrain.ui.components.ObsidianCard
@@ -132,6 +135,9 @@ fun SettingsScreen(
     onUpdateNagInterval: (Int) -> Unit,
     onUpdateTempFocusDefaultMinutes: (Int) -> Unit,
     onSetQuietHoursForNag: (Boolean) -> Unit,
+    onUpdateQuietHoursWindow: (Int, Int) -> Unit,
+    onSetReminderSoundMode: (ReminderSoundMode) -> Unit,
+    onPreviewReminderSound: (ReminderSoundMode) -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onCheckAppUpdate: () -> Unit,
@@ -530,7 +536,30 @@ fun SettingsScreen(
                         }
 
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(listOf("Europe/Belgrade", "Asia/Shanghai", "Europe/Berlin")) { tz ->
+                            val systemTz = java.time.ZoneId.systemDefault().id
+                            item {
+                                val active = settings.timezone == systemTz
+                                Surface(
+                                    modifier = Modifier.bounceClick {
+                                        timezoneInput = systemTz
+                                        onUpdateTimezone(systemTz)
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (active) tokens.accentBlue.copy(alpha = 0.18f) else tokens.surfaceSubtle,
+                                    border = BorderStroke(0.65.dp, if (active) tokens.accentBlue else tokens.rimBorder),
+                                    tonalElevation = 0.dp
+                                ) {
+                                    Text(
+                                        text = "跟随手机 ($systemTz)",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (active) tokens.accentBlue else tokens.textSecondary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                            items(listOf("Asia/Shanghai", "Europe/Belgrade", "Europe/Berlin")) { tz ->
                                 val active = settings.timezone == tz
                                 Surface(
                                     modifier = Modifier.bounceClick {
@@ -583,7 +612,7 @@ fun SettingsScreen(
 
                         Text("此刻专注默认时长", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(5, 10, 15, 20, 30).forEach { minutes ->
+                            listOf(5, 10, 15, 20, 30, 45).forEach { minutes ->
                                 val selected = settings.tempFocusDefaultMinutes == minutes
                                 Surface(
                                     modifier = Modifier
@@ -608,12 +637,167 @@ fun SettingsScreen(
                             }
                         }
 
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("提醒音效（点击切换并试听）", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
+                            Row(
+                                modifier = Modifier
+                                    .bounceClick { onPreviewReminderSound(settings.reminderSoundMode) }
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(tokens.accentBlue.copy(alpha = 0.14f))
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Icon(Icons.Default.VolumeUp, null, tint = tokens.accentBlue, modifier = Modifier.size(13.dp))
+                                Text("试听", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = tokens.accentBlue)
+                            }
+                        }
+
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(ReminderSoundMode.entries) { mode ->
+                                val selected = settings.reminderSoundMode == mode
+                                Surface(
+                                    modifier = Modifier.bounceClick { onSetReminderSoundMode(mode) },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (selected) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.22f else 0.14f) else tokens.surfaceSubtle,
+                                    border = BorderStroke(0.75.dp, if (selected) tokens.accentBlue else tokens.rimBorder),
+                                    tonalElevation = 0.dp
+                                ) {
+                                    Text(
+                                        text = mode.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) tokens.accentBlue else tokens.textPrimary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+                        }
+
                         ObsidianSwitchRow(
-                            title = "夜间免打扰（仅暂停重复提醒）",
-                            subtitle = "23:30–08:30 暂停重复提醒；您手动设定的晚间首次提醒不受影响",
+                            title = "夜间免打扰（不亮屏不通知）",
+                            subtitle = "${settings.quietStartLabel}–${settings.quietEndLabel} 期间不亮屏不弹通知，自动顺延至 ${settings.quietEndLabel} 准点提醒",
                             checked = settings.quietHoursForNag,
                             onCheckedChange = onSetQuietHoursForNag
                         )
+
+                        if (settings.quietHoursForNag) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .bounceClick {
+                                                TimePickerDialog(
+                                                    context,
+                                                    { _, hour, minute ->
+                                                        onUpdateQuietHoursWindow(hour * 60 + minute, settings.quietEndMinutes)
+                                                    },
+                                                    settings.quietStartMinutes / 60,
+                                                    settings.quietStartMinutes % 60,
+                                                    true
+                                                ).show()
+                                            },
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = tokens.surfaceSubtle.copy(alpha = 0.78f),
+                                        border = BorderStroke(0.75.dp, tokens.rimBorderStrong),
+                                        tonalElevation = 0.dp
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text("开始免打扰", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                            Text(
+                                                text = settings.quietStartLabel,
+                                                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                                                fontWeight = FontWeight.Bold,
+                                                color = tokens.textPrimary
+                                            )
+                                        }
+                                    }
+
+                                    Text("至", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
+
+                                    Surface(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .bounceClick {
+                                                TimePickerDialog(
+                                                    context,
+                                                    { _, hour, minute ->
+                                                        onUpdateQuietHoursWindow(settings.quietStartMinutes, hour * 60 + minute)
+                                                    },
+                                                    settings.quietEndMinutes / 60,
+                                                    settings.quietEndMinutes % 60,
+                                                    true
+                                                ).show()
+                                            },
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = tokens.surfaceSubtle.copy(alpha = 0.78f),
+                                        border = BorderStroke(0.75.dp, tokens.rimBorderStrong),
+                                        tonalElevation = 0.dp
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally
+                                        ) {
+                                            Text("结束并恢复", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                            Text(
+                                                text = settings.quietEndLabel,
+                                                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                                                fontWeight = FontWeight.Bold,
+                                                color = tokens.textPrimary
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    val presets = listOf(
+                                        Triple("22:30–07:30", 22 * 60 + 30, 7 * 60 + 30),
+                                        Triple("23:00–08:30", 23 * 60, 8 * 60 + 30),
+                                        Triple("00:00–09:00", 0, 9 * 60)
+                                    )
+                                    presets.forEach { (label, sMin, eMin) ->
+                                        val active = settings.quietStartMinutes == sMin && settings.quietEndMinutes == eMin
+                                        Surface(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .bounceClick { onUpdateQuietHoursWindow(sMin, eMin) },
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = if (active) tokens.accentBlue.copy(alpha = 0.16f) else tokens.surfaceSubtle,
+                                            border = BorderStroke(0.65.dp, if (active) tokens.accentBlue else tokens.rimBorder),
+                                            tonalElevation = 0.dp
+                                        ) {
+                                            Box(modifier = Modifier.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
+                                                Text(
+                                                    text = label,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (active) tokens.accentBlue else tokens.textSecondary,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 

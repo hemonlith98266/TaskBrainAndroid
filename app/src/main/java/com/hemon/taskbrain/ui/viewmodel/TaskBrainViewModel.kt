@@ -20,6 +20,7 @@ import com.hemon.taskbrain.data.local.TaskWithSubSteps
 import com.hemon.taskbrain.data.settings.AiProviderPreset
 import com.hemon.taskbrain.data.settings.CardPreset
 import com.hemon.taskbrain.data.settings.CardQuickAction
+import com.hemon.taskbrain.data.settings.ReminderSoundMode
 import com.hemon.taskbrain.data.settings.SettingsState
 import com.hemon.taskbrain.data.settings.ThemeMode
 import com.hemon.taskbrain.util.AppUpdateInfo
@@ -388,7 +389,11 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                     val previewItems = taskRepo.prepareBatchPreviewItems(
                         drafts = drafts,
                         snapshotMap = snapshotMap,
-                        forceFirstAsTopPriority = state.setAsTopPriority
+                        forceFirstAsTopPriority = state.setAsTopPriority,
+                        timezone = currentSettings.timezone,
+                        quietHoursEnabled = currentSettings.quietHoursForNag,
+                        quietStartMinutes = currentSettings.quietStartMinutes,
+                        quietEndMinutes = currentSettings.quietEndMinutes
                     )
                     lastSnapshotMap = snapshotMap
 
@@ -1038,7 +1043,36 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun setQuietHoursForNag(enabled: Boolean) {
-        viewModelScope.launch { settingsRepo.setQuietHoursForNag(enabled) }
+        viewModelScope.launch {
+            settingsRepo.setQuietHoursForNag(enabled)
+            val updated = settingsRepo.getCurrentSettings()
+            app.reminderScheduler.rescheduleAllTodo(taskRepo.getAllTodoTasks(), updated)
+        }
+    }
+
+    /** 更新夜间免打扰时段并同步重算闹钟 */
+    fun updateQuietHoursWindow(startMinutes: Int, endMinutes: Int) {
+        viewModelScope.launch {
+            settingsRepo.updateQuietHoursWindow(startMinutes, endMinutes)
+            val updated = settingsRepo.getCurrentSettings()
+            app.reminderScheduler.rescheduleAllTodo(taskRepo.getAllTodoTasks(), updated)
+            emitToast("夜间免打扰已更新为 ${updated.quietStartLabel}–${updated.quietEndLabel}")
+        }
+    }
+
+    /** 切换提醒音效模式并同步创建渠道 + 试听反馈 */
+    fun setReminderSoundMode(mode: ReminderSoundMode) {
+        viewModelScope.launch {
+            settingsRepo.setReminderSoundMode(mode)
+            app.notificationHelper.ensureChannels(mode)
+            app.notificationHelper.previewSound(mode)
+            emitToast("提醒音效已切换为：${mode.label}")
+        }
+    }
+
+    /** 试听当前提醒音效 */
+    fun previewReminderSound(mode: ReminderSoundMode) {
+        app.notificationHelper.previewSound(mode)
     }
 
     fun testApiConnection(baseUrl: String, model: String, apiKey: String) {

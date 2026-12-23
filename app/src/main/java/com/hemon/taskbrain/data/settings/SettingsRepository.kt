@@ -19,12 +19,28 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
 )
 
 /**
- * 主题模式三态：跟随系统 / 浅色（Apple Cupertino 冷白）/ 深色（黑曜石液态玻璃）
+ * 提醒音效模式（支持 4 种不同听感 + 仅震动静音模式）
+ */
+enum class ReminderSoundMode(val id: String, val label: String) {
+    MARIMBA("marimba", "气泡木琴"),
+    CHIME("chime", "晶莹风铃"),
+    DROP("drop", "清脆水滴"),
+    SYSTEM("system", "系统默认"),
+    VIBRATE_ONLY("vibrate", "仅震动");
+
+    companion object {
+        fun fromId(id: String?): ReminderSoundMode =
+            entries.firstOrNull { it.id == id } ?: MARIMBA
+    }
+}
+
+/**
+ * 主题模式三态：跟随系统 / 浅色模式 / 深色模式
  */
 enum class ThemeMode(val id: String, val label: String) {
     SYSTEM("system", "跟随系统"),
-    LIGHT("light", "浅色磨砂"),
-    DARK("dark", "深空黑曜石");
+    LIGHT("light", "浅色模式"),
+    DARK("dark", "深色模式");
 
     companion object {
         fun fromId(id: String?): ThemeMode = entries.firstOrNull { it.id == id } ?: SYSTEM
@@ -150,6 +166,9 @@ data class SettingsState(
     val timezone: String = TimeUtils.DEFAULT_TIMEZONE,
     val nagIntervalMinutes: Int = 30,
     val quietHoursForNag: Boolean = true,
+    val quietStartMinutes: Int = 23 * 60,
+    val quietEndMinutes: Int = 8 * 60 + 30,
+    val reminderSoundMode: ReminderSoundMode = ReminderSoundMode.MARIMBA,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val cardSlot2: CardQuickAction = CardQuickAction.SNOOZE_30M,
     val cardSlot3: CardQuickAction = CardQuickAction.SMART_SNOOZE,
@@ -164,9 +183,20 @@ data class SettingsState(
     val providerPreset: AiProviderPreset
         get() = AiProviderPreset.fromId(providerId)
 
+    val quietStartLabel: String
+        get() = formatMinutesOfDay(quietStartMinutes)
+
+    val quietEndLabel: String
+        get() = formatMinutesOfDay(quietEndMinutes)
+
     /** 当前是否处于有效的「第一要务临时专心」窗口内 */
     fun hasActiveTempFocus(nowMillis: Long = System.currentTimeMillis()): Boolean =
         tempFocusTaskId != null && tempFocusUntilMillis > nowMillis
+
+    private fun formatMinutesOfDay(totalMinutes: Int): String {
+        val clamped = totalMinutes.coerceIn(0, 23 * 60 + 59)
+        return "%02d:%02d".format(clamped / 60, clamped % 60)
+    }
 }
 
 /**
@@ -184,6 +214,9 @@ class SettingsRepository(private val context: Context) {
         val TIMEZONE = stringPreferencesKey("timezone")
         val NAG_INTERVAL_MINUTES = intPreferencesKey("nag_interval_minutes")
         val QUIET_HOURS_FOR_NAG = booleanPreferencesKey("quiet_hours_for_nag")
+        val QUIET_START_MINUTES = intPreferencesKey("quiet_start_minutes")
+        val QUIET_END_MINUTES = intPreferencesKey("quiet_end_minutes")
+        val REMINDER_SOUND_MODE = stringPreferencesKey("reminder_sound_mode")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val CARD_SLOT_2 = stringPreferencesKey("card_slot_2")
         val CARD_SLOT_3 = stringPreferencesKey("card_slot_3")
@@ -206,6 +239,9 @@ class SettingsRepository(private val context: Context) {
             timezone = prefs[Keys.TIMEZONE] ?: TimeUtils.DEFAULT_TIMEZONE,
             nagIntervalMinutes = prefs[Keys.NAG_INTERVAL_MINUTES] ?: 30,
             quietHoursForNag = prefs[Keys.QUIET_HOURS_FOR_NAG] ?: true,
+            quietStartMinutes = (prefs[Keys.QUIET_START_MINUTES] ?: (23 * 60)).coerceIn(0, 23 * 60 + 59),
+            quietEndMinutes = (prefs[Keys.QUIET_END_MINUTES] ?: (8 * 60 + 30)).coerceIn(0, 23 * 60 + 59),
+            reminderSoundMode = ReminderSoundMode.fromId(prefs[Keys.REMINDER_SOUND_MODE]),
             themeMode = ThemeMode.fromId(prefs[Keys.THEME_MODE]),
             cardSlot2 = CardQuickAction.fromId(prefs[Keys.CARD_SLOT_2], CardQuickAction.SNOOZE_30M),
             cardSlot3 = CardQuickAction.fromId(prefs[Keys.CARD_SLOT_3], CardQuickAction.SMART_SNOOZE),
@@ -258,6 +294,19 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setQuietHoursForNag(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.QUIET_HOURS_FOR_NAG] = enabled }
+    }
+
+    /** 更新用户自定义的夜间免打扰起止时刻（以当天 00:00 起的分钟数存储） */
+    suspend fun updateQuietHoursWindow(startMinutes: Int, endMinutes: Int) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.QUIET_START_MINUTES] = startMinutes.coerceIn(0, 23 * 60 + 59)
+            prefs[Keys.QUIET_END_MINUTES] = endMinutes.coerceIn(0, 23 * 60 + 59)
+        }
+    }
+
+    /** 切换提醒音效模式（支持多种提示音与仅震动静音） */
+    suspend fun setReminderSoundMode(mode: ReminderSoundMode) {
+        context.settingsDataStore.edit { it[Keys.REMINDER_SOUND_MODE] = mode.id }
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {
