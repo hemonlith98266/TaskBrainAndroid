@@ -65,8 +65,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.TextField
+import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
@@ -1939,7 +1939,7 @@ private fun CompactImageThumb(
     }
 }
 
-/** 统一去重框化双主题圆角输入框 */
+/** 统一无切口双主题圆角填充输入框 */
 @Composable
 fun ObsidianTextField(
     value: String,
@@ -1954,7 +1954,7 @@ fun ObsidianTextField(
     visualTransformation: VisualTransformation = VisualTransformation.None
 ) {
     val tokens = LocalTaskBrainTokens.current
-    OutlinedTextField(
+    TextField(
         value = value,
         onValueChange = onValueChange,
         label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis) },
@@ -1965,17 +1965,23 @@ fun ObsidianTextField(
         trailingIcon = trailingIcon,
         visualTransformation = visualTransformation,
         shape = RoundedCornerShape(16.dp),
-        colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = tokens.accentBlue.copy(alpha = 0.75f),
-            unfocusedBorderColor = Color.Transparent,
-            focusedContainerColor = tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.72f else 0.90f),
-            unfocusedContainerColor = tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.50f else 0.72f),
+        colors = TextFieldDefaults.colors(
+            focusedIndicatorColor = Color.Transparent,
+            unfocusedIndicatorColor = Color.Transparent,
+            disabledIndicatorColor = Color.Transparent,
+            focusedContainerColor = tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.78f else 0.92f),
+            unfocusedContainerColor = tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.54f else 0.76f),
+            disabledContainerColor = tokens.surfaceSubtle.copy(alpha = 0.35f),
             focusedLabelColor = tokens.accentBlue,
             unfocusedLabelColor = tokens.textSecondary,
             focusedTextColor = tokens.textPrimary,
             unfocusedTextColor = tokens.textPrimary,
             cursorColor = tokens.accentBlue
         ),
-        modifier = modifier
+        modifier = modifier.border(
+            width = 0.75.dp,
+            color = tokens.rimBorder,
+            shape = RoundedCornerShape(16.dp)
+        )
     )
 }
