@@ -2,11 +2,14 @@ package com.hemon.taskbrain.ui.screens
 
 import android.graphics.BitmapFactory
 import android.net.Uri
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -28,18 +31,16 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -55,19 +56,23 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.hemon.taskbrain.ai.AiTaskDraft
+import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
+import com.hemon.taskbrain.ui.components.ObsidianTextField
+import com.hemon.taskbrain.ui.theme.ObsidianColors
+import com.hemon.taskbrain.ui.theme.weightBadgeColor
 import com.hemon.taskbrain.ui.viewmodel.QuickCaptureUiState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlin.math.roundToInt
 
 /**
- * 界面 3：快速 AI 多模态录入底部弹窗
- * 支持文本、原生语音转文字、拍照/多图选择，以及预览微调确认态。
+ * 界面 3：深空黑曜石 · AI 多模态极速录入底部液态玻璃抽屉
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -90,58 +95,70 @@ fun QuickCaptureSheet(
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        sheetState = sheetState
+        sheetState = sheetState,
+        containerColor = ObsidianColors.SurfaceCardElevated,
+        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp, vertical = 8.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 18.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Icon(
-                    imageVector = Icons.Default.AutoAwesome,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
+                ObsidianIconSquircle(
+                    icon = Icons.Default.AutoAwesome,
+                    tint = ObsidianColors.AccentBlue,
+                    size = 38.dp,
+                    iconSize = 20.dp
                 )
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = if (state.previewDraft != null) "预览与微调任务" else "AI 极速多模态录入",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier.weight(1f)
-                )
-                Text(
-                    text = if (autoSaveEnabled) "自动入库" else "预览确认",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (state.previewDraft != null) "预览与微调任务" else "AI 极速多模态录入",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = ObsidianColors.TextPrimary
+                    )
+                    Text(
+                        text = if (autoSaveEnabled) "解析完成自动入库并排闹钟" else "解析完成后预览微调入库",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ObsidianColors.TextSecondary
+                    )
+                }
             }
 
             if (state.isAnalyzing) {
-                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(999.dp)),
+                    color = ObsidianColors.AccentBlue,
+                    trackColor = ObsidianColors.SurfaceSubtle
+                )
                 state.statusSummary?.let {
                     Text(
                         text = it,
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
+                        color = ObsidianColors.AccentBlue
                     )
                 }
             }
 
             state.errorMessage?.let { err ->
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = ObsidianColors.SemanticUrgent.copy(alpha = 0.14f),
+                    border = BorderStroke(0.6.dp, ObsidianColors.SemanticUrgent.copy(alpha = 0.35f)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Text(
                         text = err,
-                        color = MaterialTheme.colorScheme.onErrorContainer,
+                        color = ObsidianColors.SemanticUrgent,
                         style = MaterialTheme.typography.bodySmall,
                         modifier = Modifier.padding(12.dp)
                     )
@@ -156,58 +173,55 @@ fun QuickCaptureSheet(
                     onConfirm = onConfirmDraft
                 )
             } else {
-                OutlinedTextField(
+                ObsidianTextField(
                     value = state.inputText,
                     onValueChange = onTextChange,
-                    label = { Text("说出或粘贴任务（支持相对时间，如“1小时后提醒我”）") },
+                    label = "说话或粘贴任务（如“1小时后提醒我核对账单”）",
+                    singleLine = false,
                     minLines = 3,
                     maxLines = 6,
                     enabled = !state.isAnalyzing,
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // 多模态快捷按钮行：语音 / 拍照 / 相册
+                // 多模态彩色超椭圆三联入口
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    FilledTonalButton(
+                    CaptureActionTile(
+                        label = "语音速记",
+                        icon = Icons.Default.Mic,
+                        tint = ObsidianColors.AccentBlue,
+                        enabled = !state.isAnalyzing,
                         onClick = onRequestVoiceInput,
-                        enabled = !state.isAnalyzing,
                         modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("语音", style = MaterialTheme.typography.labelMedium)
-                    }
-                    FilledTonalButton(
+                    )
+                    CaptureActionTile(
+                        label = "拍照识别",
+                        icon = Icons.Default.CameraAlt,
+                        tint = ObsidianColors.SemanticWarning,
+                        enabled = !state.isAnalyzing,
                         onClick = onRequestCamera,
-                        enabled = !state.isAnalyzing,
                         modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("拍照", style = MaterialTheme.typography.labelMedium)
-                    }
-                    FilledTonalButton(
+                    )
+                    CaptureActionTile(
+                        label = "相册选图",
+                        icon = Icons.Default.PhotoLibrary,
+                        tint = ObsidianColors.SemanticGreen,
+                        enabled = !state.isAnalyzing,
                         onClick = onRequestGallery,
-                        enabled = !state.isAnalyzing,
                         modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("相册", style = MaterialTheme.typography.labelMedium)
-                    }
+                    )
                 }
 
-                // 已选图片预览条
                 if (state.imageUris.isNotEmpty()) {
                     Text(
-                        text = "已附加 ${state.imageUris.size} 张图片（发送前自动压缩 ≤1280px）",
+                        text = "已附加 ${state.imageUris.size} 张图片（本地自动压图 ≤1280px）",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = ObsidianColors.TextSecondary
                     )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         items(state.imageUris, key = { it.toString() }) { uri ->
                             ThumbnailItem(
                                 uri = uri,
@@ -221,15 +235,58 @@ fun QuickCaptureSheet(
                 Button(
                     onClick = onSubmitAi,
                     enabled = !state.isAnalyzing && (state.inputText.isNotBlank() || state.imageUris.isNotEmpty()),
+                    shape = RoundedCornerShape(999.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = ObsidianColors.AccentBlue,
+                        contentColor = Color(0xFF041426),
+                        disabledContainerColor = ObsidianColors.SurfaceSubtle,
+                        disabledContentColor = ObsidianColors.TextMuted
+                    ),
+                    contentPadding = PaddingValues(vertical = 14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Default.AutoAwesome, contentDescription = null)
+                    Icon(Icons.Default.AutoAwesome, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text(if (state.isAnalyzing) "正在解析..." else "提交 AI 拆解与排期")
+                    Text(
+                        text = if (state.isAnalyzing) "AI 大脑解析中..." else "提交 AI 拆解与排期",
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
+        }
+    }
+}
+
+@Composable
+private fun CaptureActionTile(
+    label: String,
+    icon: ImageVector,
+    tint: Color,
+    enabled: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.clickable(enabled = enabled, onClick = onClick),
+        shape = RoundedCornerShape(16.dp),
+        color = ObsidianColors.SurfaceCard,
+        border = BorderStroke(0.75.dp, ObsidianColors.RimBorder)
+    ) {
+        Column(
+            modifier = Modifier.padding(vertical = 12.dp, horizontal = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            ObsidianIconSquircle(icon = icon, tint = tint, size = 34.dp, iconSize = 18.dp)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (enabled) ObsidianColors.TextPrimary else ObsidianColors.TextMuted,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }
@@ -249,74 +306,114 @@ private fun PreviewDraftEditor(
     var stepsText by remember(draft) { mutableStateOf(draft.subSteps.joinToString("\n")) }
 
     val opLabel = if (draft.operation.equals("update", ignoreCase = true) && draft.targetTaskId != null) {
-        "语义查重命中：将合并更新任务 #${draft.targetTaskId}"
+        "语义查重命中 · 将合并更新任务 #${draft.targetTaskId}"
     } else {
-        "新建任务"
+        "AI 解析草稿 · 确认后自动排闹钟"
     }
 
-    Text(
-        text = opLabel,
-        style = MaterialTheme.typography.labelMedium,
-        color = MaterialTheme.colorScheme.primary,
-        fontWeight = FontWeight.SemiBold
-    )
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = ObsidianColors.AccentBlue.copy(alpha = 0.14f)
+    ) {
+        Text(
+            text = opLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = ObsidianColors.AccentBlue,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+        )
+    }
 
-    OutlinedTextField(
+    ObsidianTextField(
         value = title,
         onValueChange = { title = it },
-        label = { Text("锁屏短标题") },
-        singleLine = true,
+        label = "锁屏短标题",
         modifier = Modifier.fillMaxWidth()
     )
-    OutlinedTextField(
+    ObsidianTextField(
         value = nextAction,
         onValueChange = { nextAction = it },
-        label = { Text("首行可执行动作") },
+        label = "首行可执行动作",
+        singleLine = false,
+        maxLines = 3,
         modifier = Modifier.fillMaxWidth()
     )
-    Text("权重：${weight.roundToInt()}", style = MaterialTheme.typography.labelMedium)
-    Slider(value = weight, onValueChange = { weight = it }, valueRange = 0f..100f)
-
-    OutlinedTextField(
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Text("权重评分", style = MaterialTheme.typography.labelMedium, color = ObsidianColors.TextSecondary)
+        Text(
+            "${weight.roundToInt()}",
+            style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+            color = weightBadgeColor(weight.roundToInt())
+        )
+    }
+    Slider(
+        value = weight,
+        onValueChange = { weight = it },
+        valueRange = 0f..100f,
+        colors = SliderDefaults.colors(
+            thumbColor = weightBadgeColor(weight.roundToInt()),
+            activeTrackColor = weightBadgeColor(weight.roundToInt()),
+            inactiveTrackColor = ObsidianColors.SurfaceSubtle
+        )
+    )
+    ObsidianTextField(
         value = remindTime,
         onValueChange = { remindTime = it },
-        label = { Text("提醒时间 (YYYY-MM-DD HH:mm)") },
-        singleLine = true,
+        label = "提醒时间 (YYYY-MM-DD HH:mm)",
         modifier = Modifier.fillMaxWidth()
     )
-    OutlinedTextField(
+    ObsidianTextField(
         value = dueTime,
         onValueChange = { dueTime = it },
-        label = { Text("硬截止时间（无则留空）") },
-        singleLine = true,
+        label = "硬截止时间（无则留空）",
         modifier = Modifier.fillMaxWidth()
     )
-    OutlinedTextField(
+    ObsidianTextField(
         value = stepsText,
         onValueChange = { stepsText = it },
-        label = { Text("子步骤（每行一条）") },
+        label = "子步骤（每行一条）",
+        singleLine = false,
         minLines = 2,
         maxLines = 5,
         modifier = Modifier.fillMaxWidth()
     )
-    OutlinedTextField(
+    ObsidianTextField(
         value = notes,
         onValueChange = { notes = it },
-        label = { Text("关键背景备注") },
+        label = "关键背景备注",
+        singleLine = false,
         minLines = 2,
         maxLines = 4,
         modifier = Modifier.fillMaxWidth()
     )
 
     Row(
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         modifier = Modifier.fillMaxWidth()
     ) {
-        OutlinedButton(onClick = onBack, modifier = Modifier.weight(1f)) {
-            Text("返回重录")
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .clickable(onClick = onBack),
+            shape = RoundedCornerShape(999.dp),
+            color = ObsidianColors.SurfaceSubtle,
+            border = BorderStroke(0.75.dp, ObsidianColors.RimBorderStrong)
+        ) {
+            Box(modifier = Modifier.padding(vertical = 13.dp), contentAlignment = Alignment.Center) {
+                Text("返回重录", color = ObsidianColors.TextPrimary, fontWeight = FontWeight.Medium)
+            }
         }
         Button(
             enabled = title.isNotBlank(),
+            shape = RoundedCornerShape(999.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = ObsidianColors.AccentBlue,
+                contentColor = Color(0xFF041426)
+            ),
+            contentPadding = PaddingValues(vertical = 13.dp),
             onClick = {
                 onConfirm(
                     draft.copy(
@@ -332,7 +429,7 @@ private fun PreviewDraftEditor(
             },
             modifier = Modifier.weight(1f)
         ) {
-            Text("确认入库")
+            Text("确认入库", fontWeight = FontWeight.Bold)
         }
     }
 }
@@ -358,8 +455,8 @@ private fun ThumbnailItem(
     Box(
         modifier = Modifier
             .size(84.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(MaterialTheme.colorScheme.surfaceVariant)
+            .clip(RoundedCornerShape(14.dp))
+            .background(ObsidianColors.SurfaceSubtle)
     ) {
         if (bitmap != null) {
             Image(
@@ -374,16 +471,16 @@ private fun ThumbnailItem(
                 onClick = onRemove,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(3.dp)
+                    .padding(4.dp)
                     .size(22.dp)
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.6f))
+                    .background(Color.Black.copy(alpha = 0.72f))
             ) {
                 Icon(
                     imageVector = Icons.Default.Close,
                     contentDescription = "移除图片",
                     tint = Color.White,
-                    modifier = Modifier.size(14.dp)
+                    modifier = Modifier.size(13.dp)
                 )
             }
         }

@@ -1,6 +1,6 @@
 package com.hemon.taskbrain.ui.screens
 
-import androidx.compose.foundation.background
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,40 +13,28 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CleaningServices
-import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Restore
-import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.ExtendedFloatingActionButton
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
+import androidx.compose.material3.SliderDefaults
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -55,25 +43,35 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
 import com.hemon.taskbrain.data.settings.SettingsState
-import com.hemon.taskbrain.ui.theme.WeightUrgentColor
+import com.hemon.taskbrain.ui.components.LiquidGlassFloatingDock
+import com.hemon.taskbrain.ui.components.ObsidianCanvas
+import com.hemon.taskbrain.ui.components.ObsidianCard
+import com.hemon.taskbrain.ui.components.ObsidianGlassCircleButton
+import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
+import com.hemon.taskbrain.ui.components.ObsidianSegmentedBar
+import com.hemon.taskbrain.ui.components.ObsidianTaskTicketCard
+import com.hemon.taskbrain.ui.components.ObsidianTextField
+import com.hemon.taskbrain.ui.components.ObsidianTicketSummaryCard
+import com.hemon.taskbrain.ui.theme.ObsidianColors
 import com.hemon.taskbrain.ui.theme.weightBadgeColor
 import com.hemon.taskbrain.ui.viewmodel.FocusTab
 import com.hemon.taskbrain.ui.viewmodel.TaskSortMode
 import com.hemon.taskbrain.util.TimeUtils
+import java.time.Instant
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
- * 界面 1：聚焦页（首页）
+ * 界面 1：深空黑曜石 · 液态玻璃聚焦首页
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun FocusScreen(
     allTasks: List<TaskWithSubSteps>,
@@ -95,6 +93,12 @@ fun FocusScreen(
     val now = System.currentTimeMillis()
     val endOfToday = remember(settings.timezone, allTasks.size) {
         TimeUtils.endOfTodayMillis(settings.timezone, now)
+    }
+
+    val todayLabel = remember(settings.timezone) {
+        val zone = TimeUtils.safeZoneId(settings.timezone)
+        val fmt = DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA)
+        Instant.ofEpochMilli(now).atZone(zone).format(fmt)
     }
 
     val todayAndOverdue = remember(allTasks, endOfToday, sortMode) {
@@ -119,101 +123,165 @@ fun FocusScreen(
         FocusTab.DONE_AND_ARCHIVED -> doneAndArchived
     }
 
+    val urgentCount = remember(allTodo) { allTodo.count { it.task.weight >= 90 } }
+    val doneOnlyCount = remember(allTasks) { allTasks.count { it.task.status == TaskStatus.DONE } }
+    val nextUpcoming = remember(allTodo) { allTodo.minByOrNull { it.task.remindAtMillis } }
+
+    val decisionLine = remember(nextUpcoming, urgentCount, settings.timezone) {
+        when {
+            nextUpcoming == null -> "所有待办已清空，随时点右下角 AI 速记或微信分享截图"
+            nextUpcoming.task.remindAtMillis < now ->
+                "已有任务逾期：${nextUpcoming.task.title} · 建议优先处理"
+            else ->
+                "下次提醒 ${TimeUtils.formatFriendly(nextUpcoming.task.remindAtMillis, settings.timezone)} · ${nextUpcoming.task.title}"
+        }
+    }
+
     var showArchiveConfirm by remember { mutableStateOf(false) }
     var showManualDialog by remember { mutableStateOf(false) }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Column {
-                        Text("TaskBrain", fontWeight = FontWeight.Bold)
-                        Text(
-                            text = if (sortMode == TaskSortMode.WEIGHT_DESC) "按权重降序" else "按提醒时间升序",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                },
-                actions = {
-                    IconButton(onClick = onToggleSort) {
-                        Icon(Icons.Default.SwapVert, contentDescription = "切换排序")
-                    }
-                    IconButton(onClick = { showArchiveConfirm = true }) {
-                        Icon(Icons.Default.CleaningServices, contentDescription = "一键归档过期低优任务")
-                    }
-                    IconButton(onClick = { showManualDialog = true }) {
-                        Icon(Icons.Default.Add, contentDescription = "手动新增任务")
-                    }
-                    IconButton(onClick = onOpenSettings) {
-                        Icon(Icons.Default.Settings, contentDescription = "设置与体检")
-                    }
-                }
-            )
-        },
-        floatingActionButton = {
-            ExtendedFloatingActionButton(
-                onClick = onOpenQuickCapture,
-                icon = { Icon(Icons.Default.AutoAwesome, contentDescription = null) },
-                text = { Text("AI 速记") }
-            )
-        }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            TabRow(selectedTabIndex = selectedTab.ordinal) {
-                val counts = listOf(todayAndOverdue.size, allTodo.size, doneAndArchived.size)
-                FocusTab.entries.forEachIndexed { idx, tab ->
-                    Tab(
-                        selected = selectedTab == tab,
-                        onClick = { onSelectTab(tab) },
-                        text = {
+    ObsidianCanvas {
+        Box(modifier = Modifier.fillMaxSize()) {
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .statusBarsPadding(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 14.dp, bottom = 108.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                // 1. 顶部大标题栏（左上角对齐 + 排序轻切换 + 2 枚圆形玻璃动作钮）
+                item(key = "header") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "${tab.label} (${counts[idx]})",
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                text = "TaskBrain",
+                                style = MaterialTheme.typography.headlineMedium,
+                                color = ObsidianColors.TextPrimary
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = todayLabel,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ObsidianColors.TextSecondary
+                                )
+                                Surface(
+                                    modifier = Modifier.clickable(onClick = onToggleSort),
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = ObsidianColors.SurfaceSubtle.copy(alpha = 0.85f),
+                                    border = BorderStroke(0.6.dp, ObsidianColors.RimBorder)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.SwapVert,
+                                            contentDescription = "切换排序",
+                                            tint = ObsidianColors.AccentBlue,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                        Text(
+                                            text = if (sortMode == TaskSortMode.WEIGHT_DESC) "权重优先" else "时间优先",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = ObsidianColors.AccentBlue,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            ObsidianGlassCircleButton(
+                                icon = Icons.Default.CleaningServices,
+                                contentDescription = "一键归档过期低优任务",
+                                tint = ObsidianColors.SemanticWarning,
+                                onClick = { showArchiveConfirm = true }
+                            )
+                            ObsidianGlassCircleButton(
+                                icon = Icons.Default.Add,
+                                contentDescription = "手动新增任务",
+                                tint = ObsidianColors.TextPrimary,
+                                onClick = { showManualDialog = true }
                             )
                         }
-                    )
-                }
-            }
-
-            if (displayedTasks.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(32.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text(
-                            text = when (selectedTab) {
-                                FocusTab.TODAY_AND_OVERDUE -> "今日与逾期清单已清空"
-                                FocusTab.ALL_TODO -> "暂无待办任务"
-                                FocusTab.DONE_AND_ARCHIVED -> "暂无已完成或归档记录"
-                            },
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Medium
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Text(
-                            text = "点右下角「AI 速记」说话/发图，或从微信截图直接分享到 TaskBrain",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
                     }
                 }
-            } else {
-                LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(start = 12.dp, end = 12.dp, top = 12.dp, bottom = 92.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
+
+                // 2. Hero 决策级票据汇总卡
+                item(key = "hero_summary") {
+                    ObsidianTicketSummaryCard(
+                        todoCount = allTodo.size,
+                        urgentCount = urgentCount,
+                        doneCount = doneOnlyCount,
+                        decisionLine = decisionLine
+                    )
+                }
+
+                // 3. 液态玻璃分段胶囊切换条（短文案永不截断）
+                item(key = "segmented_bar") {
+                    ObsidianSegmentedBar(
+                        items = listOf(
+                            "今日" to todayAndOverdue.size,
+                            "全部" to allTodo.size,
+                            "已完" to doneAndArchived.size
+                        ),
+                        selectedIndex = selectedTab.ordinal,
+                        onSelect = { idx -> onSelectTab(FocusTab.entries[idx]) }
+                    )
+                }
+
+                // 4. 任务票据列表或精致空态
+                if (displayedTasks.isEmpty()) {
+                    item(key = "empty_state") {
+                        ObsidianCard(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 12.dp),
+                            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 36.dp)
+                        ) {
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                ObsidianIconSquircle(
+                                    icon = Icons.Default.AutoAwesome,
+                                    tint = ObsidianColors.AccentBlue,
+                                    size = 52.dp,
+                                    iconSize = 26.dp
+                                )
+                                Text(
+                                    text = when (selectedTab) {
+                                        FocusTab.TODAY_AND_OVERDUE -> "今日与逾期清单已清空"
+                                        FocusTab.ALL_TODO -> "暂无待办任务"
+                                        FocusTab.DONE_AND_ARCHIVED -> "暂无已完成或归档记录"
+                                    },
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = ObsidianColors.TextPrimary
+                                )
+                                Text(
+                                    text = "点击右下角液态玻璃 AI 按钮语音/发图速记，或在微信截图后直接「分享 → TaskBrain」",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = ObsidianColors.TextSecondary,
+                                    textAlign = TextAlign.Center
+                                )
+                            }
+                        }
+                    }
+                } else {
                     items(displayedTasks, key = { it.task.id }) { item ->
-                        TaskCard(
+                        ObsidianTaskTicketCard(
                             item = item,
                             timezone = settings.timezone,
                             onClick = { onOpenTaskDetail(item.task.id) },
@@ -226,22 +294,51 @@ fun FocusScreen(
                     }
                 }
             }
+
+            // 5. 底部悬浮分离式液态玻璃导航（左侧主导航长胶囊 + 右侧独立圆形 AI 速记高光钮）
+            LiquidGlassFloatingDock(
+                selectedRouteIndex = if (selectedTab == FocusTab.ALL_TODO) 1 else 0,
+                onSelectNav = { navIdx ->
+                    when (navIdx) {
+                        0 -> onSelectTab(FocusTab.TODAY_AND_OVERDUE)
+                        1 -> onSelectTab(FocusTab.ALL_TODO)
+                        2 -> onOpenSettings()
+                    }
+                },
+                onOpenAiCapture = onOpenQuickCapture,
+                modifier = Modifier.align(Alignment.BottomCenter)
+            )
         }
     }
 
     if (showArchiveConfirm) {
         AlertDialog(
             onDismissRequest = { showArchiveConfirm = false },
-            title = { Text("一键归档过期低优任务") },
-            text = { Text("将把所有已过提醒时间且权重 < 70 的待办任务移入归档，并取消其闹钟，防止低优任务积压。确认继续？") },
+            containerColor = ObsidianColors.SurfaceCardElevated,
+            shape = RoundedCornerShape(24.dp),
+            title = {
+                Text(
+                    "一键归档过期低优任务",
+                    color = ObsidianColors.TextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    "将把所有已过提醒时间且权重 < 70 的待办移入归档并取消闹钟，防止低优事项积压。确认继续？",
+                    color = ObsidianColors.TextSecondary
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     showArchiveConfirm = false
                     onArchiveOverdueLowPriority()
-                }) { Text("确认归档") }
+                }) { Text("确认归档", color = ObsidianColors.SemanticWarning) }
             },
             dismissButton = {
-                TextButton(onClick = { showArchiveConfirm = false }) { Text("取消") }
+                TextButton(onClick = { showArchiveConfirm = false }) {
+                    Text("取消", color = ObsidianColors.TextSecondary)
+                }
             }
         )
     }
@@ -255,197 +352,6 @@ fun FocusScreen(
                 onCreateManualTask(title, nextAction, notes, weight, remindStr, dueStr)
             }
         )
-    }
-}
-
-@Composable
-private fun TaskCard(
-    item: TaskWithSubSteps,
-    timezone: String,
-    onClick: () -> Unit,
-    onDone: () -> Unit,
-    onSnooze30m: () -> Unit,
-    onSnooze1h: () -> Unit,
-    onReopen: () -> Unit,
-    onDelete: () -> Unit
-) {
-    val task = item.task
-    val isTodo = task.status == TaskStatus.TODO
-    val isOverdue = isTodo && task.remindAtMillis < System.currentTimeMillis()
-    val badgeColor = weightBadgeColor(task.weight)
-
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
-        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
-    ) {
-        Column(modifier = Modifier.padding(14.dp)) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(badgeColor)
-                        .padding(horizontal = 8.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = "${task.weight}",
-                        color = Color.White,
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-                Spacer(modifier = Modifier.width(8.dp))
-                Text(
-                    text = task.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                if (task.status != TaskStatus.TODO) {
-                    Text(
-                        text = if (task.status == TaskStatus.DONE) "已完成" else "已归档",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                } else if (isOverdue) {
-                    Text(
-                        text = "已逾期",
-                        style = MaterialTheme.typography.labelSmall,
-                        fontWeight = FontWeight.Bold,
-                        color = WeightUrgentColor
-                    )
-                }
-            }
-
-            if (task.nextAction.isNotBlank()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                Text(
-                    text = "▶ ${task.nextAction}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        imageVector = Icons.Default.Schedule,
-                        contentDescription = null,
-                        modifier = Modifier.size(14.dp),
-                        tint = if (isOverdue) WeightUrgentColor else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(
-                        text = TimeUtils.formatFriendly(task.remindAtMillis, timezone),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (isOverdue) WeightUrgentColor else MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-
-                if (task.dueAtMillis != null) {
-                    Text(
-                        text = "截止 ${TimeUtils.formatFriendly(task.dueAtMillis, timezone)}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = WeightUrgentColor
-                    )
-                }
-
-                if (item.subSteps.isNotEmpty()) {
-                    val doneSteps = item.subSteps.count { it.isDone }
-                    Text(
-                        text = "步骤 $doneSteps/${item.subSteps.size}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-
-            if (task.nagCount > 0 || task.snoozeCount > 0) {
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = buildString {
-                        if (task.nagCount > 0) append("⚠️ 已死磕催办 ${task.nagCount} 次")
-                        if (task.nagCount > 0 && task.snoozeCount > 0) append("  ·  ")
-                        if (task.snoozeCount > 0) append("已顺延 ${task.snoozeCount} 次")
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (task.nagCount > 0) WeightUrgentColor else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-            HorizontalDivider(thickness = 0.5.dp)
-            Spacer(modifier = Modifier.height(8.dp))
-
-            if (isTodo) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    FilledTonalButton(
-                        onClick = onDone,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("完成", style = MaterialTheme.typography.labelMedium)
-                    }
-                    OutlinedButton(
-                        onClick = onSnooze30m,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("+30分", style = MaterialTheme.typography.labelMedium)
-                    }
-                    OutlinedButton(
-                        onClick = onSnooze1h,
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Text("+1小时", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-            } else {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    OutlinedButton(
-                        onClick = onReopen,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("恢复待办", style = MaterialTheme.typography.labelMedium)
-                    }
-                    OutlinedButton(
-                        onClick = onDelete,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("删除", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -467,84 +373,121 @@ private fun ManualTaskDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("手动新增任务") },
+        containerColor = ObsidianColors.SurfaceCardElevated,
+        shape = RoundedCornerShape(26.dp),
+        title = {
+            Text(
+                text = "手动新增任务",
+                style = MaterialTheme.typography.titleLarge,
+                color = ObsidianColors.TextPrimary
+            )
+        },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ObsidianTextField(
                     value = title,
                     onValueChange = { title = it },
-                    label = { Text("锁屏短标题 *") },
-                    singleLine = true,
+                    label = "锁屏短标题 *",
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                ObsidianTextField(
                     value = nextAction,
                     onValueChange = { nextAction = it },
-                    label = { Text("首行具体动作") },
-                    singleLine = true,
+                    label = "首行具体可执行动作",
                     modifier = Modifier.fillMaxWidth()
                 )
-                Text("权重：${weightSlider.roundToInt()}", style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("权重等级", style = MaterialTheme.typography.labelMedium, color = ObsidianColors.TextSecondary)
+                    Text(
+                        text = "${weightSlider.roundToInt()}",
+                        style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                        color = weightBadgeColor(weightSlider.roundToInt())
+                    )
+                }
                 Slider(
                     value = weightSlider,
                     onValueChange = { weightSlider = it },
-                    valueRange = 0f..100f
+                    valueRange = 0f..100f,
+                    colors = SliderDefaults.colors(
+                        thumbColor = weightBadgeColor(weightSlider.roundToInt()),
+                        activeTrackColor = weightBadgeColor(weightSlider.roundToInt()),
+                        inactiveTrackColor = ObsidianColors.SurfaceSubtle
+                    )
                 )
-                OutlinedTextField(
+                ObsidianTextField(
                     value = remindTime,
                     onValueChange = { remindTime = it },
-                    label = { Text("提醒时间 (YYYY-MM-DD HH:mm)") },
-                    singleLine = true,
+                    label = "提醒时间 (YYYY-MM-DD HH:mm)",
                     modifier = Modifier.fillMaxWidth()
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    AssistChip(
+                // 单行等宽快捷时间胶囊（永不折行）
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    QuickTimeChip(
+                        label = "+30m",
+                        modifier = Modifier.weight(1f),
                         onClick = {
                             remindTime = TimeUtils.formatDateTime(
                                 System.currentTimeMillis() + 30 * 60_000L,
                                 timezone
                             )
-                        },
-                        label = { Text("+30分") }
+                        }
                     )
-                    AssistChip(
+                    QuickTimeChip(
+                        label = "+1h",
+                        modifier = Modifier.weight(1f),
                         onClick = {
                             remindTime = TimeUtils.formatDateTime(
                                 System.currentTimeMillis() + 60 * 60_000L,
                                 timezone
                             )
-                        },
-                        label = { Text("+1小时") }
+                        }
                     )
-                    AssistChip(
+                    QuickTimeChip(
+                        label = "明早9:30",
+                        modifier = Modifier.weight(1.25f),
                         onClick = {
                             remindTime = TimeUtils.formatDateTime(
                                 TimeUtils.computeNextMorning930(timezone),
                                 timezone
                             )
-                        },
-                        label = { Text("明早9:30") }
+                        }
                     )
                 }
-                OutlinedTextField(
+                ObsidianTextField(
                     value = dueTime,
                     onValueChange = { dueTime = it },
-                    label = { Text("硬截止时间（可选，留空）") },
-                    singleLine = true,
+                    label = "硬截止时间（可选，留空）",
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedTextField(
+                ObsidianTextField(
                     value = notes,
                     onValueChange = { notes = it },
-                    label = { Text("备注背景") },
-                    maxLines = 3,
+                    label = "备注背景",
+                    singleLine = false,
+                    minLines = 2,
+                    maxLines = 4,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
         },
         confirmButton = {
-            TextButton(
+            Button(
                 enabled = title.isNotBlank(),
+                shape = RoundedCornerShape(999.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = ObsidianColors.AccentBlue,
+                    contentColor = Color(0xFF041426)
+                ),
                 onClick = {
                     onConfirm(
                         title.trim(),
@@ -555,12 +498,41 @@ private fun ManualTaskDialog(
                         dueTime.trim()
                     )
                 }
-            ) { Text("创建") }
+            ) { Text("创建", fontWeight = FontWeight.SemiBold) }
         },
         dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消") }
+            TextButton(onClick = onDismiss) {
+                Text("取消", color = ObsidianColors.TextSecondary)
+            }
         }
     )
+}
+
+@Composable
+private fun QuickTimeChip(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        modifier = modifier.clickable(onClick = onClick),
+        shape = RoundedCornerShape(999.dp),
+        color = ObsidianColors.SurfaceSubtle,
+        border = BorderStroke(0.6.dp, ObsidianColors.RimBorderStrong)
+    ) {
+        Box(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = ObsidianColors.TextPrimary,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
 }
 
 private fun taskComparator(mode: TaskSortMode): Comparator<TaskWithSubSteps> {

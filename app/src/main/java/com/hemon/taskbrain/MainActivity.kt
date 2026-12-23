@@ -3,20 +3,25 @@ package com.hemon.taskbrain
 import android.Manifest
 import android.app.Activity
 import android.content.Intent
+import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
-import androidx.compose.material3.Scaffold
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.runtime.LaunchedEffect
@@ -25,13 +30,16 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
 import com.hemon.taskbrain.reminder.NotificationHelper
 import com.hemon.taskbrain.ui.screens.FocusScreen
 import com.hemon.taskbrain.ui.screens.QuickCaptureSheet
 import com.hemon.taskbrain.ui.screens.SettingsScreen
 import com.hemon.taskbrain.ui.screens.TaskDetailScreen
+import com.hemon.taskbrain.ui.theme.ObsidianColors
 import com.hemon.taskbrain.ui.theme.TaskBrainTheme
 import com.hemon.taskbrain.ui.viewmodel.TaskBrainViewModel
 import com.hemon.taskbrain.util.ImageCompressor
@@ -46,7 +54,7 @@ private sealed interface AppRoute {
 
 /**
  * TaskBrain 主入口 Activity
- * 统一承接 Compose 界面、系统分享直达（文字/单图/多图）、语音转文字、拍照/选图与 SAF 备份。
+ * 开启沉浸式全屏暗色边到边体验，承接 Compose 界面、系统分享直达、语音/拍照/选图与 SAF 备份。
  */
 class MainActivity : ComponentActivity() {
 
@@ -108,7 +116,12 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
-        // Android 13+ 首次进入主动请求通知权限
+        // 沉浸式深空暗色边到边状态栏与导航栏
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+        )
+
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val app = application as TaskBrainApp
             if (!app.notificationHelper.hasNotificationPermission()) {
@@ -140,92 +153,100 @@ class MainActivity : ComponentActivity() {
                     currentRoute = AppRoute.Focus
                 }
 
-                Scaffold(
-                    snackbarHost = { SnackbarHost(hostState = snackbarHostState) }
-                ) { hostPadding ->
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .padding(bottom = hostPadding.calculateBottomPadding())
-                    ) {
-                        when (val route = currentRoute) {
-                            AppRoute.Focus -> {
-                                FocusScreen(
-                                    allTasks = tasks,
-                                    settings = settings,
-                                    selectedTab = selectedTab,
-                                    sortMode = sortMode,
-                                    onSelectTab = viewModel::selectTab,
-                                    onToggleSort = viewModel::toggleSortMode,
-                                    onOpenQuickCapture = viewModel::openQuickCapture,
-                                    onOpenTaskDetail = { id -> currentRoute = AppRoute.Detail(id) },
-                                    onOpenSettings = { currentRoute = AppRoute.Settings },
-                                    onMarkDone = viewModel::markDone,
-                                    onReopenTask = viewModel::reopenTask,
-                                    onDeleteTask = viewModel::deleteTask,
-                                    onSnoozeMinutes = viewModel::snoozeMinutes,
-                                    onArchiveOverdueLowPriority = viewModel::archiveOverdueLowPriority,
-                                    onCreateManualTask = viewModel::createManualTask
-                                )
-                            }
-
-                            is AppRoute.Detail -> {
-                                val detailFlow = remember(route.taskId) {
-                                    viewModel.observeTask(route.taskId)
-                                }
-                                val detailItem by detailFlow.collectAsState(initial = null)
-                                TaskDetailScreen(
-                                    taskWithSubSteps = detailItem,
-                                    timezone = settings.timezone,
-                                    onBack = { currentRoute = AppRoute.Focus },
-                                    onSave = viewModel::updateTaskDetails,
-                                    onToggleSubStep = viewModel::toggleSubStep,
-                                    onAddSubStep = viewModel::addSubStep,
-                                    onDeleteSubStep = viewModel::deleteSubStep,
-                                    onMarkDone = viewModel::markDone,
-                                    onReopen = viewModel::reopenTask,
-                                    onArchive = viewModel::archiveTask,
-                                    onDelete = viewModel::deleteTask
-                                )
-                            }
-
-                            AppRoute.Settings -> {
-                                SettingsScreen(
-                                    settings = settings,
-                                    isTestingApi = isTestingApi,
-                                    apiPingResult = apiPingResult,
-                                    onBack = { currentRoute = AppRoute.Focus },
-                                    onSelectPreset = viewModel::selectProviderPreset,
-                                    onSaveApiConfig = viewModel::saveApiConfig,
-                                    onTestApiConnection = viewModel::testApiConnection,
-                                    onSetDisableThinking = viewModel::setDisableThinking,
-                                    onSetAutoSaveAfterAi = viewModel::setAutoSaveAfterAi,
-                                    onUpdateTimezone = viewModel::updateTimezone,
-                                    onUpdateNagInterval = viewModel::updateNagInterval,
-                                    onSetQuietHoursForNag = viewModel::setQuietHoursForNag,
-                                    onExportBackup = {
-                                        val filename = "TaskBrain_backup_${LocalDate.now()}.json"
-                                        exportBackupLauncher.launch(filename)
-                                    },
-                                    onImportBackup = {
-                                        importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                                    }
-                                )
-                            }
+                Box(modifier = Modifier.fillMaxSize()) {
+                    when (val route = currentRoute) {
+                        AppRoute.Focus -> {
+                            FocusScreen(
+                                allTasks = tasks,
+                                settings = settings,
+                                selectedTab = selectedTab,
+                                sortMode = sortMode,
+                                onSelectTab = viewModel::selectTab,
+                                onToggleSort = viewModel::toggleSortMode,
+                                onOpenQuickCapture = viewModel::openQuickCapture,
+                                onOpenTaskDetail = { id -> currentRoute = AppRoute.Detail(id) },
+                                onOpenSettings = { currentRoute = AppRoute.Settings },
+                                onMarkDone = viewModel::markDone,
+                                onReopenTask = viewModel::reopenTask,
+                                onDeleteTask = viewModel::deleteTask,
+                                onSnoozeMinutes = viewModel::snoozeMinutes,
+                                onArchiveOverdueLowPriority = viewModel::archiveOverdueLowPriority,
+                                onCreateManualTask = viewModel::createManualTask
+                            )
                         }
 
-                        QuickCaptureSheet(
-                            state = captureState,
-                            autoSaveEnabled = settings.autoSaveAfterAi,
-                            onDismiss = viewModel::closeQuickCapture,
-                            onTextChange = viewModel::updateCaptureText,
-                            onRequestVoiceInput = ::launchVoiceInput,
-                            onRequestCamera = ::launchCameraCapture,
-                            onRequestGallery = { galleryPickerLauncher.launch("image/*") },
-                            onRemoveImage = viewModel::removeCaptureImage,
-                            onSubmitAi = viewModel::submitAiCapture,
-                            onConfirmDraft = viewModel::confirmPreviewDraft,
-                            onBackFromPreview = viewModel::clearPreviewDraft
+                        is AppRoute.Detail -> {
+                            val detailFlow = remember(route.taskId) {
+                                viewModel.observeTask(route.taskId)
+                            }
+                            val detailItem by detailFlow.collectAsState(initial = null)
+                            TaskDetailScreen(
+                                taskWithSubSteps = detailItem,
+                                timezone = settings.timezone,
+                                onBack = { currentRoute = AppRoute.Focus },
+                                onSave = viewModel::updateTaskDetails,
+                                onToggleSubStep = viewModel::toggleSubStep,
+                                onAddSubStep = viewModel::addSubStep,
+                                onDeleteSubStep = viewModel::deleteSubStep,
+                                onMarkDone = viewModel::markDone,
+                                onReopen = viewModel::reopenTask,
+                                onArchive = viewModel::archiveTask,
+                                onDelete = viewModel::deleteTask
+                            )
+                        }
+
+                        AppRoute.Settings -> {
+                            SettingsScreen(
+                                settings = settings,
+                                isTestingApi = isTestingApi,
+                                apiPingResult = apiPingResult,
+                                onBack = { currentRoute = AppRoute.Focus },
+                                onSelectPreset = viewModel::selectProviderPreset,
+                                onSaveApiConfig = viewModel::saveApiConfig,
+                                onTestApiConnection = viewModel::testApiConnection,
+                                onSetDisableThinking = viewModel::setDisableThinking,
+                                onSetAutoSaveAfterAi = viewModel::setAutoSaveAfterAi,
+                                onUpdateTimezone = viewModel::updateTimezone,
+                                onUpdateNagInterval = viewModel::updateNagInterval,
+                                onSetQuietHoursForNag = viewModel::setQuietHoursForNag,
+                                onExportBackup = {
+                                    val filename = "TaskBrain_backup_${LocalDate.now()}.json"
+                                    exportBackupLauncher.launch(filename)
+                                },
+                                onImportBackup = {
+                                    importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                }
+                            )
+                        }
+                    }
+
+                    QuickCaptureSheet(
+                        state = captureState,
+                        autoSaveEnabled = settings.autoSaveAfterAi,
+                        onDismiss = viewModel::closeQuickCapture,
+                        onTextChange = viewModel::updateCaptureText,
+                        onRequestVoiceInput = ::launchVoiceInput,
+                        onRequestCamera = ::launchCameraCapture,
+                        onRequestGallery = { galleryPickerLauncher.launch("image/*") },
+                        onRemoveImage = viewModel::removeCaptureImage,
+                        onSubmitAi = viewModel::submitAiCapture,
+                        onConfirmDraft = viewModel::confirmPreviewDraft,
+                        onBackFromPreview = viewModel::clearPreviewDraft
+                    )
+
+                    // 悬浮于液态玻璃底栏上方的黑曜石 Snackbar
+                    SnackbarHost(
+                        hostState = snackbarHostState,
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .navigationBarsPadding()
+                            .padding(bottom = 86.dp, start = 16.dp, end = 16.dp)
+                    ) { data ->
+                        Snackbar(
+                            snackbarData = data,
+                            shape = RoundedCornerShape(16.dp),
+                            containerColor = ObsidianColors.SurfaceCardElevated,
+                            contentColor = ObsidianColors.TextPrimary
                         )
                     }
                 }
@@ -242,7 +263,6 @@ class MainActivity : ComponentActivity() {
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
 
-        // 1. 点击通知栏进入指定任务详情
         val notifyTaskId = intent.getLongExtra(NotificationHelper.EXTRA_TASK_ID, -1L)
         if (notifyTaskId > 0L) {
             currentRoute = AppRoute.Detail(notifyTaskId)
@@ -250,7 +270,6 @@ class MainActivity : ComponentActivity() {
             return
         }
 
-        // 2. 安卓系统级分享直达（文字 / 单图 / 多图）
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)

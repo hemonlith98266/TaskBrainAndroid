@@ -18,5 +18,6 @@ captures/
 
 # Dist & OS files
 dist/
+*.apk
 .DS_Store
 Thumbs.db
