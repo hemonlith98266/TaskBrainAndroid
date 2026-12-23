@@ -77,6 +77,7 @@ import com.hemon.taskbrain.data.settings.CardQuickAction
 import com.hemon.taskbrain.data.settings.SettingsState
 import com.hemon.taskbrain.ui.components.ArtisticProgressTicket
 import com.hemon.taskbrain.ui.components.CustomizableTaskTicketCard
+import com.hemon.taskbrain.ui.components.MetallicSpotlightTaskCard
 import com.hemon.taskbrain.ui.components.ObsidianCard
 import com.hemon.taskbrain.ui.components.ObsidianGlassCircleButton
 import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
@@ -414,6 +415,16 @@ private fun ListSectionContent(
     val nextTitle = nextUpcoming?.task?.title ?: "当前待办已清零"
     val nextTime = nextUpcoming?.let { TimeUtils.formatFriendly(it.task.remindAtMillis, settings.timezone) }.orEmpty()
 
+    // 焦点金属卡：当在「今日」且存在高优（>=90 或置顶）待办时，抽出第 1 条做成金属拉丝焦点卡，与下方精工细齿纸票形成错落层次！
+    val spotlightItem = remember(selectedTab, displayed) {
+        if (selectedTab == FocusTab.TODAY_AND_OVERDUE) {
+            displayed.firstOrNull { it.task.isPinned || it.task.weight >= 90 }
+        } else null
+    }
+    val remainingTicketList = remember(displayed, spotlightItem) {
+        if (spotlightItem != null) displayed.filterNot { it.task.id == spotlightItem.task.id } else displayed
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 18.dp),
@@ -591,7 +602,20 @@ private fun ListSectionContent(
             }
         }
 
-        // 5. 真物理锯齿实体票据列表
+        // 5. 金属拉丝焦点卡（存在紧急/置顶时展示，打破单调卡片排排坐）
+        if (spotlightItem != null) {
+            item(key = "spotlight_${spotlightItem.task.id}") {
+                MetallicSpotlightTaskCard(
+                    item = spotlightItem,
+                    timezone = settings.timezone,
+                    onClick = { onOpenTaskDetail(spotlightItem.task.id) },
+                    onQuickGuide = { onExecuteCustomAction(spotlightItem, CardQuickAction.AI_MICRO_STEP) },
+                    modifier = Modifier.animateItem(placementSpec = spring(0.82f, 380f))
+                )
+            }
+        }
+
+        // 6. 精工细齿无缝纸票列表
         if (displayed.isEmpty()) {
             item(key = "empty_list") {
                 ObsidianCard(
@@ -631,7 +655,7 @@ private fun ListSectionContent(
                 }
             }
         } else {
-            items(displayed, key = { it.task.id }) { item ->
+            items(remainingTicketList, key = { it.task.id }) { item ->
                 CustomizableTaskTicketCard(
                     item = item,
                     timezone = settings.timezone,
