@@ -219,6 +219,7 @@ class MainActivity : ComponentActivity() {
                                 onOpenRescueMode = viewModel::openRescueMode,
                                 onMarkDone = viewModel::markDone,
                                 onExecuteCustomAction = viewModel::executeCardQuickAction,
+                                onToggleSubStep = viewModel::toggleSubStep,
                                 onReopenTask = viewModel::reopenTask,
                                 onDeleteTask = viewModel::deleteTask,
                                 onArchiveOverdueLowPriority = viewModel::archiveOverdueLowPriority,

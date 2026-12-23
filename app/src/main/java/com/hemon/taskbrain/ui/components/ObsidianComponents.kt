@@ -19,6 +19,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -101,11 +102,14 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.hemon.taskbrain.data.local.RecurrenceRule
+import com.hemon.taskbrain.data.local.SubStepEntity
 import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
 import com.hemon.taskbrain.data.settings.CardQuickAction
@@ -601,19 +605,45 @@ fun ArtisticProgressTicket(
 
 /**
  * 复刻「存根」10_今天-概览 金属拉丝焦点卡（62° 双光带斜向拉丝扫光 + 顶边弧面亮棱）
- * 用于首页最紧急/置顶的 1 条核心死磕备忘，与下方精工细齿纸票形成高级错落层次！
+ * 纳入列表级统一互斥聚焦：点击丝滑展开子步骤/备注与快捷操作带，其余任务柔和退暗。
  */
 @Composable
 fun MetallicSpotlightTaskCard(
     item: TaskWithSubSteps,
     timezone: String,
-    onClick: () -> Unit,
+    isFocused: Boolean,
+    isDimmed: Boolean,
+    slot2Action: CardQuickAction,
+    slot3Action: CardQuickAction,
+    onToggleFocus: () -> Unit,
+    onOpenDetail: () -> Unit,
     onQuickGuide: () -> Unit,
+    onDone: () -> Unit,
+    onExecuteCustomAction: (CardQuickAction) -> Unit,
+    onToggleSubStep: (SubStepEntity) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalTaskBrainTokens.current
+    val view = LocalView.current
     val task = item.task
     val isUrgent = task.weight >= 90
+    val smartLabel = remember(timezone) { TimeUtils.computeSmartSnooze(timezone).first }
+
+    val focusScale by animateFloatAsState(
+        targetValue = when {
+            isFocused -> 1.015f
+            isDimmed -> 0.985f
+            else -> 1f
+        },
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 440f),
+        label = "metalFocusScale"
+    )
+    val focusAlpha by animateFloatAsState(
+        targetValue = if (isDimmed) 0.55f else 1f,
+        animationSpec = tween(durationMillis = 200),
+        label = "metalFocusAlpha"
+    )
+
     val baseGradient = when {
         isUrgent && tokens.isDark -> listOf(Color(0xFF5D467C), Color(0xFF393E78), Color(0xFF282E58))
         isUrgent && !tokens.isDark -> listOf(Color(0xFF4F5A9E), Color(0xFF3B4682))
@@ -621,12 +651,33 @@ fun MetallicSpotlightTaskCard(
         else -> listOf(Color(0xFF56637A), Color(0xFF3D475B))
     }
 
+    val previewSubSteps = remember(item.subSteps) {
+        item.subSteps.sortedWith(compareBy<SubStepEntity> { it.isDone }.thenBy { it.sortOrder }).take(2)
+    }
+    val remainingSubCount = (item.subSteps.size - previewSubSteps.size).coerceAtLeast(0)
+    val fallbackSummary = remember(task.dueAtMillis, task.notes, timezone) {
+        buildList {
+            task.dueAtMillis?.let { add("截止 ${TimeUtils.formatFriendly(it, timezone)}") }
+            task.notes.trim().takeIf { it.isNotEmpty() }?.let { add(it.replace("\n", " ")) }
+        }.joinToString(" · ")
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .bounceClick(onClick = onClick)
+            .zIndex(if (isFocused) 2f else 0f)
+            .graphicsLayer {
+                scaleX = focusScale
+                scaleY = focusScale
+                alpha = focusAlpha
+            }
+            .animateContentSize(animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f))
+            .bounceClick {
+                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                onToggleFocus()
+            }
             .shadow(
-                elevation = if (tokens.isDark) 10.dp else 12.dp,
+                elevation = if (isFocused) 16.dp else if (tokens.isDark) 10.dp else 12.dp,
                 shape = RoundedCornerShape(22.dp),
                 ambientColor = tokens.shadowAmbient,
                 spotColor = tokens.shadowContact
@@ -654,7 +705,7 @@ fun MetallicSpotlightTaskCard(
                 val topArc = Brush.horizontalGradient(
                     listOf(
                         Color.White.copy(alpha = 0.08f),
-                        Color.White.copy(alpha = 0.45f),
+                        Color.White.copy(alpha = if (isFocused) 0.62f else 0.45f),
                         Color.White.copy(alpha = 0.08f)
                     )
                 )
@@ -696,7 +747,7 @@ fun MetallicSpotlightTaskCard(
                         text = task.title,
                         style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
                         color = Color.White,
-                        maxLines = 1,
+                        maxLines = if (isFocused) 2 else 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -723,8 +774,8 @@ fun MetallicSpotlightTaskCard(
                 Text(
                     text = task.nextAction,
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.80f),
-                    maxLines = 1,
+                    color = Color.White.copy(alpha = 0.82f),
+                    maxLines = if (isFocused) 2 else 1,
                     overflow = TextOverflow.Ellipsis
                 )
             }
@@ -748,6 +799,188 @@ fun MetallicSpotlightTaskCard(
                     color = Color.White
                 )
             }
+
+            // 聚焦态卡内无缝延展：最多 2 条可原地勾选子步骤（或 1 行备注/硬截止）+ 紧凑 3 槽位与详情
+            AnimatedVisibility(
+                visible = isFocused,
+                enter = expandVertically(spring(0.82f, 440f)) + fadeIn(tween(160)),
+                exit = shrinkVertically(spring(0.86f, 460f)) + fadeOut(tween(120))
+            ) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(0.6.dp)
+                            .background(Color.White.copy(alpha = 0.16f))
+                    )
+
+                    if (previewSubSteps.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                            previewSubSteps.forEachIndexed { idx, step ->
+                                InlineSubStepCheckRow(
+                                    step = step,
+                                    onLightCard = false,
+                                    trailingBadge = if (idx == previewSubSteps.lastIndex && remainingSubCount > 0) "+$remainingSubCount" else null,
+                                    onToggle = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        onToggleSubStep(step)
+                                    }
+                                )
+                            }
+                        }
+                    } else if (fallbackSummary.isNotBlank()) {
+                        Text(
+                            text = fallbackSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.76f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        SpotlightGlassChip(
+                            text = "完成",
+                            icon = Icons.Default.Check,
+                            emphasized = true,
+                            onClick = {
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                onDone()
+                            }
+                        )
+                        SpotlightGlassChip(
+                            text = resolveActionDisplayLabel(slot2Action, smartLabel, task.isPinned),
+                            emphasized = false,
+                            onClick = { onExecuteCustomAction(slot2Action) }
+                        )
+                        SpotlightGlassChip(
+                            text = resolveActionDisplayLabel(slot3Action, smartLabel, task.isPinned),
+                            emphasized = false,
+                            onClick = { onExecuteCustomAction(slot3Action) }
+                        )
+                        Spacer(modifier = Modifier.weight(1f))
+                        Row(
+                            modifier = Modifier
+                                .bounceClick(onClick = onOpenDetail)
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "详情",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.88f),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "进入详情",
+                                tint = Color.White.copy(alpha = 0.75f),
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpotlightGlassChip(
+    text: String,
+    emphasized: Boolean,
+    onClick: () -> Unit,
+    icon: ImageVector? = null
+) {
+    Row(
+        modifier = Modifier
+            .bounceClick(onClick = onClick)
+            .clip(RoundedCornerShape(999.dp))
+            .background(Color.White.copy(alpha = if (emphasized) 0.24f else 0.14f))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        if (icon != null) {
+            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(12.dp))
+        }
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.SemiBold,
+            color = Color.White,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun InlineSubStepCheckRow(
+    step: SubStepEntity,
+    onLightCard: Boolean,
+    trailingBadge: String?,
+    onToggle: () -> Unit
+) {
+    val tokens = LocalTaskBrainTokens.current
+    val checkColor = if (onLightCard) {
+        if (step.isDone) tokens.semanticGreen else tokens.textMuted
+    } else {
+        if (step.isDone) Color(0xFF6EE7B7) else Color.White.copy(alpha = 0.60f)
+    }
+    val textColor = if (onLightCard) {
+        if (step.isDone) tokens.textMuted else tokens.textPrimary.copy(alpha = 0.90f)
+    } else {
+        if (step.isDone) Color.White.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.92f)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .clickable(onClick = onToggle)
+            .padding(vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(15.dp)
+                .clip(CircleShape)
+                .background(if (step.isDone) checkColor.copy(alpha = 0.18f) else Color.Transparent)
+                .border(1.2.dp, checkColor, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (step.isDone) {
+                Icon(
+                    imageVector = Icons.Default.Check,
+                    contentDescription = null,
+                    tint = checkColor,
+                    modifier = Modifier.size(10.dp)
+                )
+            }
+        }
+        Text(
+            text = step.content,
+            style = MaterialTheme.typography.bodySmall.copy(
+                textDecoration = if (step.isDone) TextDecoration.LineThrough else TextDecoration.None
+            ),
+            color = textColor,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        if (!trailingBadge.isNullOrBlank()) {
+            Text(
+                text = trailingBadge,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = if (onLightCard) tokens.textMuted else Color.White.copy(alpha = 0.58f)
+            )
         }
     }
 }
@@ -757,17 +990,21 @@ fun MetallicSpotlightTaskCard(
  * - 纯粹 2 行无冗余图标排版（左侧 18dp 留白与焦点卡/顶部电影票严格垂直对齐）
  * - 69.5% 处用 18 齿极细无缝微齿（齿深仅 2.2dp，无傻大缺口、无黑粗缝！）自然咬合
  * - 右侧 30.5% 低饱和深沉着色副券 + **纯粹高对比质感白大数字（浅色黑曜墨色）** + 微小语义色点
- * - 催办红章跨骑压在左票身文字尾部；右滑沿细齿撕票完成；轻点原地弹簧展开自定义 3 槽位 + 详情！
+ * - 列表级互斥景深聚焦：轻点纸票内部丝滑延展紧凑细节（完整标题、下一步、可勾选子步骤/备注、3槽位与详情），不割裂外挂、不大幅挤占其他任务！
  */
 @Composable
 fun CustomizableTaskTicketCard(
     item: TaskWithSubSteps,
     timezone: String,
+    isFocused: Boolean,
+    isDimmed: Boolean,
     slot2Action: CardQuickAction,
     slot3Action: CardQuickAction,
+    onToggleFocus: () -> Unit,
     onClick: () -> Unit,
     onDone: () -> Unit,
     onExecuteCustomAction: (CardQuickAction) -> Unit,
+    onToggleSubStep: (SubStepEntity) -> Unit,
     onReopen: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
@@ -787,7 +1024,21 @@ fun CustomizableTaskTicketCard(
         else -> tokens.stubGradientForWeight(task.weight)
     }
 
-    var isExpanded by remember(task.id) { mutableStateOf(false) }
+    val focusScale by animateFloatAsState(
+        targetValue = when {
+            isFocused -> 1.015f
+            isDimmed -> 0.985f
+            else -> 1f
+        },
+        animationSpec = spring(dampingRatio = 0.82f, stiffness = 440f),
+        label = "ticketFocusScale"
+    )
+    val focusAlpha by animateFloatAsState(
+        targetValue = if (isDimmed) 0.55f else 1f,
+        animationSpec = tween(durationMillis = 200),
+        label = "ticketFocusAlpha"
+    )
+
     var isCompleting by remember(task.id) { mutableStateOf(false) }
     val swipeOffsetX = remember(task.id) { Animatable(0f) }
     val tearAlpha = remember(task.id) { Animatable(1f) }
@@ -805,6 +1056,17 @@ fun CustomizableTaskTicketCard(
             if (item.subSteps.isNotEmpty()) {
                 add("${item.subSteps.count { it.isDone }}/${item.subSteps.size}")
             }
+        }.joinToString(" · ")
+    }
+
+    val previewSubSteps = remember(item.subSteps) {
+        item.subSteps.sortedWith(compareBy<SubStepEntity> { it.isDone }.thenBy { it.sortOrder }).take(2)
+    }
+    val remainingSubCount = (item.subSteps.size - previewSubSteps.size).coerceAtLeast(0)
+    val fallbackSummary = remember(task.dueAtMillis, task.notes, timezone) {
+        buildList {
+            task.dueAtMillis?.let { add("截止 ${TimeUtils.formatFriendly(it, timezone)}") }
+            task.notes.trim().takeIf { it.isNotEmpty() }?.let { add(it.replace("\n", " ")) }
         }.joinToString(" · ")
     }
 
@@ -835,86 +1097,98 @@ fun CustomizableTaskTicketCard(
         }
     }
 
-    Column(
+    Box(
         modifier = modifier
             .fillMaxWidth()
-            .animateContentSize(animationSpec = spring(dampingRatio = 0.80f, stiffness = 420f))
+            .zIndex(if (isFocused) 2f else 0f)
+            .animateContentSize(animationSpec = spring(dampingRatio = 0.82f, stiffness = 430f))
     ) {
-        Box(modifier = Modifier.fillMaxWidth()) {
-            if (isTodo && swipeOffsetX.value > 12f) {
-                Row(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(tokens.semanticGreen.copy(alpha = (swipeOffsetX.value / tearThresholdPx).coerceIn(0.08f, 0.22f)))
-                        .padding(start = 20.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Icon(Icons.Default.Check, null, tint = tokens.semanticGreen, modifier = Modifier.size(18.dp))
-                    Text(
-                        text = if (swipeOffsetX.value >= tearThresholdPx) "松手撕票完成" else "右滑撕票完成",
-                        style = MaterialTheme.typography.labelMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = tokens.semanticGreen
-                    )
-                }
+        if (isTodo && swipeOffsetX.value > 12f) {
+            Row(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(tokens.semanticGreen.copy(alpha = (swipeOffsetX.value / tearThresholdPx).coerceIn(0.08f, 0.22f)))
+                    .padding(start = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(Icons.Default.Check, null, tint = tokens.semanticGreen, modifier = Modifier.size(18.dp))
+                Text(
+                    text = if (swipeOffsetX.value >= tearThresholdPx) "松手撕票完成" else "右滑撕票完成",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = tokens.semanticGreen
+                )
             }
+        }
 
-            // 1:1 复刻「存根」极细无缝微齿双色纸票
+        // 统一实体纸票外壳：上半部 18 齿微齿双色主票 + 聚焦时内部无缝延展的紧凑细节折页
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    translationX = swipeOffsetX.value
+                    rotationZ = (swipeOffsetX.value / 110f).coerceIn(0f, 3.6f)
+                    scaleX = focusScale
+                    scaleY = focusScale
+                    alpha = tearAlpha.value * focusAlpha
+                }
+                .then(
+                    if (isTodo) {
+                        Modifier.pointerInput(task.id) {
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    rawDragX = 0f
+                                    triggeredThresholdHaptic = false
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    rawDragX = (rawDragX + dragAmount).coerceAtLeast(0f)
+                                    if (rawDragX > 6f) {
+                                        change.consume()
+                                        scope.launch { swipeOffsetX.snapTo(rawDragX * 0.85f) }
+                                        if (rawDragX * 0.85f >= tearThresholdPx && !triggeredThresholdHaptic) {
+                                            triggeredThresholdHaptic = true
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        }
+                                    }
+                                },
+                                onDragEnd = {
+                                    if (swipeOffsetX.value >= tearThresholdPx) {
+                                        triggerTearComplete()
+                                    } else {
+                                        scope.launch { swipeOffsetX.animateTo(0f, spring(0.72f, 460f)) }
+                                    }
+                                },
+                                onDragCancel = {
+                                    scope.launch { swipeOffsetX.animateTo(0f, spring(0.72f, 460f)) }
+                                }
+                            )
+                        }
+                    } else Modifier
+                )
+                .shadow(
+                    elevation = when {
+                        isFocused && tokens.isDark -> 13.dp
+                        isFocused && !tokens.isDark -> 15.dp
+                        tokens.isDark -> 6.dp
+                        else -> 9.dp
+                    },
+                    shape = RoundedCornerShape(18.dp),
+                    ambientColor = tokens.shadowAmbient,
+                    spotColor = tokens.shadowContact
+                )
+                .clip(RoundedCornerShape(18.dp))
+                .background(Brush.verticalGradient(listOf(tokens.surfaceCardStart, tokens.surfaceCardEnd)))
+        ) {
+            // 上半部：1:1 复刻「存根」极细无缝微齿双色主票（轻点切换互斥聚焦）
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .graphicsLayer {
-                        translationX = swipeOffsetX.value
-                        rotationZ = (swipeOffsetX.value / 110f).coerceIn(0f, 3.6f)
-                        alpha = tearAlpha.value
-                    }
-                    .then(
-                        if (isTodo) {
-                            Modifier.pointerInput(task.id) {
-                                detectHorizontalDragGestures(
-                                    onDragStart = {
-                                        rawDragX = 0f
-                                        triggeredThresholdHaptic = false
-                                    },
-                                    onHorizontalDrag = { change, dragAmount ->
-                                        rawDragX = (rawDragX + dragAmount).coerceAtLeast(0f)
-                                        if (rawDragX > 6f) {
-                                            change.consume()
-                                            scope.launch { swipeOffsetX.snapTo(rawDragX * 0.85f) }
-                                            if (rawDragX * 0.85f >= tearThresholdPx && !triggeredThresholdHaptic) {
-                                                triggeredThresholdHaptic = true
-                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                            }
-                                        }
-                                    },
-                                    onDragEnd = {
-                                        if (swipeOffsetX.value >= tearThresholdPx) {
-                                            triggerTearComplete()
-                                        } else {
-                                            scope.launch { swipeOffsetX.animateTo(0f, spring(0.72f, 460f)) }
-                                        }
-                                    },
-                                    onDragCancel = {
-                                        scope.launch { swipeOffsetX.animateTo(0f, spring(0.72f, 460f)) }
-                                    }
-                                )
-                            }
-                        } else Modifier
-                    )
-                    .shadow(
-                        elevation = if (tokens.isDark) 6.dp else 9.dp,
-                        shape = RoundedCornerShape(18.dp),
-                        ambientColor = tokens.shadowAmbient,
-                        spotColor = tokens.shadowContact
-                    )
-                    .clip(RoundedCornerShape(18.dp))
                     .drawWithCache {
                         val w = size.width
                         val h = size.height
                         val splitX = w * 0.695f
-                        // 极细精工邮票微齿：18 齿，齿深仅 2.2dp，无缝紧贴咬合（零粗黑缝、零大缺口！）
                         val teethCount = 18
                         val toothDepth = 2.2.dp.toPx()
                         val pitch = h / teethCount
@@ -955,18 +1229,17 @@ fun CustomizableTaskTicketCard(
                         onDrawBehind {
                             drawRect(brush = leftBrush)
                             drawPath(path = rightStubPath, brush = stubBrush)
-                            // 仅顶边极微弱受光高光
                             drawLine(
                                 brush = topRimBrush,
                                 start = Offset(16.dp.toPx(), 0.5.dp.toPx()),
                                 end = Offset(w - 16.dp.toPx(), 0.5.dp.toPx()),
-                                strokeWidth = 0.75.dp.toPx()
+                                strokeWidth = if (isFocused) 1.dp.toPx() else 0.75.dp.toPx()
                             )
                         }
                     }
                     .bounceClick(enabled = !isCompleting) {
                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                        isExpanded = !isExpanded
+                        onToggleFocus()
                     }
             ) {
                 Row(
@@ -975,7 +1248,7 @@ fun CustomizableTaskTicketCard(
                         .height(IntrinsicSize.Min),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // 左侧主体区（69.5%）：纯粹 2 行杂志级排版，无冗余装饰图标
+                    // 左侧主体区（69.5%）：纯粹 2 行杂志级排版，聚焦时放开至 2 行看全标题
                     Column(
                         modifier = Modifier
                             .weight(0.695f)
@@ -998,7 +1271,7 @@ fun CustomizableTaskTicketCard(
                                 text = task.title,
                                 style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
                                 color = tokens.textPrimary,
-                                maxLines = 1,
+                                maxLines = if (isFocused) 2 else 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
@@ -1012,7 +1285,7 @@ fun CustomizableTaskTicketCard(
                         )
                     }
 
-                    // 右侧副券（30.5%）：深沉低饱和底色 + 纯粹质感白大数字（浅色黑曜墨色）！
+                    // 右侧副券（30.5%）：深沉低饱和底色 + 纯粹质感白大数字（浅色黑曜墨色）
                     Box(
                         modifier = Modifier
                             .weight(0.305f)
@@ -1024,7 +1297,6 @@ fun CustomizableTaskTicketCard(
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.Center
                         ) {
-                            // 纯粹质感白/黑曜墨色大数字（彻底告别土味大红大黄促销字！）
                             val numberColor = when (task.status) {
                                 TaskStatus.DONE -> tokens.semanticGreen
                                 else -> tokens.textPrimary
@@ -1068,7 +1340,7 @@ fun CustomizableTaskTicketCard(
                     }
                 }
 
-                // 跨骑在左票身尾部的双环做旧红章（复刻 03_钱包-流水列表 已扣印章）
+                // 跨骑在左票身尾部的双环做旧红章
                 if (isTodo && task.nagCount > 0) {
                     Box(
                         modifier = Modifier
@@ -1118,107 +1390,140 @@ fun CustomizableTaskTicketCard(
                     }
                 }
             }
-        }
 
-        // 原地弹簧展开：展示下一步行动 + 自定义 3 槽位 + 详情入口
-        AnimatedVisibility(
-            visible = isExpanded,
-            enter = expandVertically(spring(0.80f, 440f)) + fadeIn(),
-            exit = shrinkVertically(spring(0.85f, 480f)) + fadeOut()
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 6.dp, start = 8.dp, end = 6.dp, bottom = 2.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
+            // 下半部：纸票内部无缝延展的紧凑细节折页（下一步 + ≤2 条可原地勾选子步骤或备注/截止 + 3 槽位与详情）
+            AnimatedVisibility(
+                visible = isFocused,
+                enter = expandVertically(spring(0.82f, 440f)) + fadeIn(tween(150)),
+                exit = shrinkVertically(spring(0.86f, 460f)) + fadeOut(tween(110))
             ) {
-                if (task.nextAction.isNotBlank()) {
-                    Text(
-                        text = "↳ ${task.nextAction}",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = tokens.textSecondary,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(start = 18.dp, end = 14.dp, bottom = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
-                    if (isTodo) {
-                        ExpandedGlassActionChip(
-                            text = "完成",
-                            icon = Icons.Default.Check,
-                            tint = tokens.semanticGreen,
-                            emphasized = true,
-                            onClick = { triggerTearComplete() }
-                        )
-                        ExpandedGlassActionChip(
-                            text = resolveActionDisplayLabel(slot2Action, smartLabel, task.isPinned),
-                            tint = if (slot2Action == CardQuickAction.AI_MICRO_STEP) tokens.accentBlue else tokens.textPrimary,
-                            emphasized = slot2Action == CardQuickAction.AI_MICRO_STEP,
-                            onClick = {
-                                isExpanded = false
-                                onExecuteCustomAction(slot2Action)
-                            }
-                        )
-                        ExpandedGlassActionChip(
-                            text = resolveActionDisplayLabel(slot3Action, smartLabel, task.isPinned),
-                            tint = if (slot3Action == CardQuickAction.AI_MICRO_STEP) tokens.accentBlue else tokens.textPrimary,
-                            emphasized = slot3Action == CardQuickAction.AI_MICRO_STEP,
-                            onClick = {
-                                isExpanded = false
-                                onExecuteCustomAction(slot3Action)
-                            }
-                        )
-                    } else {
-                        ExpandedGlassActionChip(
-                            text = "恢复待办",
-                            icon = Icons.Default.Restore,
-                            tint = tokens.accentBlue,
-                            emphasized = true,
-                            onClick = {
-                                isExpanded = false
-                                onReopen()
-                            }
-                        )
-                        ExpandedGlassActionChip(
-                            text = "删除",
-                            icon = Icons.Default.DeleteOutline,
-                            tint = tokens.semanticUrgent,
-                            emphasized = false,
-                            onClick = {
-                                isExpanded = false
-                                onDelete()
-                            }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(0.6.dp)
+                            .background(tokens.rimBorderStrong)
+                    )
+
+                    if (task.nextAction.isNotBlank()) {
+                        Text(
+                            text = "↳ ${task.nextAction}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = tokens.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
-                    Spacer(modifier = Modifier.weight(1f))
+                    if (previewSubSteps.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            previewSubSteps.forEachIndexed { idx, step ->
+                                InlineSubStepCheckRow(
+                                    step = step,
+                                    onLightCard = true,
+                                    trailingBadge = if (idx == previewSubSteps.lastIndex && remainingSubCount > 0) "+$remainingSubCount" else null,
+                                    onToggle = {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        onToggleSubStep(step)
+                                    }
+                                )
+                            }
+                        }
+                    } else if (fallbackSummary.isNotBlank()) {
+                        Text(
+                            text = fallbackSummary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
 
                     Row(
                         modifier = Modifier
-                            .bounceClick {
-                                isExpanded = false
-                                onClick()
-                            }
-                            .padding(horizontal = 6.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .fillMaxWidth()
+                            .padding(top = 1.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
                     ) {
-                        Text(
-                            text = "详情",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = tokens.textSecondary,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
-                            contentDescription = "进入详情",
-                            tint = tokens.textMuted,
-                            modifier = Modifier.size(15.dp)
-                        )
+                        if (isTodo) {
+                            ExpandedGlassActionChip(
+                                text = "完成",
+                                icon = Icons.Default.Check,
+                                tint = tokens.semanticGreen,
+                                emphasized = true,
+                                onClick = { triggerTearComplete() }
+                            )
+                            ExpandedGlassActionChip(
+                                text = resolveActionDisplayLabel(slot2Action, smartLabel, task.isPinned),
+                                tint = if (slot2Action == CardQuickAction.AI_MICRO_STEP) tokens.accentBlue else tokens.textPrimary,
+                                emphasized = slot2Action == CardQuickAction.AI_MICRO_STEP,
+                                onClick = {
+                                    onToggleFocus()
+                                    onExecuteCustomAction(slot2Action)
+                                }
+                            )
+                            ExpandedGlassActionChip(
+                                text = resolveActionDisplayLabel(slot3Action, smartLabel, task.isPinned),
+                                tint = if (slot3Action == CardQuickAction.AI_MICRO_STEP) tokens.accentBlue else tokens.textPrimary,
+                                emphasized = slot3Action == CardQuickAction.AI_MICRO_STEP,
+                                onClick = {
+                                    onToggleFocus()
+                                    onExecuteCustomAction(slot3Action)
+                                }
+                            )
+                        } else {
+                            ExpandedGlassActionChip(
+                                text = "恢复待办",
+                                icon = Icons.Default.Restore,
+                                tint = tokens.accentBlue,
+                                emphasized = true,
+                                onClick = {
+                                    onToggleFocus()
+                                    onReopen()
+                                }
+                            )
+                            ExpandedGlassActionChip(
+                                text = "删除",
+                                icon = Icons.Default.DeleteOutline,
+                                tint = tokens.semanticUrgent,
+                                emphasized = false,
+                                onClick = {
+                                    onToggleFocus()
+                                    onDelete()
+                                }
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.weight(1f))
+
+                        Row(
+                            modifier = Modifier
+                                .bounceClick {
+                                    onToggleFocus()
+                                    onClick()
+                                }
+                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "详情",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = "进入详情",
+                                tint = tokens.textMuted,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
                     }
                 }
             }

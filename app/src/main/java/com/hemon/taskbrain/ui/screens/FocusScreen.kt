@@ -11,6 +11,8 @@ import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.animateScrollBy
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,6 +30,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -53,6 +56,7 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -67,6 +71,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.hemon.taskbrain.data.local.RecurrenceRule
+import com.hemon.taskbrain.data.local.SubStepEntity
 import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
 import com.hemon.taskbrain.data.settings.CardQuickAction
@@ -89,11 +94,13 @@ import com.hemon.taskbrain.ui.viewmodel.FocusTab
 import com.hemon.taskbrain.ui.viewmodel.TaskSortMode
 import com.hemon.taskbrain.ui.viewmodel.TopSection
 import com.hemon.taskbrain.util.TimeUtils
+import kotlinx.coroutines.delay
 import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
 
 /**
@@ -126,6 +133,7 @@ fun FocusScreen(
     onOpenRescueMode: () -> Unit,
     onMarkDone: (Long) -> Unit,
     onExecuteCustomAction: (TaskWithSubSteps, CardQuickAction) -> Unit,
+    onToggleSubStep: (SubStepEntity) -> Unit,
     onReopenTask: (Long) -> Unit,
     onDeleteTask: (Long) -> Unit,
     onArchiveOverdueLowPriority: () -> Unit,
@@ -165,8 +173,19 @@ fun FocusScreen(
 
     var visibleMonth by remember { mutableStateOf(YearMonth.from(todayDate)) }
     var selectedDate by remember { mutableStateOf(todayDate) }
+    var focusedTaskId by remember { mutableStateOf<Long?>(null) }
     var showArchiveConfirm by remember { mutableStateOf(false) }
     var showManualDialog by remember { mutableStateOf(false) }
+
+    // 切换视图、筛选、搜索或任务消失时自动退出聚焦
+    LaunchedEffect(topSection, selectedTab, selectedTag, searchActive, selectedDate) {
+        focusedTaskId = null
+    }
+    LaunchedEffect(allTasks) {
+        if (focusedTaskId != null && allTasks.none { it.task.id == focusedTaskId }) {
+            focusedTaskId = null
+        }
+    }
 
     TaskBrainCanvas {
         Column(
@@ -174,10 +193,14 @@ fun FocusScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            // 1. 一体化杂志氛围头部：左上大标题+日期，右上两枚水晶圆钮+精巧「清单/日历」胶囊（零多余顶栏占位）
+            // 1. 一体化杂志氛围头部：左上大标题+日期，右上两枚水晶圆钮+精巧「清单/日历」胶囊（点击空白区域自动退出聚焦）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null
+                    ) { focusedTaskId = null }
                     .padding(start = 18.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -264,6 +287,11 @@ fun FocusScreen(
                                 sortMode = sortMode,
                                 selectedTag = selectedTag,
                                 searchQuery = searchQuery,
+                                focusedTaskId = focusedTaskId,
+                                onToggleFocus = { id ->
+                                    focusedTaskId = if (focusedTaskId == id) null else id
+                                },
+                                onClearFocus = { focusedTaskId = null },
                                 onSelectTab = onSelectTab,
                                 onToggleSort = onToggleSort,
                                 onToggleTag = onToggleTag,
@@ -271,10 +299,17 @@ fun FocusScreen(
                                 onOpenManualAdd = { showManualDialog = true },
                                 onOpenArchiveConfirm = { showArchiveConfirm = true },
                                 onOpenTaskDetail = onOpenTaskDetail,
-                                onMarkDone = onMarkDone,
+                                onMarkDone = { id ->
+                                    if (focusedTaskId == id) focusedTaskId = null
+                                    onMarkDone(id)
+                                },
                                 onExecuteCustomAction = onExecuteCustomAction,
+                                onToggleSubStep = onToggleSubStep,
                                 onReopenTask = onReopenTask,
-                                onDeleteTask = onDeleteTask
+                                onDeleteTask = { id ->
+                                    if (focusedTaskId == id) focusedTaskId = null
+                                    onDeleteTask(id)
+                                }
                             )
                         }
 
@@ -285,16 +320,28 @@ fun FocusScreen(
                                 todayDate = todayDate,
                                 visibleMonth = visibleMonth,
                                 selectedDate = selectedDate,
+                                focusedTaskId = focusedTaskId,
+                                onToggleFocus = { id ->
+                                    focusedTaskId = if (focusedTaskId == id) null else id
+                                },
+                                onClearFocus = { focusedTaskId = null },
                                 onChangeMonth = { visibleMonth = it },
                                 onSelectDate = {
                                     selectedDate = it
                                     visibleMonth = YearMonth.from(it)
                                 },
                                 onOpenTaskDetail = onOpenTaskDetail,
-                                onMarkDone = onMarkDone,
+                                onMarkDone = { id ->
+                                    if (focusedTaskId == id) focusedTaskId = null
+                                    onMarkDone(id)
+                                },
                                 onExecuteCustomAction = onExecuteCustomAction,
+                                onToggleSubStep = onToggleSubStep,
                                 onReopenTask = onReopenTask,
-                                onDeleteTask = onDeleteTask
+                                onDeleteTask = { id ->
+                                    if (focusedTaskId == id) focusedTaskId = null
+                                    onDeleteTask(id)
+                                }
                             )
                         }
                     }
@@ -379,6 +426,9 @@ private fun ListSectionContent(
     sortMode: TaskSortMode,
     selectedTag: String?,
     searchQuery: String,
+    focusedTaskId: Long?,
+    onToggleFocus: (Long) -> Unit,
+    onClearFocus: () -> Unit,
     onSelectTab: (FocusTab) -> Unit,
     onToggleSort: () -> Unit,
     onToggleTag: (String?) -> Unit,
@@ -388,10 +438,12 @@ private fun ListSectionContent(
     onOpenTaskDetail: (Long) -> Unit,
     onMarkDone: (Long) -> Unit,
     onExecuteCustomAction: (TaskWithSubSteps, CardQuickAction) -> Unit,
+    onToggleSubStep: (SubStepEntity) -> Unit,
     onReopenTask: (Long) -> Unit,
     onDeleteTask: (Long) -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
+    val listState = rememberLazyListState()
     val query = searchQuery.trim().lowercase()
 
     val baseFiltered = remember(allTasks, selectedTag, query) {
@@ -444,18 +496,53 @@ private fun ListSectionContent(
         if (spotlightItem != null) displayed.filterNot { it.task.id == spotlightItem.task.id } else displayed
     }
 
+    // 点中任务聚焦时，柔和微滚让卡片停留在视野舒适居中带（展开后不被底栏遮挡，且不生硬跳屏）
+    LaunchedEffect(focusedTaskId) {
+        val targetId = focusedTaskId ?: return@LaunchedEffect
+        delay(55)
+        val layoutInfo = listState.layoutInfo
+        val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull {
+            it.key == targetId || it.key == "spotlight_$targetId"
+        } ?: return@LaunchedEffect
+        val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
+        val desiredTop = (viewportHeight * 0.28f).toInt()
+        val delta = (itemInfo.offset - desiredTop).toFloat()
+        if (abs(delta) > 42f) {
+            listState.animateScrollBy(
+                value = delta,
+                animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f)
+            )
+        }
+    }
+
+    val hasFocus = focusedTaskId != null && displayed.any { it.task.id == focusedTaskId }
+
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {
+                if (hasFocus) onClearFocus()
+            },
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. 实体电影票锯齿进度条（利落直线分界，1:1 复刻标杆 10_今天-概览）
+        // 1. 实体电影票锯齿进度条（利落直线分界，点击亦可退出聚焦）
         item(key = "progress_ticket") {
             ArtisticProgressTicket(
                 doneCount = doneOnlyCount,
                 todoCount = allTodo.size,
                 nextReminderTitle = nextTitle,
-                nextReminderTime = nextTime
+                nextReminderTime = nextTime,
+                modifier = Modifier.clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
+                    if (hasFocus) onClearFocus()
+                }
             )
         }
 
@@ -542,14 +629,29 @@ private fun ListSectionContent(
             }
         }
 
-        // 5. 金属拉丝焦点卡（存在紧急/置顶时展示，打破单调卡片排排坐）
+        // 5. 金属拉丝焦点卡（纳入同一套互斥景深聚焦体系）
         if (spotlightItem != null) {
             item(key = "spotlight_${spotlightItem.task.id}") {
+                val isSpotFocused = focusedTaskId == spotlightItem.task.id
                 MetallicSpotlightTaskCard(
                     item = spotlightItem,
                     timezone = settings.timezone,
-                    onClick = { onOpenTaskDetail(spotlightItem.task.id) },
+                    isFocused = isSpotFocused,
+                    isDimmed = hasFocus && !isSpotFocused,
+                    slot2Action = settings.cardSlot2,
+                    slot3Action = settings.cardSlot3,
+                    onToggleFocus = { onToggleFocus(spotlightItem.task.id) },
+                    onOpenDetail = {
+                        onClearFocus()
+                        onOpenTaskDetail(spotlightItem.task.id)
+                    },
                     onQuickGuide = { onExecuteCustomAction(spotlightItem, CardQuickAction.AI_MICRO_STEP) },
+                    onDone = { onMarkDone(spotlightItem.task.id) },
+                    onExecuteCustomAction = { action ->
+                        onClearFocus()
+                        onExecuteCustomAction(spotlightItem, action)
+                    },
+                    onToggleSubStep = onToggleSubStep,
                     modifier = Modifier.animateItem(placementSpec = spring(0.82f, 380f))
                 )
             }
@@ -596,14 +698,19 @@ private fun ListSectionContent(
             }
         } else {
             items(remainingTicketList, key = { it.task.id }) { item ->
+                val isItemFocused = focusedTaskId == item.task.id
                 CustomizableTaskTicketCard(
                     item = item,
                     timezone = settings.timezone,
+                    isFocused = isItemFocused,
+                    isDimmed = hasFocus && !isItemFocused,
                     slot2Action = settings.cardSlot2,
                     slot3Action = settings.cardSlot3,
+                    onToggleFocus = { onToggleFocus(item.task.id) },
                     onClick = { onOpenTaskDetail(item.task.id) },
                     onDone = { onMarkDone(item.task.id) },
                     onExecuteCustomAction = { action -> onExecuteCustomAction(item, action) },
+                    onToggleSubStep = onToggleSubStep,
                     onReopen = { onReopenTask(item.task.id) },
                     onDelete = { onDeleteTask(item.task.id) },
                     modifier = Modifier.animateItem(placementSpec = spring(0.82f, 380f))
@@ -620,15 +727,20 @@ private fun CalendarSectionContent(
     todayDate: LocalDate,
     visibleMonth: YearMonth,
     selectedDate: LocalDate,
+    focusedTaskId: Long?,
+    onToggleFocus: (Long) -> Unit,
+    onClearFocus: () -> Unit,
     onChangeMonth: (YearMonth) -> Unit,
     onSelectDate: (LocalDate) -> Unit,
     onOpenTaskDetail: (Long) -> Unit,
     onMarkDone: (Long) -> Unit,
     onExecuteCustomAction: (TaskWithSubSteps, CardQuickAction) -> Unit,
+    onToggleSubStep: (SubStepEntity) -> Unit,
     onReopenTask: (Long) -> Unit,
     onDeleteTask: (Long) -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
+    val listState = rememberLazyListState()
     val todoByDate = remember(allTasks, settings.timezone) {
         allTasks
             .filter { it.task.status == TaskStatus.TODO }
@@ -657,8 +769,34 @@ private fun CalendarSectionContent(
         visibleMonth.format(DateTimeFormatter.ofPattern("yyyy年M月", Locale.CHINA))
     }
 
+    LaunchedEffect(focusedTaskId) {
+        val targetId = focusedTaskId ?: return@LaunchedEffect
+        delay(55)
+        val layoutInfo = listState.layoutInfo
+        val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == targetId } ?: return@LaunchedEffect
+        val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
+        val desiredTop = (viewportHeight * 0.34f).toInt()
+        val delta = (itemInfo.offset - desiredTop).toFloat()
+        if (abs(delta) > 42f) {
+            listState.animateScrollBy(
+                value = delta,
+                animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f)
+            )
+        }
+    }
+
+    val hasFocus = focusedTaskId != null && selectedDayTasks.any { it.task.id == focusedTaskId }
+
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        state = listState,
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null
+            ) {
+                if (hasFocus) onClearFocus()
+            },
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -800,14 +938,19 @@ private fun CalendarSectionContent(
             }
         } else {
             items(selectedDayTasks, key = { it.task.id }) { item ->
+                val isItemFocused = focusedTaskId == item.task.id
                 CustomizableTaskTicketCard(
                     item = item,
                     timezone = settings.timezone,
+                    isFocused = isItemFocused,
+                    isDimmed = hasFocus && !isItemFocused,
                     slot2Action = settings.cardSlot2,
                     slot3Action = settings.cardSlot3,
+                    onToggleFocus = { onToggleFocus(item.task.id) },
                     onClick = { onOpenTaskDetail(item.task.id) },
                     onDone = { onMarkDone(item.task.id) },
                     onExecuteCustomAction = { action -> onExecuteCustomAction(item, action) },
+                    onToggleSubStep = onToggleSubStep,
                     onReopen = { onReopenTask(item.task.id) },
                     onDelete = { onDeleteTask(item.task.id) },
                     modifier = Modifier.animateItem(placementSpec = spring(0.82f, 380f))
