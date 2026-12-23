@@ -17,10 +17,12 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -612,6 +614,7 @@ fun ArtisticProgressTicket(
  * - 支持「当前第一要务（临时专心置顶）」专属态：显示实时剩余复催分钟数、一键改时长(5/10/20/30m)与退出专心
  * - 纳入列表级统一互斥聚焦：轻点丝滑展开子步骤/备注与快捷操作带，其余任务柔和退暗。
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun MetallicSpotlightTaskCard(
     item: TaskWithSubSteps,
@@ -688,6 +691,7 @@ fun MetallicSpotlightTaskCard(
         }.joinToString(" · ")
     }
 
+    val cardInteraction = remember { MutableInteractionSource() }
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -697,11 +701,20 @@ fun MetallicSpotlightTaskCard(
                 scaleY = focusScale
                 alpha = focusAlpha
             }
-            .animateContentSize(animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f))
-            .bounceClick {
-                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                onToggleFocus()
-            }
+            .combinedClickable(
+                interactionSource = cardInteraction,
+                indication = null,
+                onClick = {
+                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    onToggleFocus()
+                },
+                onDoubleClick = {
+                    if (isTempFocusMode) {
+                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        onClearTempFocus()
+                    }
+                }
+            )
             .shadow(
                 elevation = if (isFocused || isTempFocusMode) 14.dp else if (tokens.isDark) 10.dp else 11.dp,
                 shape = RoundedCornerShape(22.dp),
@@ -792,10 +805,10 @@ fun MetallicSpotlightTaskCard(
                                 .background(Color(0xFFF6C68E))
                         )
                         Text(
-                            text = "此刻 · ${tempFocusRemainingMinutes.coerceAtLeast(1)}m",
+                            text = "此刻 · ${tempFocusRemainingMinutes.coerceAtLeast(1)}m · 双击退出",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFeatureSettings = "tnum",
-                                letterSpacing = 0.4.sp
+                                letterSpacing = 0.3.sp
                             ),
                             color = Color(0xFFFFE9CF),
                             fontWeight = FontWeight.SemiBold,
@@ -844,7 +857,7 @@ fun MetallicSpotlightTaskCard(
                         text = task.title,
                         style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp),
                         color = Color.White,
-                        maxLines = if (isFocused) 2 else 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
@@ -897,11 +910,11 @@ fun MetallicSpotlightTaskCard(
                 )
             }
 
-            // 聚焦态卡内无缝延展：第一要务时长快切(若激活) + 最多 2 条可原地勾选子步骤（或备注/截止）+ 紧凑 3 槽位与详情
+            // 聚焦态卡内无缝延展：单一平滑垂直过渡，彻底避免与外层 animateContentSize 双重打架卡顿
             AnimatedVisibility(
                 visible = isFocused,
-                enter = expandVertically(spring(0.82f, 440f)) + fadeIn(tween(160)),
-                exit = shrinkVertically(spring(0.86f, 460f)) + fadeOut(tween(120))
+                enter = expandVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 460f)) + fadeIn(tween(150)),
+                exit = shrinkVertically(spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 500f)) + fadeOut(tween(110))
             ) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -1227,7 +1240,6 @@ fun CustomizableTaskTicketCard(
         modifier = modifier
             .fillMaxWidth()
             .zIndex(if (isFocused) 2f else 0f)
-            .animateContentSize(animationSpec = spring(dampingRatio = 0.82f, stiffness = 430f))
     ) {
         if (isTodo && swipeOffsetX.value > 12f) {
             Row(

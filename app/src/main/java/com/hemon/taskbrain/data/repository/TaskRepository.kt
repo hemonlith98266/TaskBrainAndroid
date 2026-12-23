@@ -777,6 +777,23 @@ class TaskRepository(
         return dao.archiveOverdueLowPriorityTasks(now)
     }
 
+    /** 从所有任务中移除指定标签（用于清理杂乱标签或删除标签时同步清理） */
+    suspend fun removeTagFromAllTasks(tag: String): Int {
+        val target = tag.trim().removePrefix("#")
+        if (target.isEmpty()) return 0
+        val all = dao.getAllTasksWithSubSteps()
+        var affected = 0
+        for (item in all) {
+            val list = item.task.tagList
+            if (list.contains(target)) {
+                val updated = list.filterNot { it == target }.joinToString(",")
+                dao.updateTask(item.task.copy(tags = updated, updatedAtMillis = System.currentTimeMillis()))
+                affected++
+            }
+        }
+        return affected
+    }
+
     suspend fun toggleSubStep(step: SubStepEntity) {
         dao.updateSubStep(step.copy(isDone = !step.isDone))
     }

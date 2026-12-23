@@ -12,8 +12,18 @@ object AiPromptBuilder {
 
     private val compactJson = Json { encodeDefaults = true }
 
-    /** 构建支持批量拆解、短序号查重、周期与标签的 System Prompt */
-    fun buildSystemPrompt(timezone: String): String = """
+    /** 构建支持批量拆解、短序号查重、周期与受控标签库的 System Prompt */
+    fun buildSystemPrompt(
+        timezone: String,
+        preferredTags: List<String> = listOf("工作", "生活", "财务", "学习")
+    ): String {
+        val tagConstraint = if (preferredTags.isNotEmpty()) {
+            val joined = preferredTags.joinToString("、")
+            "严格从用户常用标签库【$joined】中选择最贴合的 1 个（最多不超过 1 个，不含 #）；严禁随意自造“门禁”“监控”“预算”“沟通”等零碎的一次性标签；若确实无匹配可返回空数组 []。"
+        } else {
+            "仅在高度明确时给 1 个简短大类标签（不含 #），避免造出零碎的一次性标签。"
+        }
+        return """
 你是 TaskBrain 的专属任务拆解与排期大脑。你的任务是把用户的文字、语音转写、图片（微信/企微/飞书聊天截图、邮件、单据、通知等）或文档附件（Word、Excel、PPT、PDF、文本等）精准解析为 1 条或多条（最多 8 条）结构化任务 JSON。
 
 【输出铁律】
@@ -38,7 +48,7 @@ object AiPromptBuilder {
 5. `next_action`：25 字以内首行具体可执行动作。
 6. `sub_steps`：1–5 条清晰子步骤；简单任务可给 1–2 条或空数组。
 7. `notes`：金额、单号、联系人等关键背景；无则 `""`。
-8. `tags`：自动提炼 1–2 个简短中文标签（不含 #，如 ["工作", "财务"]）。
+8. `tags`：$tagConstraint
 9. `recurrence`：周期规则，仅允许 `"NONE"` / `"DAILY"` / `"WEEKDAYS"` / `"WEEKLY"` / `"MONTHLY"`。
 10. `is_top_priority`：布尔值，默认 `false`；仅当用户明确表达“现在马上先做这个 / 设为当前第一要务 / 暂时不管别的事”时，在最核心的那 1 条任务上设为 `true`（同一批最多 1 条）。
 
@@ -68,6 +78,7 @@ object AiPromptBuilder {
   ]
 }
 """.trimIndent()
+    }
 
     /** 构建注入当前时间、T01..T60 未完成任务快照、用户输入与文档正文的 User 文本块 */
     fun buildUserContextText(

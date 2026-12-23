@@ -16,16 +16,30 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -35,6 +49,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
 import com.hemon.taskbrain.reminder.NotificationHelper
@@ -179,12 +195,14 @@ class MainActivity : ComponentActivity() {
                 val searchQuery by viewModel.searchQuery.collectAsState()
                 val captureBarState by viewModel.captureBarState.collectAsState()
                 val batchPreviewItems by viewModel.batchPreviewItems.collectAsState()
+                val isBatchPreviewMinimized by viewModel.isBatchPreviewMinimized.collectAsState()
                 val rescueState by viewModel.rescueState.collectAsState()
                 val activeGuideTaskId by viewModel.activeGuideTaskId.collectAsState()
                 val isBreakingDown by viewModel.isBreakingDownMicroSteps.collectAsState()
                 val pickTimeTarget by viewModel.pickTimeTargetTask.collectAsState()
                 val isTestingApi by viewModel.isTestingApi.collectAsState()
                 val apiPingResult by viewModel.apiPingResult.collectAsState()
+                val updateState by viewModel.updateState.collectAsState()
 
                 val snackbarHostState = remember { SnackbarHostState() }
 
@@ -227,6 +245,8 @@ class MainActivity : ComponentActivity() {
                                 onSelectTab = viewModel::selectTab,
                                 onToggleSort = viewModel::toggleSortMode,
                                 onToggleTag = viewModel::toggleTagFilter,
+                                onAddCustomTag = viewModel::addCustomTag,
+                                onRemoveCustomTag = { viewModel.removeCustomTag(it) },
                                 onToggleSearch = viewModel::toggleSearchActive,
                                 onSearchQueryChange = viewModel::updateSearchQuery,
                                 onOpenSettings = { currentRoute = AppRoute.Settings },
@@ -283,6 +303,7 @@ class MainActivity : ComponentActivity() {
                                 settings = settings,
                                 isTestingApi = isTestingApi,
                                 apiPingResult = apiPingResult,
+                                updateState = updateState,
                                 onBack = { currentRoute = AppRoute.Focus },
                                 onSetThemeMode = viewModel::setThemeMode,
                                 onUpdateCardSlot = viewModel::updateCardSlot,
@@ -301,7 +322,9 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onImportBackup = {
                                     importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                                }
+                                },
+                                onCheckAppUpdate = viewModel::checkAppUpdate,
+                                onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate
                             )
                         }
                     }
@@ -344,16 +367,68 @@ class MainActivity : ComponentActivity() {
                         }
                     }
 
-                    // AI 批量预览勾选 + Gemini 流光磁吸手拉调分抽屉
+                    // AI 批量预览勾选 + Gemini 流光磁吸手拉调分抽屉（误触遮罩自动暂存不丢失）
                     BatchPreviewSheet(
                         items = batchPreviewItems,
-                        onDismiss = viewModel::dismissBatchPreview,
+                        isVisible = !isBatchPreviewMinimized,
+                        onMinimize = viewModel::minimizeBatchPreview,
+                        onDiscard = viewModel::dismissBatchPreview,
                         onToggleSelect = viewModel::toggleBatchItemSelected,
                         onToggleTopPriority = viewModel::toggleBatchItemTopPriority,
                         onScoreChange = viewModel::updateBatchItemScore,
                         onUpdateItemDraft = viewModel::updateBatchItemDraft,
                         onCommitSelected = viewModel::commitBatchPreview
                     )
+
+                    // 误触收起后的常驻恢复悬浮横条（点击立即恢复，点右侧 × 才真正放弃）
+                    if (batchPreviewItems.isNotEmpty() && isBatchPreviewMinimized && currentRoute == AppRoute.Focus) {
+                        Surface(
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .navigationBarsPadding()
+                                .padding(bottom = 86.dp, start = 16.dp, end = 16.dp)
+                                .fillMaxWidth()
+                                .clickable(onClick = viewModel::restoreBatchPreview),
+                            shape = RoundedCornerShape(18.dp),
+                            color = tokens.surfaceCardElevated,
+                            border = BorderStroke(1.dp, tokens.accentBlue.copy(alpha = 0.55f)),
+                            shadowElevation = 8.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = tokens.accentBlue,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "有 ${batchPreviewItems.size} 条 AI 拆解待确认 · 点击继续",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.textPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .size(24.dp)
+                                        .clip(CircleShape)
+                                        .clickable(onClick = viewModel::dismissBatchPreview),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "放弃待确认列表",
+                                        tint = tokens.textSecondary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     // 悬浮于输入条上方的双主题 Snackbar（支持 5 秒撤销按钮）
                     SnackbarHost(

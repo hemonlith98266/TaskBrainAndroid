@@ -66,14 +66,16 @@ import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 @Composable
 fun BatchPreviewSheet(
     items: List<BatchPreviewItem>,
-    onDismiss: () -> Unit,
+    isVisible: Boolean = true,
+    onMinimize: () -> Unit,
+    onDiscard: () -> Unit,
     onToggleSelect: (String) -> Unit,
     onToggleTopPriority: (String) -> Unit,
     onScoreChange: (String, Int) -> Unit,
     onUpdateItemDraft: (String, AiTaskDraft) -> Unit,
     onCommitSelected: () -> Unit
 ) {
-    if (items.isEmpty()) return
+    if (items.isEmpty() || !isVisible) return
 
     val tokens = LocalTaskBrainTokens.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -82,7 +84,7 @@ fun BatchPreviewSheet(
     val selectedCount = items.count { it.selected }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = onMinimize,
         sheetState = sheetState,
         containerColor = tokens.surfaceCardElevated,
         scrimColor = MaterialTheme.colorScheme.scrim,
@@ -145,13 +147,13 @@ fun BatchPreviewSheet(
                 Surface(
                     modifier = Modifier
                         .weight(0.85f)
-                        .clickable(onClick = onDismiss),
+                        .clickable(onClick = onDiscard),
                     shape = RoundedCornerShape(999.dp),
                     color = tokens.surfaceSubtle,
                     border = BorderStroke(0.75.dp, tokens.rimBorderStrong)
                 ) {
                     Box(modifier = Modifier.padding(vertical = 13.dp), contentAlignment = Alignment.Center) {
-                        Text("取消", color = tokens.textSecondary, fontWeight = FontWeight.Medium)
+                        Text("放弃", color = tokens.textSecondary, fontWeight = FontWeight.Medium)
                     }
                 }
                 Button(

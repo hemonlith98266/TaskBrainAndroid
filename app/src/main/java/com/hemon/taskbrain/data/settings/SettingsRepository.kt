@@ -71,22 +71,22 @@ enum class CardPreset(
 ) {
     DEADLINE_GUARD(
         id = "deadline_guard",
-        title = "死磕防漏流",
-        subtitle = "完成 · +30m · 智能顺延",
+        title = "防遗忘提醒",
+        subtitle = "完成 · 延迟30分 · 智能推迟",
         slot2 = CardQuickAction.SNOOZE_30M,
         slot3 = CardQuickAction.SMART_SNOOZE
     ),
     ADHD_RELIEF(
         id = "adhd_relief",
-        title = "ADHD 减负流",
-        subtitle = "完成 · AI 拆一步 · 今晚 20:00",
+        title = "分步拆解",
+        subtitle = "完成 · 拆一步 · 今晚 20:00",
         slot2 = CardQuickAction.AI_MICRO_STEP,
         slot3 = CardQuickAction.TONIGHT_20
     ),
     QUICK_MEMO(
         id = "quick_memo",
-        title = "极速备忘流",
-        subtitle = "完成 · 智能顺延 · 复制",
+        title = "快速处理",
+        subtitle = "完成 · 智能推迟 · 复制内容",
         slot2 = CardQuickAction.SMART_SNOOZE,
         slot3 = CardQuickAction.COPY_CONTENT
     )
@@ -155,8 +155,12 @@ data class SettingsState(
     val cardSlot3: CardQuickAction = CardQuickAction.SMART_SNOOZE,
     val tempFocusTaskId: Long? = null,
     val tempFocusUntilMillis: Long = 0L,
-    val tempFocusDefaultMinutes: Int = 10
+    val tempFocusDefaultMinutes: Int = 10,
+    val customTags: List<String> = DEFAULT_CUSTOM_TAGS
 ) {
+    companion object {
+        val DEFAULT_CUSTOM_TAGS = listOf("工作", "生活", "财务", "学习")
+    }
     val providerPreset: AiProviderPreset
         get() = AiProviderPreset.fromId(providerId)
 
@@ -186,6 +190,7 @@ class SettingsRepository(private val context: Context) {
         val TEMP_FOCUS_TASK_ID = longPreferencesKey("temp_focus_task_id")
         val TEMP_FOCUS_UNTIL_MILLIS = longPreferencesKey("temp_focus_until_millis")
         val TEMP_FOCUS_DEFAULT_MINUTES = intPreferencesKey("temp_focus_default_minutes")
+        val CUSTOM_TAGS = stringPreferencesKey("custom_tags")
     }
 
     val settingsFlow: Flow<SettingsState> = context.settingsDataStore.data.map { prefs ->
@@ -206,7 +211,10 @@ class SettingsRepository(private val context: Context) {
             cardSlot3 = CardQuickAction.fromId(prefs[Keys.CARD_SLOT_3], CardQuickAction.SMART_SNOOZE),
             tempFocusTaskId = rawFocusId.takeIf { it > 0L },
             tempFocusUntilMillis = prefs[Keys.TEMP_FOCUS_UNTIL_MILLIS] ?: 0L,
-            tempFocusDefaultMinutes = (prefs[Keys.TEMP_FOCUS_DEFAULT_MINUTES] ?: 10).coerceIn(5, 120)
+            tempFocusDefaultMinutes = (prefs[Keys.TEMP_FOCUS_DEFAULT_MINUTES] ?: 10).coerceIn(5, 120),
+            customTags = prefs[Keys.CUSTOM_TAGS]?.let { raw ->
+                raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+            } ?: SettingsState.DEFAULT_CUSTOM_TAGS
         )
     }
 
@@ -287,6 +295,32 @@ class SettingsRepository(private val context: Context) {
     suspend fun updateTempFocusDefaultMinutes(minutes: Int) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.TEMP_FOCUS_DEFAULT_MINUTES] = minutes.coerceIn(5, 120)
+        }
+    }
+
+    /** 新增用户自定义常用标签 */
+    suspend fun addCustomTag(rawTag: String) {
+        val clean = rawTag.trim().removePrefix("#").replace(",", "").replace("，", "").take(12)
+        if (clean.isEmpty()) return
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_TAGS]?.let { raw ->
+                raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            } ?: SettingsState.DEFAULT_CUSTOM_TAGS
+            val updated = (current + clean).distinct().take(20)
+            prefs[Keys.CUSTOM_TAGS] = updated.joinToString(",")
+        }
+    }
+
+    /** 删除用户自定义常用标签 */
+    suspend fun removeCustomTag(tag: String) {
+        val target = tag.trim().removePrefix("#")
+        if (target.isEmpty()) return
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_TAGS]?.let { raw ->
+                raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
+            } ?: SettingsState.DEFAULT_CUSTOM_TAGS
+            val updated = current.filterNot { it == target }
+            prefs[Keys.CUSTOM_TAGS] = updated.joinToString(",")
         }
     }
 }

@@ -22,6 +22,8 @@ import com.hemon.taskbrain.data.settings.CardPreset
 import com.hemon.taskbrain.data.settings.CardQuickAction
 import com.hemon.taskbrain.data.settings.SettingsState
 import com.hemon.taskbrain.data.settings.ThemeMode
+import com.hemon.taskbrain.util.AppUpdateInfo
+import com.hemon.taskbrain.util.AppUpdateManager
 import com.hemon.taskbrain.util.AttachedDocument
 import com.hemon.taskbrain.util.DocumentExtractor
 import com.hemon.taskbrain.util.ImageCompressor
@@ -80,6 +82,15 @@ data class RescueUiState(
     val deferrableIds: List<Long> = emptyList()
 )
 
+/** 在线更新检查与下载状态 */
+data class AppUpdateUiState(
+    val isChecking: Boolean = false,
+    val isDownloading: Boolean = false,
+    val downloadProgress: Float = 0f,
+    val info: AppUpdateInfo? = null,
+    val statusMessage: String? = null
+)
+
 /** 带可选撤销回调的提示消息 */
 data class ToastBannerMessage(
     val text: String,
@@ -126,6 +137,8 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _batchPreviewItems = MutableStateFlow<List<BatchPreviewItem>>(emptyList())
     val batchPreviewItems: StateFlow<List<BatchPreviewItem>> = _batchPreviewItems.asStateFlow()
+    private val _isBatchPreviewMinimized = MutableStateFlow(false)
+    val isBatchPreviewMinimized: StateFlow<Boolean> = _isBatchPreviewMinimized.asStateFlow()
     private var lastSnapshotMap: Map<String, TodoSnapshotRef> = emptyMap()
 
     private val _rescueState = MutableStateFlow(RescueUiState())
@@ -145,6 +158,9 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _apiPingResult = MutableStateFlow<ApiPingResult?>(null)
     val apiPingResult: StateFlow<ApiPingResult?> = _apiPingResult.asStateFlow()
+
+    private val _updateState = MutableStateFlow(AppUpdateUiState())
+    val updateState: StateFlow<AppUpdateUiState> = _updateState.asStateFlow()
 
     private val _messages = MutableSharedFlow<ToastBannerMessage>(extraBufferCapacity = 8)
     val messages: SharedFlow<ToastBannerMessage> = _messages.asSharedFlow()
@@ -167,6 +183,29 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun toggleTagFilter(tag: String?) {
         _selectedTag.update { cur -> if (cur == tag) null else tag }
+    }
+
+    /** 新增常用标签 */
+    fun addCustomTag(rawTag: String) {
+        val clean = rawTag.trim().removePrefix("#").replace(",", "").replace("，", "").take(12)
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            settingsRepo.addCustomTag(clean)
+            emitToast("已添加标签 #$clean")
+        }
+    }
+
+    /** 删除常用标签（同时可清理已有任务上残留的该标签） */
+    fun removeCustomTag(tag: String, alsoCleanFromTasks: Boolean = true) {
+        viewModelScope.launch {
+            settingsRepo.removeCustomTag(tag)
+            val cleaned = if (alsoCleanFromTasks) taskRepo.removeTagFromAllTasks(tag) else 0
+            if (_selectedTag.value == tag) {
+                _selectedTag.value = null
+            }
+            val suffix = if (cleaned > 0) "（已同步清理 $cleaned 条任务）" else ""
+            emitToast("已移除标签 #$tag$suffix")
+        }
     }
 
     fun toggleSearchActive(active: Boolean) {
@@ -371,6 +410,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                     } else {
                         _captureBarState.update { it.copy(isAnalyzing = false) }
+                        _isBatchPreviewMinimized.value = false
                         _batchPreviewItems.value = previewItems
                     }
                 },
@@ -422,8 +462,91 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    /** 误触遮罩或下拉收起时暂存结果，不丢失 AI 拆解内容 */
+    fun minimizeBatchPreview() {
+        if (_batchPreviewItems.value.isNotEmpty()) {
+            _isBatchPreviewMinimized.value = true
+            emitToast("已暂存 ${_batchPreviewItems.value.size} 条拆解结果，点击底部横条可随时恢复")
+        }
+    }
+
+    /** 从底部悬浮横条恢复未入库的 AI 拆解抽屉 */
+    fun restoreBatchPreview() {
+        if (_batchPreviewItems.value.isNotEmpty()) {
+            _isBatchPreviewMinimized.value = false
+        }
+    }
+
+    /** 显式放弃本次 AI 拆解结果 */
     fun dismissBatchPreview() {
         _batchPreviewItems.value = emptyList()
+        _isBatchPreviewMinimized.value = false
+    }
+
+    /** 检查 GitHub 最新 Release 版本 */
+    fun checkAppUpdate() {
+        if (_updateState.value.isChecking || _updateState.value.isDownloading) return
+        viewModelScope.launch {
+            _updateState.update { it.copy(isChecking = true, statusMessage = "正在连接 GitHub 检查最新版本...") }
+            AppUpdateManager.checkLatestRelease().fold(
+                onSuccess = { info ->
+                    val msg = if (info.hasUpdate) {
+                        "发现新版本 ${info.tagName}，点击下方按钮即可本机升级"
+                    } else {
+                        "当前已是最新版本（${info.tagName}）"
+                    }
+                    _updateState.value = AppUpdateUiState(
+                        isChecking = false,
+                        info = info,
+                        statusMessage = msg
+                    )
+                },
+                onFailure = { err ->
+                    _updateState.update {
+                        it.copy(
+                            isChecking = false,
+                            statusMessage = err.message ?: "检查更新失败，请稍后重试"
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    /** 下载最新 APK 并调起系统安装器完成本机更新 */
+    fun downloadAndInstallUpdate() {
+        val info = _updateState.value.info ?: return
+        if (_updateState.value.isDownloading) return
+        viewModelScope.launch {
+            _updateState.update {
+                it.copy(isDownloading = true, downloadProgress = 0f, statusMessage = "正在下载 ${info.tagName} 安装包...")
+            }
+            AppUpdateManager.downloadApk(app, info.apkDownloadUrl) { progress ->
+                _updateState.update { it.copy(downloadProgress = progress) }
+            }.fold(
+                onSuccess = { apkFile ->
+                    _updateState.update {
+                        it.copy(
+                            isDownloading = false,
+                            downloadProgress = 1f,
+                            statusMessage = "下载完成，已调起系统安装器（如系统安装器较慢可稍候或回到桌面查看）"
+                        )
+                    }
+                    val started = runCatching { AppUpdateManager.installApk(app, apkFile) }.getOrDefault(false)
+                    if (!started) {
+                        emitToast("请先开启「允许安装未知应用」权限，返回后再次点击即可安装")
+                    }
+                },
+                onFailure = { err ->
+                    _updateState.update {
+                        it.copy(
+                            isDownloading = false,
+                            statusMessage = "下载失败：${err.message ?: "请检查网络"}"
+                        )
+                    }
+                }
+            )
+        }
     }
 
     fun commitBatchPreview() {
@@ -433,6 +556,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
             val tz = settingsRepo.getCurrentSettings().timezone
             val res = taskRepo.commitBatchPreview(items, lastSnapshotMap, tz)
             _batchPreviewItems.value = emptyList()
+            _isBatchPreviewMinimized.value = false
             _captureBarState.value = CaptureBarUiState()
             if (res.topPriorityTaskId != null) {
                 activateTempFocus(res.topPriorityTaskId)

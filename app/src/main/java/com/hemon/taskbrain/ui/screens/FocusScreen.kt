@@ -38,11 +38,11 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
-import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapVert
+import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -118,6 +118,8 @@ fun FocusScreen(
     onSelectTab: (FocusTab) -> Unit,
     onToggleSort: () -> Unit,
     onToggleTag: (String?) -> Unit,
+    onAddCustomTag: (String) -> Unit,
+    onRemoveCustomTag: (String) -> Unit,
     onToggleSearch: (Boolean) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onOpenSettings: () -> Unit,
@@ -181,6 +183,7 @@ fun FocusScreen(
     var focusedTaskId by remember { mutableStateOf<Long?>(null) }
     var showArchiveConfirm by remember { mutableStateOf(false) }
     var showManualDialog by remember { mutableStateOf(false) }
+    var showTagSheet by remember { mutableStateOf(false) }
 
     // 切换视图、筛选、搜索或任务消失时自动退出聚焦
     LaunchedEffect(topSection, selectedTab, selectedTag, searchActive, selectedDate) {
@@ -300,10 +303,9 @@ fun FocusScreen(
                                 onClearFocus = { focusedTaskId = null },
                                 onSelectTab = onSelectTab,
                                 onToggleSort = onToggleSort,
-                                onToggleTag = onToggleTag,
+                                onOpenTagSheet = { showTagSheet = true },
                                 onOpenRescueMode = onOpenRescueMode,
                                 onOpenManualAdd = { showManualDialog = true },
-                                onOpenArchiveConfirm = { showArchiveConfirm = true },
                                 onOpenTaskDetail = onOpenTaskDetail,
                                 onMarkDone = { id ->
                                     if (focusedTaskId == id) focusedTaskId = null
@@ -415,12 +417,25 @@ fun FocusScreen(
         ManualTaskSheet(
             timezone = settings.timezone,
             defaultTempFocusMinutes = settings.tempFocusDefaultMinutes,
-            existingTags = allTags,
+            existingTags = settings.customTags,
             onDismiss = { showManualDialog = false },
             onConfirm = { title, nextAction, notes, weight, remindStr, dueStr, tagsStr, recur, setTop ->
                 showManualDialog = false
                 onCreateManualTask(title, nextAction, notes, weight, remindStr, dueStr, tagsStr, recur, setTop)
             }
+        )
+    }
+
+    if (showTagSheet) {
+        TagManageSheet(
+            customTags = settings.customTags,
+            allTaskTags = allTags,
+            selectedTag = selectedTag,
+            onSelectTag = onToggleTag,
+            onAddCustomTag = onAddCustomTag,
+            onRemoveTag = onRemoveCustomTag,
+            onOpenArchiveOverdue = { showArchiveConfirm = true },
+            onDismiss = { showTagSheet = false }
         )
     }
 
@@ -456,10 +471,9 @@ private fun ListSectionContent(
     onClearFocus: () -> Unit,
     onSelectTab: (FocusTab) -> Unit,
     onToggleSort: () -> Unit,
-    onToggleTag: (String?) -> Unit,
+    onOpenTagSheet: () -> Unit,
     onOpenRescueMode: () -> Unit,
     onOpenManualAdd: () -> Unit,
-    onOpenArchiveConfirm: () -> Unit,
     onOpenTaskDetail: (Long) -> Unit,
     onMarkDone: (Long) -> Unit,
     onExecuteCustomAction: (TaskWithSubSteps, CardQuickAction) -> Unit,
@@ -619,56 +633,58 @@ private fun ListSectionContent(
             }
         }
 
-        // 4. 彻底去框的横向清爽文字筛选流（选中态微凸白瓷/水滴底，未选中无底无框）
+        // 4. 精简单行筛选栏：左侧三态 Tab + 右侧排序 / 标签抽屉 / 手动记（彻底告别超长横滚与截断）
         item(key = "borderless_filter_row") {
-            LazyRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            val tabCounts = listOf(todayAndOverdue.size, allTodoFiltered.size, doneAndArchived.size)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.fillMaxWidth()
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                val tabCounts = listOf(todayAndOverdue.size, allTodoFiltered.size, doneAndArchived.size)
-                items(FocusTab.entries.size) { idx ->
-                    val tab = FocusTab.entries[idx]
-                    BorderlessFilterItem(
-                        label = "${tab.label} ${tabCounts[idx]}",
-                        selected = selectedTab == tab,
-                        onClick = { onSelectTab(tab) }
-                    )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FocusTab.entries.forEachIndexed { idx, tab ->
+                        BorderlessFilterItem(
+                            label = "${tab.label} ${tabCounts[idx]}",
+                            selected = selectedTab == tab,
+                            onClick = { onSelectTab(tab) }
+                        )
+                    }
                 }
 
-                item {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
                     BorderlessFilterItem(
-                        label = if (sortMode == TaskSortMode.WEIGHT_DESC) "权重↓" else "时间↑",
+                        label = if (sortMode == TaskSortMode.WEIGHT_DESC) "权重" else "时间",
                         selected = false,
                         icon = Icons.Default.SwapVert,
                         onClick = onToggleSort
                     )
-                }
-
-                items(allTags) { tag ->
                     BorderlessFilterItem(
-                        label = "#$tag",
-                        selected = selectedTag == tag,
-                        onClick = { onToggleTag(tag) }
+                        label = if (selectedTag != null) "#${selectedTag.take(4)}" else "标签",
+                        selected = selectedTag != null,
+                        icon = if (selectedTag == null) Icons.Default.Tag else null,
+                        onClick = onOpenTagSheet
                     )
-                }
-
-                item {
-                    BorderlessFilterItem(
-                        label = "手动记",
-                        selected = false,
-                        icon = Icons.Default.Add,
-                        onClick = onOpenManualAdd
-                    )
-                }
-
-                item {
-                    BorderlessFilterItem(
-                        label = "清低优",
-                        selected = false,
-                        icon = Icons.Default.CleaningServices,
-                        onClick = onOpenArchiveConfirm
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(30.dp)
+                            .bounceClick(onClick = onOpenManualAdd)
+                            .clip(CircleShape)
+                            .background(tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.85f else 0.95f)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "手动新增备忘",
+                            tint = tokens.textPrimary,
+                            modifier = Modifier.size(17.dp)
+                        )
+                    }
                 }
             }
         }

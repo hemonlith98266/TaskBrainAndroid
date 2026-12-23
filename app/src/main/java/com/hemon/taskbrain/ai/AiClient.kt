@@ -67,7 +67,7 @@ class AiClient {
         runCatching {
             validateSettings(settings)
 
-            val systemPrompt = AiPromptBuilder.buildSystemPrompt(settings.timezone)
+            val systemPrompt = AiPromptBuilder.buildSystemPrompt(settings.timezone, settings.customTags)
             val userContextText = AiPromptBuilder.buildUserContextText(
                 nowFormatted = nowFormatted,
                 timezone = settings.timezone,

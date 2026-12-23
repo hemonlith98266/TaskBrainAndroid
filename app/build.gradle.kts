@@ -14,8 +14,8 @@ android {
         applicationId = "com.hemon.taskbrain"
         minSdk = 26
         targetSdk = 35
-        versionCode = 2
-        versionName = "2.0.0"
+        versionCode = (project.findProperty("buildVersionCode") as String?)?.toIntOrNull() ?: 100
+        versionName = (project.findProperty("buildVersionName") as String?) ?: "2.0.0"
 
         vectorDrawables {
             useSupportLibrary = true

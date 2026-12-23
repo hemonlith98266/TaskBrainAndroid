@@ -43,6 +43,7 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -52,6 +53,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
@@ -97,7 +99,9 @@ import com.hemon.taskbrain.ui.components.ObsidianTextField
 import com.hemon.taskbrain.ui.components.TaskBrainCanvas
 import com.hemon.taskbrain.ui.components.bounceClick
 import com.hemon.taskbrain.ui.components.resolveActionDisplayLabel
+import com.hemon.taskbrain.BuildConfig
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
+import com.hemon.taskbrain.ui.viewmodel.AppUpdateUiState
 import com.hemon.taskbrain.util.TimeUtils
 
 /**
@@ -114,6 +118,7 @@ fun SettingsScreen(
     settings: SettingsState,
     isTestingApi: Boolean,
     apiPingResult: ApiPingResult?,
+    updateState: AppUpdateUiState,
     onBack: () -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
     onUpdateCardSlot: (Int, CardQuickAction) -> Unit,
@@ -128,7 +133,9 @@ fun SettingsScreen(
     onUpdateTempFocusDefaultMinutes: (Int) -> Unit,
     onSetQuietHoursForNag: (Boolean) -> Unit,
     onExportBackup: () -> Unit,
-    onImportBackup: () -> Unit
+    onImportBackup: () -> Unit,
+    onCheckAppUpdate: () -> Unit,
+    onDownloadAndInstallUpdate: () -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
     val context = LocalContext.current
@@ -186,8 +193,8 @@ fun SettingsScreen(
                     onClick = onBack
                 )
                 Column {
-                    Text("设置与外观", style = MaterialTheme.typography.titleLarge, color = tokens.textPrimary)
-                    Text("双主题 · 票据自定义 · 纯本地配置", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                    Text("设置", style = MaterialTheme.typography.titleLarge, color = tokens.textPrimary)
+                    Text("主题外观、AI 模型、提醒偏好与版本更新", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
                 }
             }
 
@@ -205,7 +212,7 @@ fun SettingsScreen(
                             icon = Icons.Default.Palette,
                             tint = tokens.semanticIndigo,
                             title = "外观主题",
-                            subtitle = "浅色 Apple 清爽冷白磨砂 · 深色黑曜石液态玻璃"
+                            subtitle = "浅色清爽 / 深色护眼，支持自动跟随系统"
                         )
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -244,8 +251,8 @@ fun SettingsScreen(
                         CardGroupHeader(
                             icon = Icons.Default.Tune,
                             tint = tokens.accentBlue,
-                            title = "票据卡片快捷操作",
-                            subtitle = "点击下方预览卡的虚线槽位自由替换动作"
+                            title = "任务卡片快捷按钮",
+                            subtitle = "点击下方虚线按钮，可自由替换卡片上的常用操作"
                         )
 
                         // 所见即所得实时预览票据卡
@@ -265,7 +272,7 @@ fun SettingsScreen(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("回复 SF 上线进展", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
+                                    Text("提交本月报销单", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
                                     Surface(
                                         shape = RoundedCornerShape(8.dp),
                                         color = tokens.stubImportantBg
@@ -279,7 +286,7 @@ fun SettingsScreen(
                                         )
                                     }
                                 }
-                                Text("▶ 整理进展并同步给大梅哥", style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
+                                Text("▶ 核对发票明细并发送邮件", style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
 
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -318,7 +325,7 @@ fun SettingsScreen(
                         }
 
                         // 3 套懒人一键预设
-                        Text("一键懒人预设", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                        Text("常用按钮组合", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             CardPreset.entries.forEach { preset ->
                                 val isCurrent = settings.cardSlot2 == preset.slot2 && settings.cardSlot3 == preset.slot3
@@ -361,8 +368,8 @@ fun SettingsScreen(
                         CardGroupHeader(
                             icon = Icons.Default.AutoAwesome,
                             tint = tokens.accentBlue,
-                            title = "AI 大脑与厂商预设",
-                            subtitle = "一键切换 Base URL 与默认模型"
+                            title = "AI 模型配置",
+                            subtitle = "选择 AI 服务商并填写 API Key，用于自动拆解备忘与文档"
                         )
 
                         val presetPairs = listOf(
@@ -475,14 +482,14 @@ fun SettingsScreen(
                         }
 
                         ObsidianSwitchRow(
-                            title = "关闭思考模式（提速省费）",
-                            subtitle = "附带 thinking: disabled，不支持时自动降级重试",
+                            title = "关闭深度思考（响应更快）",
+                            subtitle = "优先快速返回结果，若当前模型不支持会自动兼容",
                             checked = settings.disableThinking,
                             onCheckedChange = onSetDisableThinking
                         )
                         ObsidianSwitchRow(
-                            title = "单条新备忘自动入库",
-                            subtitle = "拆出 ≥2 条或命中更新时仍会弹预览勾选卡防误操作",
+                            title = "单条备忘自动保存",
+                            subtitle = "识别出多条或需修改已有备忘时，仍会先弹出确认",
                             checked = settings.autoSaveAfterAi,
                             onCheckedChange = onSetAutoSaveAfterAi
                         )
@@ -495,8 +502,8 @@ fun SettingsScreen(
                         CardGroupHeader(
                             icon = Icons.Default.NotificationsActive,
                             tint = tokens.semanticWarning,
-                            title = "死磕提醒与时区",
-                            subtitle = "不完成就持续催办，自动适配冬夏令时"
+                            title = "提醒与时区",
+                            subtitle = "自定义重复提醒间隔、专注时长与所在时区"
                         )
 
                         Row(
@@ -547,7 +554,7 @@ fun SettingsScreen(
                             }
                         }
 
-                        Text("未完成任务死磕复催间隔", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
+                        Text("未完成任务的重复提醒间隔", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             listOf(15, 30, 60).forEach { minutes ->
                                 val selected = settings.nagIntervalMinutes == minutes
@@ -602,43 +609,43 @@ fun SettingsScreen(
                         }
 
                         ObsidianSwitchRow(
-                            title = "仅自动复催启用夜间静默",
-                            subtitle = "自动复催落 23:30–08:30 挂起至 09:00；晚间显式首次提醒不受限",
+                            title = "夜间免打扰（仅暂停重复提醒）",
+                            subtitle = "23:30–08:30 暂停重复提醒；您手动设定的晚间首次提醒不受影响",
                             checked = settings.quietHoursForNag,
                             onCheckedChange = onSetQuietHoursForNag
                         )
                     }
                 }
 
-                // ==================== 分组 5：安卓保活体检 ====================
+                // ==================== 分组 5：后台提醒权限检查 ====================
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                         CardGroupHeader(
                             icon = Icons.Default.Shield,
                             tint = tokens.semanticGreen,
-                            title = "安卓防杀后台保活体检",
-                            subtitle = "3 项全绿即可保证锁屏准点死磕不漏催"
+                            title = "后台提醒权限检查",
+                            subtitle = "全部开启后，锁屏与后台状态下也能准时响铃提醒"
                         )
-                        HealthCheckRow("通知权限（Android 13+）", "锁屏横幅与 1ms 快捷操作按钮", hasNotifPerm) {
+                        HealthCheckRow("通知权限（Android 13+）", "允许显示锁屏提醒与快捷操作按钮", hasNotifPerm) {
                             openNotificationSettings(context)
                         }
-                        HealthCheckRow("精准闹钟权限（Android 12+）", "毫秒级准点唤醒与死磕复催", hasExactAlarmPerm) {
+                        HealthCheckRow("精准闹钟权限（Android 12+）", "确保到点准时唤醒提醒", hasExactAlarmPerm) {
                             openExactAlarmSettings(context)
                         }
-                        HealthCheckRow("忽略电池优化白名单", "防止息屏或国产 ROM 杀后台", isIgnoringBattery) {
+                        HealthCheckRow("关闭省电限制", "防止系统息屏后在后台清理应用", isIgnoringBattery) {
                             openBatteryOptimizationSettings(context)
                         }
                     }
                 }
 
-                // ==================== 分组 6：纯本地 SAF 备份 ====================
+                // ==================== 分组 6：数据备份与恢复 ====================
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         CardGroupHeader(
                             icon = Icons.Default.CloudDone,
                             tint = tokens.semanticIndigo,
-                            title = "纯本地数据备份",
-                            subtitle = "JSON 备份不含 API Key，支持 v1/v2 无缝恢复"
+                            title = "数据备份与恢复",
+                            subtitle = "导出或恢复本地备忘记录（不含 API Key）"
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                             Surface(
@@ -683,6 +690,116 @@ fun SettingsScreen(
                     }
                 }
 
+                // ==================== 分组 7：版本检测与本机在线更新 ====================
+                ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CardGroupHeader(
+                            icon = Icons.Default.SystemUpdate,
+                            tint = tokens.accentBlue,
+                            title = "版本与在线更新",
+                            subtitle = "当前版本 v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) · 对接 GitHub 仓库"
+                        )
+
+                        updateState.statusMessage?.let { msg ->
+                            val highlight = updateState.info?.hasUpdate == true
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (highlight) tokens.accentBlue.copy(alpha = 0.12f) else tokens.surfaceSubtle.copy(alpha = 0.72f),
+                                border = BorderStroke(0.65.dp, if (highlight) tokens.accentBlue.copy(alpha = 0.4f) else tokens.rimBorder),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = msg,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        fontWeight = if (highlight) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (highlight) tokens.accentBlue else tokens.textSecondary
+                                    )
+                                    val notes = updateState.info?.releaseNotes.orEmpty()
+                                    if (highlight && notes.isNotBlank()) {
+                                        Text(
+                                            text = notes.take(240),
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.textSecondary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (updateState.isDownloading) {
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                LinearProgressIndicator(
+                                    progress = { updateState.downloadProgress },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(999.dp)),
+                                    color = tokens.accentBlue,
+                                    trackColor = tokens.pillTrack
+                                )
+                                Text(
+                                    text = "已下载 ${(updateState.downloadProgress * 100).toInt()}%",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = tokens.textSecondary
+                                )
+                            }
+                        }
+
+                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .bounceClick(enabled = !updateState.isChecking && !updateState.isDownloading, onClick = onCheckAppUpdate),
+                                shape = RoundedCornerShape(999.dp),
+                                color = tokens.surfaceSubtle,
+                                border = BorderStroke(0.75.dp, tokens.rimBorderStrong),
+                                tonalElevation = 0.dp
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(vertical = 12.dp, horizontal = 10.dp),
+                                    horizontalArrangement = Arrangement.Center,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    if (updateState.isChecking) {
+                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = tokens.accentBlue)
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                    }
+                                    Text(
+                                        text = if (updateState.isChecking) "检查中..." else "检查新版本",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = tokens.textPrimary,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+
+                            if (updateState.info?.hasUpdate == true && updateState.info.apkDownloadUrl.isNotBlank()) {
+                                Button(
+                                    onClick = onDownloadAndInstallUpdate,
+                                    enabled = !updateState.isDownloading,
+                                    shape = RoundedCornerShape(999.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = tokens.accentBlue, contentColor = tokens.onAccent),
+                                    contentPadding = PaddingValues(vertical = 12.dp, horizontal = 10.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = if (updateState.isDownloading) "下载中..." else "立即下载安装",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 Spacer(modifier = Modifier.height(24.dp))
             }
         }
@@ -708,7 +825,7 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "选择票据卡「槽位 $slotIdx」动作",
+                    text = "选择第 $slotIdx 个快捷按钮的功能",
                     style = MaterialTheme.typography.titleMedium,
                     color = tokens.textPrimary,
                     modifier = Modifier.padding(bottom = 4.dp)
@@ -767,16 +884,18 @@ private fun DashedEditableSlotPill(
         modifier = Modifier
             .bounceClick(onClick = onClick)
             .clip(RoundedCornerShape(999.dp))
-            .background(tokens.surfaceCard)
-            .padding(horizontal = 11.dp, vertical = 6.dp),
+            .background(tokens.surfaceCard),
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.matchParentSize()) {
+            val inset = 1.dp.toPx()
             drawRoundRect(
-                color = tokens.accentBlue.copy(alpha = 0.75f),
+                color = tokens.accentBlue.copy(alpha = 0.72f),
+                topLeft = androidx.compose.ui.geometry.Offset(inset, inset),
+                size = androidx.compose.ui.geometry.Size(size.width - inset * 2f, size.height - inset * 2f),
                 cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),
                 style = Stroke(
-                    width = 1.2.dp.toPx(),
+                    width = 1.1.dp.toPx(),
                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
                 )
             )
@@ -787,7 +906,8 @@ private fun DashedEditableSlotPill(
             fontWeight = FontWeight.SemiBold,
             color = tokens.accentBlue,
             maxLines = 1,
-            softWrap = false
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
         )
     }
 }
