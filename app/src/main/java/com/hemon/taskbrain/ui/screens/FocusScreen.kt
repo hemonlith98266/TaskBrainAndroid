@@ -137,7 +137,9 @@ fun FocusScreen(
     onRequestVoice: () -> Unit,
     onRequestCamera: () -> Unit,
     onRequestGallery: () -> Unit,
+    onRequestDocument: () -> Unit,
     onRemoveCaptureImage: (Uri) -> Unit,
+    onRemoveCaptureDocument: (String) -> Unit,
     onSubmitCapture: () -> Unit,
     onCancelAnalyze: () -> Unit,
     onDismissPickTime: () -> Unit,
@@ -365,11 +367,13 @@ fun FocusScreen(
             val placeholder = if (topSection == TopSection.CALENDAR) {
                 "为 ${selectedDate.monthValue}月${selectedDate.dayOfMonth}日 记一条备忘..."
             } else {
-                "记一条备忘，支持语音或贴图..."
+                "记一条备忘，支持语音、贴图或文档..."
             }
             PermanentQuickCaptureBar(
                 inputText = captureBarState.inputText,
                 imageUris = captureBarState.imageUris,
+                attachedDocs = captureBarState.attachedDocs,
+                isParsingDocs = captureBarState.isParsingDocs,
                 isAnalyzing = captureBarState.isAnalyzing,
                 setAsTopPriority = captureBarState.setAsTopPriority,
                 defaultTempFocusMinutes = settings.tempFocusDefaultMinutes,
@@ -379,7 +383,9 @@ fun FocusScreen(
                 onRequestVoice = onRequestVoice,
                 onRequestCamera = onRequestCamera,
                 onRequestGallery = onRequestGallery,
+                onRequestDocument = onRequestDocument,
                 onRemoveImage = onRemoveCaptureImage,
+                onRemoveDocument = onRemoveCaptureDocument,
                 onSubmit = onSubmitCapture,
                 onCancelAnalyze = onCancelAnalyze
             )

@@ -14,7 +14,7 @@ object AiPromptBuilder {
 
     /** 构建支持批量拆解、短序号查重、周期与标签的 System Prompt */
     fun buildSystemPrompt(timezone: String): String = """
-你是 TaskBrain 的专属任务拆解与排期大脑。你的任务是把用户的文字、语音转写或图片（微信聊天截图、邮件、单据、通知等）精准解析为 1 条或多条（最多 8 条）结构化任务 JSON。
+你是 TaskBrain 的专属任务拆解与排期大脑。你的任务是把用户的文字、语音转写、图片（微信/企微/飞书聊天截图、邮件、单据、通知等）或文档附件（Word、Excel、PPT、PDF、文本等）精准解析为 1 条或多条（最多 8 条）结构化任务 JSON。
 
 【输出铁律】
 1. 只允许输出一个合法的纯 JSON 对象 `{"tasks": [...]}`，严禁输出任何 Markdown 代码块标记（如 ```json）、解释说明或多余前后缀。
@@ -69,18 +69,26 @@ object AiPromptBuilder {
 }
 """.trimIndent()
 
-    /** 构建注入当前时间、T01..T60 未完成任务快照与用户输入的 User 文本块 */
+    /** 构建注入当前时间、T01..T60 未完成任务快照、用户输入与文档正文的 User 文本块 */
     fun buildUserContextText(
         nowFormatted: String,
         timezone: String,
         existingTodos: List<ExistingTaskBrief>,
         userInput: String,
-        imageCount: Int
+        imageCount: Int,
+        documentTexts: List<Pair<String, String>> = emptyList()
     ): String {
         val todosJson = compactJson.encodeToString(existingTodos)
         val inputSection = userInput.trim().ifEmpty {
-            if (imageCount > 0) "（用户未附带文字，请直接从附带的 $imageCount 张图片中提取全部待办事项；若含多项独立待办请拆成多条）"
-            else "（无附加文字）"
+            when {
+                documentTexts.isNotEmpty() && imageCount > 0 ->
+                    "（用户未附带额外说明，请直接从附带的 ${documentTexts.size} 份文档和 $imageCount 张图片中提取全部待办事项、截止时间、责任人与关键子步骤；若含多项独立待办请拆成多条）"
+                documentTexts.isNotEmpty() ->
+                    "（用户未附带额外说明，请直接从附带的 ${documentTexts.size} 份文档中提取全部待办事项、截止时间、责任人与关键子步骤；若含多项独立待办请拆成多条）"
+                imageCount > 0 ->
+                    "（用户未附带文字，请直接从附带的 $imageCount 张图片中提取全部待办事项；若含多项独立待办请拆成多条）"
+                else -> "（无附加文字）"
+            }
         }
         return buildString {
             appendLine("【设备当前精确时间】$nowFormatted")
@@ -90,8 +98,16 @@ object AiPromptBuilder {
             appendLine()
             appendLine("【用户本次输入内容】")
             appendLine(inputSection)
+            if (documentTexts.isNotEmpty()) {
+                appendLine()
+                documentTexts.forEachIndexed { idx, (fileName, content) ->
+                    appendLine("【附带文档 ${idx + 1}：$fileName】")
+                    appendLine(content)
+                    appendLine()
+                }
+            }
             if (imageCount > 0) {
-                appendLine("（同时附带了 $imageCount 张图片，请结合图片信息完整拆解）")
+                appendLine("（同时附带了 $imageCount 张图片/PDF页面，请结合图片信息完整拆解）")
             }
         }
     }

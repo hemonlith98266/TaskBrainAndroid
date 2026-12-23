@@ -54,14 +54,15 @@ class AiClient {
     }
 
     /**
-     * 调用多模态模型批量解析用户输入与图片，返回 1..8 条结构化任务草稿
+     * 调用多模态模型批量解析用户输入、文档正文与图片，返回 1..8 条结构化任务草稿
      */
     suspend fun parseTasksBatch(
         settings: SettingsState,
         nowFormatted: String,
         existingTodos: List<ExistingTaskBrief>,
         userInput: String,
-        imageDataUrls: List<String>
+        imageDataUrls: List<String>,
+        documentTexts: List<Pair<String, String>> = emptyList()
     ): Result<List<AiTaskDraft>> = withContext(Dispatchers.IO) {
         runCatching {
             validateSettings(settings)
@@ -72,7 +73,8 @@ class AiClient {
                 timezone = settings.timezone,
                 existingTodos = existingTodos,
                 userInput = userInput,
-                imageCount = imageDataUrls.size
+                imageCount = imageDataUrls.size,
+                documentTexts = documentTexts
             )
 
             val rawContent = executeChatCompletion(

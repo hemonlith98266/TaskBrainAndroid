@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">TaskBrain</string>
-    <string name="channel_urgent_name">紧急死磕提醒</string>
-    <string name="channel_urgent_desc">权重 90 及以上的高优任务，强震动与高感知闹钟提示音</string>
-    <string name="channel_normal_name">常规任务提醒</string>
-    <string name="channel_normal_desc">权重低于 90 的普通任务提醒</string>
+    <string name="app_name">叮咚记</string>
+    <string name="channel_urgent_name">紧急死磕叮咚提醒</string>
+    <string name="channel_urgent_desc">权重 90 及以上的高优任务，强震动与专属双连叮咚提示音</string>
+    <string name="channel_normal_name">常规叮咚提醒</string>
+    <string name="channel_normal_desc">权重低于 90 的普通任务，清脆叮咚提示音</string>
     <string name="channel_info_name">静默操作反馈</string>
     <string name="channel_info_desc">周期任务完成后的 4 秒无声确认与撤销提示</string>
 </resources>

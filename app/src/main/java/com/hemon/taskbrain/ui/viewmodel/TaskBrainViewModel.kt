@@ -22,6 +22,8 @@ import com.hemon.taskbrain.data.settings.CardPreset
 import com.hemon.taskbrain.data.settings.CardQuickAction
 import com.hemon.taskbrain.data.settings.SettingsState
 import com.hemon.taskbrain.data.settings.ThemeMode
+import com.hemon.taskbrain.util.AttachedDocument
+import com.hemon.taskbrain.util.DocumentExtractor
 import com.hemon.taskbrain.util.ImageCompressor
 import com.hemon.taskbrain.util.TimeUtils
 import kotlinx.coroutines.Dispatchers
@@ -61,6 +63,8 @@ enum class FocusTab(val label: String) {
 data class CaptureBarUiState(
     val inputText: String = "",
     val imageUris: List<Uri> = emptyList(),
+    val attachedDocs: List<AttachedDocument> = emptyList(),
+    val isParsingDocs: Boolean = false,
     val isAnalyzing: Boolean = false,
     val setAsTopPriority: Boolean = false
 )
@@ -206,20 +210,97 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    /** 添加并立即离线解析文档附件（支持 Word / Excel / PPT / PDF / 文本，最多 3 份） */
+    fun addCaptureDocuments(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch {
+            _captureBarState.update { it.copy(isParsingDocs = true) }
+            val existingUris = _captureBarState.value.attachedDocs.map { it.uri }.toSet()
+            val pending = uris.distinct().filterNot { it in existingUris }.take(3)
+            val parsedList = mutableListOf<AttachedDocument>()
+            var lastWarning: String? = null
+
+            for (uri in pending) {
+                DocumentExtractor.extract(app, uri).fold(
+                    onSuccess = { doc ->
+                        if (doc.hasUsableContent) {
+                            parsedList.add(doc)
+                        } else {
+                            lastWarning = doc.warning ?: "「${doc.displayName}」未提取到可用内容"
+                        }
+                    },
+                    onFailure = { err ->
+                        lastWarning = "读取文档失败：${err.message ?: "未知错误"}"
+                    }
+                )
+            }
+
+            _captureBarState.update { state ->
+                val merged = (state.attachedDocs + parsedList).take(3)
+                state.copy(attachedDocs = merged, isParsingDocs = false)
+            }
+            if (lastWarning != null) {
+                emitToast(lastWarning!!)
+            } else if (parsedList.isNotEmpty()) {
+                val names = parsedList.joinToString("、") { it.displayName }
+                emitToast("已载入文档：$names")
+            }
+        }
+    }
+
+    fun removeCaptureDocument(docId: String) {
+        _captureBarState.update { state ->
+            state.copy(attachedDocs = state.attachedDocs.filterNot { it.id == docId })
+        }
+    }
+
     fun cancelActiveAiParse() {
         aiClient.cancelActiveParse()
         _captureBarState.update { it.copy(isAnalyzing = false) }
         emitToast("已取消本次解析")
     }
 
-    /** 接收安卓系统分享（微信/邮件/相册等直达） */
-    fun handleIncomingShare(sharedText: String?, sharedImages: List<Uri>) {
-        if (sharedText.isNullOrBlank() && sharedImages.isEmpty()) return
-        _captureBarState.value = CaptureBarUiState(
-            inputText = sharedText.orEmpty().trim(),
-            imageUris = sharedImages.distinct().take(6)
-        )
+    /** 接收安卓系统分享或「用其他应用打开」（微信/企业微信/飞书/钉钉/WPS/邮件/相册直达） */
+    fun handleIncomingShare(
+        sharedText: String?,
+        sharedImages: List<Uri>,
+        sharedDocuments: List<Uri> = emptyList()
+    ) {
+        if (sharedText.isNullOrBlank() && sharedImages.isEmpty() && sharedDocuments.isEmpty()) return
         viewModelScope.launch {
+            _captureBarState.value = CaptureBarUiState(
+                inputText = sharedText.orEmpty().trim(),
+                imageUris = sharedImages.distinct().take(6),
+                isParsingDocs = sharedDocuments.isNotEmpty()
+            )
+
+            // 在外部 App 临时 URI 权限有效期内立即离线提取文档内容
+            val parsedDocs = mutableListOf<AttachedDocument>()
+            var lastWarning: String? = null
+            for (docUri in sharedDocuments.distinct().take(3)) {
+                DocumentExtractor.extract(app, docUri).fold(
+                    onSuccess = { doc ->
+                        if (doc.hasUsableContent) {
+                            parsedDocs.add(doc)
+                        } else {
+                            lastWarning = doc.warning ?: "「${doc.displayName}」未提取到可用内容"
+                        }
+                    },
+                    onFailure = { err ->
+                        lastWarning = "读取分享文档失败：${err.message ?: "权限受限或格式不支持"}"
+                    }
+                )
+            }
+
+            _captureBarState.update {
+                it.copy(attachedDocs = parsedDocs, isParsingDocs = false)
+            }
+
+            if (lastWarning != null && parsedDocs.isEmpty() && sharedText.isNullOrBlank() && sharedImages.isEmpty()) {
+                emitToast(lastWarning!!)
+                return@launch
+            }
+
             val currentSettings = settingsRepo.getCurrentSettings()
             if (currentSettings.apiKey.isNotBlank()) {
                 submitAiCapture()
@@ -229,21 +310,28 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    /** 触发多模态 AI 批量拆解 */
+    /** 触发多模态 AI 批量拆解（支持文字 + 图片 + Word/Excel/PPT/PDF/文本附件） */
     fun submitAiCapture() {
         val state = _captureBarState.value
-        if (state.isAnalyzing) return
-        if (state.inputText.isBlank() && state.imageUris.isEmpty()) {
-            emitToast("请输入文字、语音或添加图片")
+        if (state.isAnalyzing || state.isParsingDocs) return
+        if (state.inputText.isBlank() && state.imageUris.isEmpty() && state.attachedDocs.isEmpty()) {
+            emitToast("请输入文字、语音、图片或文档")
             return
         }
 
         viewModelScope.launch {
             _captureBarState.update { it.copy(isAnalyzing = true) }
             val currentSettings = settingsRepo.getCurrentSettings()
-            val compressedImages = state.imageUris.mapNotNull { uri ->
+
+            // 合并用户图片 + PDF 文档渲染页（上限 8 张，防止超出多模态接口图片数限制）
+            val allImageUris = (state.imageUris + state.attachedDocs.flatMap { it.renderedPageUris }).take(8)
+            val compressedImages = allImageUris.mapNotNull { uri ->
                 ImageCompressor.compressUriToDataUrl(app, uri)
             }
+            val documentTexts = state.attachedDocs
+                .filter { it.extractedText.isNotBlank() }
+                .map { it.displayName to it.extractedText }
+
             val (briefs, snapshotMap) = taskRepo.buildTodoSnapshots(currentSettings.timezone)
             val nowFormatted = TimeUtils.formatNowForPrompt(currentSettings.timezone)
 
@@ -252,7 +340,8 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                 nowFormatted = nowFormatted,
                 existingTodos = briefs,
                 userInput = state.inputText,
-                imageDataUrls = compressedImages
+                imageDataUrls = compressedImages,
+                documentTexts = documentTexts
             )
 
             result.fold(
@@ -566,7 +655,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                         if (task.nextAction.isNotBlank()) append("\n▶ ${task.nextAction}")
                         if (task.notes.isNotBlank()) append("\n${task.notes}")
                     }
-                    cm.setPrimaryClip(ClipData.newPlainText("TaskBrain", text))
+                    cm.setPrimaryClip(ClipData.newPlainText("叮咚记", text))
                     emitToast("已复制到剪贴板")
                 }
                 CardQuickAction.PICK_TIME -> {

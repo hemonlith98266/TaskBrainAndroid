@@ -8,7 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
-import android.media.RingtoneManager
+import android.net.Uri
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
@@ -27,8 +27,12 @@ import com.hemon.taskbrain.util.TimeUtils
 class NotificationHelper(private val context: Context) {
 
     companion object {
-        const val CHANNEL_URGENT = "channel_urgent"
-        const val CHANNEL_NORMAL = "channel_normal"
+        private const val LEGACY_CHANNEL_URGENT = "channel_urgent"
+        private const val LEGACY_CHANNEL_NORMAL = "channel_normal"
+
+        // 升级渠道 ID 以确保覆盖安装后立即启用专属「叮咚」提醒音
+        const val CHANNEL_URGENT = "channel_urgent_dingdong"
+        const val CHANNEL_NORMAL = "channel_normal_dingdong"
         const val CHANNEL_INFO = "channel_info"
 
         const val EXTRA_TASK_ID = "extra_task_id"
@@ -41,12 +45,15 @@ class NotificationHelper(private val context: Context) {
         const val ACTION_UNDO_DONE = "com.hemon.taskbrain.ACTION_UNDO_DONE"
     }
 
-    /** 初始化三通知渠道 */
+    /** 初始化三通知渠道并绑定「叮咚记」专属叮咚提醒音 */
     fun ensureChannels() {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-        val urgentSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-            ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        // 清理旧版系统默认音渠道，避免通知设置里出现重复渠道
+        manager.deleteNotificationChannel(LEGACY_CHANNEL_URGENT)
+        manager.deleteNotificationChannel(LEGACY_CHANNEL_NORMAL)
+
+        val urgentSound = Uri.parse("android.resource://${context.packageName}/${R.raw.dingdong_urgent}")
         val urgentAudioAttrs = AudioAttributes.Builder()
             .setUsage(AudioAttributes.USAGE_ALARM)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
@@ -65,6 +72,12 @@ class NotificationHelper(private val context: Context) {
             setBypassDnd(true)
         }
 
+        val normalSound = Uri.parse("android.resource://${context.packageName}/${R.raw.dingdong_normal}")
+        val normalAudioAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+            .build()
+
         val normalChannel = NotificationChannel(
             CHANNEL_NORMAL,
             context.getString(R.string.channel_normal_name),
@@ -73,6 +86,7 @@ class NotificationHelper(private val context: Context) {
             description = context.getString(R.string.channel_normal_desc)
             enableVibration(true)
             vibrationPattern = longArrayOf(0L, 250L, 150L, 250L)
+            setSound(normalSound, normalAudioAttrs)
             lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
         }
 

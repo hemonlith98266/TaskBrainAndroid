@@ -51,6 +51,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
@@ -117,6 +118,7 @@ import com.hemon.taskbrain.data.settings.CardQuickAction
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.ui.theme.TaskBrainTokens
 import com.hemon.taskbrain.ui.theme.weightShortLabel
+import com.hemon.taskbrain.util.AttachedDocument
 import com.hemon.taskbrain.util.TimeUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -1715,12 +1717,14 @@ private fun ExpandedGlassActionChip(
 }
 
 /**
- * 底部唯一常驻 5 层菲涅尔液态水晶「打字 / 语音 / 发图 / AI 发送」极速输入岛
+ * 底部唯一常驻 5 层菲涅尔液态水晶「打字 / 语音 / 发图 / 文档 / AI 发送」极速输入岛
  */
 @Composable
 fun PermanentQuickCaptureBar(
     inputText: String,
     imageUris: List<Uri>,
+    attachedDocs: List<AttachedDocument>,
+    isParsingDocs: Boolean,
     isAnalyzing: Boolean,
     setAsTopPriority: Boolean,
     defaultTempFocusMinutes: Int,
@@ -1730,13 +1734,16 @@ fun PermanentQuickCaptureBar(
     onRequestVoice: () -> Unit,
     onRequestCamera: () -> Unit,
     onRequestGallery: () -> Unit,
+    onRequestDocument: () -> Unit,
     onRemoveImage: (Uri) -> Unit,
+    onRemoveDocument: (String) -> Unit,
     onSubmit: () -> Unit,
     onCancelAnalyze: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalTaskBrainTokens.current
-    val canSend = !isAnalyzing && (inputText.isNotBlank() || imageUris.isNotEmpty())
+    val canSend = !isAnalyzing && !isParsingDocs &&
+        (inputText.isNotBlank() || imageUris.isNotEmpty() || attachedDocs.isNotEmpty())
 
     Column(
         modifier = modifier
@@ -1747,13 +1754,42 @@ fun PermanentQuickCaptureBar(
             .animateContentSize(animationSpec = spring(dampingRatio = 0.84f, stiffness = 440f)),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        if (imageUris.isNotEmpty()) {
+        if (imageUris.isNotEmpty() || attachedDocs.isNotEmpty() || isParsingDocs) {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                items(imageUris, key = { it.toString() }) { uri ->
+                items(imageUris, key = { "img_${it}" }) { uri ->
                     CompactImageThumb(uri = uri, enabled = !isAnalyzing, onRemove = { onRemoveImage(uri) })
+                }
+                items(attachedDocs, key = { "doc_${it.id}" }) { doc ->
+                    CompactDocumentChip(doc = doc, enabled = !isAnalyzing, onRemove = { onRemoveDocument(doc.id) })
+                }
+                if (isParsingDocs) {
+                    item(key = "doc_parsing") {
+                        Row(
+                            modifier = Modifier
+                                .height(46.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(tokens.surfaceCardElevated)
+                                .border(0.75.dp, tokens.rimBorder, RoundedCornerShape(14.dp))
+                                .padding(horizontal = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 1.8.dp,
+                                color = tokens.accentBlue
+                            )
+                            Text(
+                                text = "正在读取文档...",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1834,14 +1870,17 @@ fun PermanentQuickCaptureBar(
                 }
                 Spacer(modifier = Modifier.width(4.dp))
             } else {
-                IconButton(onClick = onRequestVoice, enabled = !isAnalyzing, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Default.Mic, "语音速记", tint = tokens.textSecondary, modifier = Modifier.size(20.dp))
+                IconButton(onClick = onRequestVoice, enabled = !isAnalyzing && !isParsingDocs, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Default.Mic, "语音速记", tint = tokens.textSecondary, modifier = Modifier.size(19.dp))
                 }
-                IconButton(onClick = onRequestCamera, enabled = !isAnalyzing, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Default.CameraAlt, "拍照", tint = tokens.textSecondary, modifier = Modifier.size(19.dp))
+                IconButton(onClick = onRequestCamera, enabled = !isAnalyzing && !isParsingDocs, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Default.CameraAlt, "拍照", tint = tokens.textSecondary, modifier = Modifier.size(18.dp))
                 }
-                IconButton(onClick = onRequestGallery, enabled = !isAnalyzing, modifier = Modifier.size(36.dp)) {
-                    Icon(Icons.Default.PhotoLibrary, "相册", tint = tokens.textSecondary, modifier = Modifier.size(19.dp))
+                IconButton(onClick = onRequestGallery, enabled = !isAnalyzing && !isParsingDocs, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Default.PhotoLibrary, "相册", tint = tokens.textSecondary, modifier = Modifier.size(18.dp))
+                }
+                IconButton(onClick = onRequestDocument, enabled = !isAnalyzing && !isParsingDocs, modifier = Modifier.size(34.dp)) {
+                    Icon(Icons.Default.AttachFile, "导入文档", tint = tokens.textSecondary, modifier = Modifier.size(19.dp))
                 }
             }
 
@@ -1934,6 +1973,85 @@ private fun CompactImageThumb(
                 contentAlignment = Alignment.Center
             ) {
                 Icon(Icons.Default.Close, "移除", tint = Color.White, modifier = Modifier.size(10.dp))
+            }
+        }
+    }
+}
+
+/** 已附加文档胶囊卡（Word 蓝 / Excel 绿 / PPT 橙 / PDF 红 / 文本灰 + 文件名与字数/页数） */
+@Composable
+private fun CompactDocumentChip(
+    doc: AttachedDocument,
+    enabled: Boolean,
+    onRemove: () -> Unit
+) {
+    val tokens = LocalTaskBrainTokens.current
+    val (badgeLabel, badgeColor) = when (doc.extension.lowercase()) {
+        "docx", "doc" -> "W" to tokens.accentBlue
+        "xlsx", "xls", "csv" -> "X" to tokens.semanticGreen
+        "pptx", "ppt" -> "P" to tokens.semanticWarning
+        "pdf" -> "PDF" to tokens.semanticUrgent
+        else -> "TXT" to tokens.semanticIndigo
+    }
+
+    Row(
+        modifier = Modifier
+            .height(52.dp)
+            .shadow(4.dp, RoundedCornerShape(14.dp), ambientColor = tokens.shadowAmbient)
+            .clip(RoundedCornerShape(14.dp))
+            .background(tokens.surfaceCardElevated)
+            .border(0.75.dp, badgeColor.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+            .padding(start = 8.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(32.dp)
+                .clip(RoundedCornerShape(9.dp))
+                .background(badgeColor.copy(alpha = if (tokens.isDark) 0.24f else 0.14f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Text(
+                text = badgeLabel,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = badgeColor,
+                fontSize = if (badgeLabel.length > 1) 9.5.sp else 12.sp
+            )
+        }
+
+        Column(
+            modifier = Modifier.width(126.dp),
+            verticalArrangement = Arrangement.Center
+        ) {
+            Text(
+                text = doc.displayName,
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.SemiBold,
+                color = tokens.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = doc.summaryBadge,
+                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                color = tokens.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+
+        if (enabled) {
+            Box(
+                modifier = Modifier
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(tokens.surfaceSubtle)
+                    .clickable(onClick = onRemove),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Close, "移除文档", tint = tokens.textSecondary, modifier = Modifier.size(12.dp))
             }
         }
     }

@@ -47,6 +47,7 @@ import com.hemon.taskbrain.ui.screens.TaskDetailScreen
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.ui.theme.TaskBrainTheme
 import com.hemon.taskbrain.ui.viewmodel.TaskBrainViewModel
+import com.hemon.taskbrain.util.DocumentExtractor
 import com.hemon.taskbrain.util.ImageCompressor
 import kotlinx.coroutines.flow.collectLatest
 import java.time.LocalDate
@@ -90,6 +91,20 @@ class MainActivity : ComponentActivity() {
     ) { uris ->
         if (uris.isNotEmpty()) {
             viewModel.addCaptureImages(uris)
+        }
+    }
+
+    private val documentPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) {
+            val images = mutableListOf<Uri>()
+            val docs = mutableListOf<Uri>()
+            uris.forEach { uri ->
+                if (DocumentExtractor.isImageUri(this, uri)) images.add(uri) else docs.add(uri)
+            }
+            if (images.isNotEmpty()) viewModel.addCaptureImages(images)
+            if (docs.isNotEmpty()) viewModel.addCaptureDocuments(docs)
         }
     }
 
@@ -231,7 +246,9 @@ class MainActivity : ComponentActivity() {
                                 onRequestVoice = ::launchVoiceInput,
                                 onRequestCamera = ::launchCameraCapture,
                                 onRequestGallery = { galleryPickerLauncher.launch("image/*") },
+                                onRequestDocument = ::launchDocumentPicker,
                                 onRemoveCaptureImage = viewModel::removeCaptureImage,
+                                onRemoveCaptureDocument = viewModel::removeCaptureDocument,
                                 onSubmitCapture = viewModel::submitAiCapture,
                                 onCancelAnalyze = viewModel::cancelActiveAiParse,
                                 onDismissPickTime = viewModel::dismissPickTimeDialog,
@@ -280,7 +297,7 @@ class MainActivity : ComponentActivity() {
                                 onUpdateTempFocusDefaultMinutes = viewModel::updateTempFocusDefaultMinutes,
                                 onSetQuietHoursForNag = viewModel::setQuietHoursForNag,
                                 onExportBackup = {
-                                    exportBackupLauncher.launch("TaskBrain_backup_${LocalDate.now()}.json")
+                                    exportBackupLauncher.launch("叮咚记_backup_${LocalDate.now()}.json")
                                 },
                                 onImportBackup = {
                                     importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
@@ -378,26 +395,79 @@ class MainActivity : ComponentActivity() {
         when (intent.action) {
             Intent.ACTION_SEND -> {
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)
-                val streamUri = IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
-                val images = listOfNotNull(streamUri)
-                if (!text.isNullOrBlank() || images.isNotEmpty()) {
-                    currentRoute = AppRoute.Focus
-                    viewModel.handleIncomingShare(text, images)
-                }
+                val uris = collectSharedUris(intent)
+                dispatchIncomingShare(text, uris, intent.type)
             }
 
             Intent.ACTION_SEND_MULTIPLE -> {
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)
-                val uris = IntentCompat.getParcelableArrayListExtra(
-                    intent,
-                    Intent.EXTRA_STREAM,
-                    Uri::class.java
-                ).orEmpty()
-                if (!text.isNullOrBlank() || uris.isNotEmpty()) {
-                    currentRoute = AppRoute.Focus
-                    viewModel.handleIncomingShare(text, uris)
+                val uris = collectSharedUris(intent)
+                dispatchIncomingShare(text, uris, intent.type)
+            }
+
+            Intent.ACTION_VIEW -> {
+                val uris = collectSharedUris(intent)
+                if (uris.isNotEmpty()) {
+                    dispatchIncomingShare(null, uris, intent.type)
                 }
             }
+        }
+    }
+
+    /** 兼容微信 / 企业微信 / 飞书 / 钉钉 / WPS：合并读取 EXTRA_STREAM、intent.data 与 clipData */
+    private fun collectSharedUris(intent: Intent): List<Uri> {
+        val result = linkedSetOf<Uri>()
+        IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let {
+            result.add(it)
+        }
+        IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.forEach {
+            result.add(it)
+        }
+        intent.data?.let { result.add(it) }
+        intent.clipData?.let { clip ->
+            for (i in 0 until clip.itemCount) {
+                clip.getItemAt(i).uri?.let { result.add(it) }
+            }
+        }
+        return result.toList()
+    }
+
+    /** 智能分流图片与文档附件并直达 AI 解析 */
+    private fun dispatchIncomingShare(sharedText: String?, uris: List<Uri>, intentMime: String?) {
+        if (sharedText.isNullOrBlank() && uris.isEmpty()) return
+        val images = mutableListOf<Uri>()
+        val docs = mutableListOf<Uri>()
+        uris.forEach { uri ->
+            val explicitMime = if (uris.size == 1) intentMime else null
+            if (DocumentExtractor.isImageUri(this, uri, explicitMime)) {
+                images.add(uri)
+            } else {
+                docs.add(uri)
+            }
+        }
+        currentRoute = AppRoute.Focus
+        viewModel.handleIncomingShare(sharedText, images, docs)
+    }
+
+    private fun launchDocumentPicker() {
+        runCatching {
+            documentPickerLauncher.launch(
+                arrayOf(
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+                    "application/msword",
+                    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    "application/vnd.ms-excel",
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+                    "application/vnd.ms-powerpoint",
+                    "application/pdf",
+                    "text/*",
+                    "application/json",
+                    "application/octet-stream",
+                    "*/*"
+                )
+            )
+        }.onFailure {
+            Toast.makeText(this, "无法打开系统文件选择器：${it.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
