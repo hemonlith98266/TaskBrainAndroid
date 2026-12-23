@@ -6,6 +6,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -732,21 +733,19 @@ private fun ListSectionContent(
         if (spotlightItem != null) displayed.filterNot { it.task.id == spotlightItem.task.id } else displayed
     }
 
-    // 点中任务聚焦时，柔和微滚让卡片停留在视野舒适居中带（展开后不被底栏遮挡，且不生硬跳屏）
+    // 仅当聚焦卡片展开后贴近底栏会被遮挡时才轻滚避让，平时 0 滚动，彻底消除切换卡片抢滚动卡手感
     LaunchedEffect(focusedTaskId) {
         val targetId = focusedTaskId ?: return@LaunchedEffect
-        delay(55)
+        delay(175)
         val layoutInfo = listState.layoutInfo
         val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull {
             it.key == targetId || it.key == "spotlight_$targetId"
         } ?: return@LaunchedEffect
-        val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
-        val desiredTop = (viewportHeight * 0.28f).toInt()
-        val delta = (itemInfo.offset - desiredTop).toFloat()
-        if (abs(delta) > 42f) {
+        val overflowBottom = (itemInfo.offset + itemInfo.size) - (layoutInfo.viewportEndOffset - 24)
+        if (overflowBottom > 0) {
             listState.animateScrollBy(
-                value = delta,
-                animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f)
+                value = overflowBottom.toFloat(),
+                animationSpec = tween(durationMillis = 180)
             )
         }
     }
@@ -758,14 +757,7 @@ private fun ListSectionContent(
 
     LazyColumn(
         state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
-                if (hasFocus) onClearFocus()
-            },
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -968,8 +960,7 @@ private fun ListSectionContent(
                 SelectableTaskWrapper(
                     isSelectionMode = isSelectionMode,
                     isSelected = spotlightItem.task.id in selectedTaskIds,
-                    onToggleSelect = { onToggleSelectTask(spotlightItem.task.id) },
-                    modifier = Modifier.animateItem(placementSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 650f))
+                    onToggleSelect = { onToggleSelectTask(spotlightItem.task.id) }
                 ) {
                     MetallicSpotlightTaskCard(
                         item = spotlightItem,
@@ -992,6 +983,7 @@ private fun ListSectionContent(
                             onExecuteCustomAction(spotlightItem, action)
                         },
                         onToggleSubStep = onToggleSubStep,
+                        onActivateTempFocus = { onActivateTempFocus(spotlightItem.task.id, null) },
                         onChangeTempFocusMinutes = { min -> onActivateTempFocus(spotlightItem.task.id, min) },
                         onClearTempFocus = onClearTempFocus,
                         onLongClick = { onEnterMultiSelect(spotlightItem.task.id) }
@@ -1050,8 +1042,7 @@ private fun ListSectionContent(
                 SelectableTaskWrapper(
                     isSelectionMode = isSelectionMode,
                     isSelected = item.task.id in selectedTaskIds,
-                    onToggleSelect = { onToggleSelectTask(item.task.id) },
-                    modifier = Modifier.animateItem(placementSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 650f))
+                    onToggleSelect = { onToggleSelectTask(item.task.id) }
                 ) {
                     CustomizableTaskTicketCard(
                         item = item,
@@ -1061,7 +1052,7 @@ private fun ListSectionContent(
                         slot2Action = settings.cardSlot2,
                         slot3Action = settings.cardSlot3,
                         onToggleFocus = { onToggleFocus(item.task.id) },
-                        onDoubleTapTempFocus = { onActivateTempFocus(item.task.id, null) },
+                        onLeftSwipeTempFocus = { onActivateTempFocus(item.task.id, null) },
                         onClick = { onOpenTaskDetail(item.task.id) },
                         onDone = { onMarkDone(item.task.id) },
                         onExecuteCustomAction = { action -> onExecuteCustomAction(item, action) },
@@ -1129,16 +1120,14 @@ private fun CalendarSectionContent(
 
     LaunchedEffect(focusedTaskId) {
         val targetId = focusedTaskId ?: return@LaunchedEffect
-        delay(55)
+        delay(175)
         val layoutInfo = listState.layoutInfo
         val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull { it.key == targetId } ?: return@LaunchedEffect
-        val viewportHeight = (layoutInfo.viewportEndOffset - layoutInfo.viewportStartOffset).coerceAtLeast(1)
-        val desiredTop = (viewportHeight * 0.34f).toInt()
-        val delta = (itemInfo.offset - desiredTop).toFloat()
-        if (abs(delta) > 42f) {
+        val overflowBottom = (itemInfo.offset + itemInfo.size) - (layoutInfo.viewportEndOffset - 24)
+        if (overflowBottom > 0) {
             listState.animateScrollBy(
-                value = delta,
-                animationSpec = spring(dampingRatio = 0.86f, stiffness = 360f)
+                value = overflowBottom.toFloat(),
+                animationSpec = tween(durationMillis = 180)
             )
         }
     }
@@ -1147,14 +1136,7 @@ private fun CalendarSectionContent(
 
     LazyColumn(
         state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null
-            ) {
-                if (hasFocus) onClearFocus()
-            },
+        modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -1344,14 +1326,13 @@ private fun CalendarSectionContent(
                     slot2Action = settings.cardSlot2,
                     slot3Action = settings.cardSlot3,
                     onToggleFocus = { onToggleFocus(item.task.id) },
-                    onDoubleTapTempFocus = { onActivateTempFocus(item.task.id, null) },
+                    onLeftSwipeTempFocus = { onActivateTempFocus(item.task.id, null) },
                     onClick = { onOpenTaskDetail(item.task.id) },
                     onDone = { onMarkDone(item.task.id) },
                     onExecuteCustomAction = { action -> onExecuteCustomAction(item, action) },
                     onToggleSubStep = onToggleSubStep,
                     onReopen = { onReopenTask(item.task.id) },
-                    onDelete = { onDeleteTask(item.task.id) },
-                    modifier = Modifier.animateItem(placementSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 650f))
+                    onDelete = { onDeleteTask(item.task.id) }
                 )
             }
         }

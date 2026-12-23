@@ -50,6 +50,8 @@ jobs:
           fi
 
       - name: Build Debug APK
+        env:
+          TASKBRAIN_UPDATE_TOKEN: ${{ secrets.TASKBRAIN_UPDATE_TOKEN }}
         run: gradle assembleDebug -PbuildVersionCode=${BUILD_VERSION_CODE} -PbuildVersionName=${BUILD_VERSION_NAME} --stacktrace
 
       - name: Rename APK Artifact

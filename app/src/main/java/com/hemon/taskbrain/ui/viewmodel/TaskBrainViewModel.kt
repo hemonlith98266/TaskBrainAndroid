@@ -486,11 +486,19 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         _isBatchPreviewMinimized.value = false
     }
 
+    @Volatile
+    private var latestSavedGithubToken: String? = null
+
+    private suspend fun resolveEffectiveGithubToken(): String {
+        val local = latestSavedGithubToken ?: settingsRepo.getCurrentSettings().githubToken
+        return local.trim().ifBlank { com.hemon.taskbrain.BuildConfig.DEFAULT_GITHUB_TOKEN }
+    }
+
     /** 检查 GitHub 最新 Release 版本 */
     fun checkAppUpdate() {
         if (_updateState.value.isChecking || _updateState.value.isDownloading) return
         viewModelScope.launch {
-            val token = settingsRepo.getCurrentSettings().githubToken
+            val token = resolveEffectiveGithubToken()
             _updateState.update { it.copy(isChecking = true, statusMessage = "正在连接 GitHub 检查最新版本...") }
             AppUpdateManager.checkLatestRelease(token).fold(
                 onSuccess = { info ->
@@ -519,9 +527,11 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** 保存私有仓库只读 GitHub Token */
     fun updateGithubToken(token: String) {
+        val trimmed = token.trim()
+        latestSavedGithubToken = trimmed
         viewModelScope.launch {
-            settingsRepo.updateGithubToken(token)
-            emitToast(if (token.isBlank()) "已清空 GitHub Token" else "GitHub Token 已保存（仅存本机）")
+            settingsRepo.updateGithubToken(trimmed)
+            emitToast(if (trimmed.isBlank()) "已清空 GitHub Token" else "GitHub Token 已保存（仅存本机）")
         }
     }
 
@@ -530,7 +540,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         val info = _updateState.value.info ?: return
         if (_updateState.value.isDownloading) return
         viewModelScope.launch {
-            val token = settingsRepo.getCurrentSettings().githubToken
+            val token = resolveEffectiveGithubToken()
             _updateState.update {
                 it.copy(isDownloading = true, downloadProgress = 0f, statusMessage = "正在下载 ${info.tagName} 安装包...")
             }

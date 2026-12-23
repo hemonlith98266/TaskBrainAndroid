@@ -25,7 +25,6 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -56,6 +55,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -80,6 +80,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -632,6 +633,7 @@ fun MetallicSpotlightTaskCard(
     onDone: () -> Unit,
     onExecuteCustomAction: (CardQuickAction) -> Unit,
     onToggleSubStep: (SubStepEntity) -> Unit,
+    onActivateTempFocus: () -> Unit,
     onChangeTempFocusMinutes: (Int) -> Unit,
     onClearTempFocus: () -> Unit,
     onLongClick: (() -> Unit)? = null,
@@ -643,18 +645,9 @@ fun MetallicSpotlightTaskCard(
     val isUrgent = task.weight >= 90
     val smartLabel = remember(timezone) { TimeUtils.computeSmartSnooze(timezone).first }
 
-    val focusScale by animateFloatAsState(
-        targetValue = when {
-            isFocused -> 1.015f
-            isDimmed -> 0.985f
-            else -> 1f
-        },
-        animationSpec = spring(dampingRatio = 0.82f, stiffness = 440f),
-        label = "metalFocusScale"
-    )
     val focusAlpha by animateFloatAsState(
-        targetValue = if (isDimmed) 0.55f else 1f,
-        animationSpec = tween(durationMillis = 200),
+        targetValue = if (isDimmed) 0.58f else 1f,
+        animationSpec = tween(durationMillis = 150),
         label = "metalFocusAlpha"
     )
 
@@ -697,9 +690,15 @@ fun MetallicSpotlightTaskCard(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val swipeOffsetX = remember(task.id) { Animatable(0f) }
-    val swipeThresholdPx = with(density) { 104.dp.toPx() }
+    val swipeThresholdPx = with(density) { 96.dp.toPx() }
     var isSwipingDone by remember(task.id) { mutableStateOf(false) }
-    var lastTapTimeMillis by remember(task.id) { mutableStateOf(0L) }
+    var triggeredThresholdHaptic by remember(task.id) { mutableStateOf(false) }
+    val latestIsTempFocus by rememberUpdatedState(isTempFocusMode)
+    val latestIsFocused by rememberUpdatedState(isFocused)
+    val latestOnDone by rememberUpdatedState(onDone)
+    val latestOnActivateTempFocus by rememberUpdatedState(onActivateTempFocus)
+    val latestOnClearTempFocus by rememberUpdatedState(onClearTempFocus)
+    val latestOnToggleFocus by rememberUpdatedState(onToggleFocus)
 
     Box(
         modifier = modifier
@@ -728,6 +727,36 @@ fun MetallicSpotlightTaskCard(
                     color = tokens.semanticGreen
                 )
             }
+        } else if (swipeOffsetX.value < -12f) {
+            val leftProgress = (-swipeOffsetX.value / swipeThresholdPx).coerceIn(0.14f, 0.32f)
+            val leftTint = if (isTempFocusMode) tokens.textSecondary else tokens.semanticWarning
+            Row(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(leftTint.copy(alpha = leftProgress))
+                    .padding(end = 22.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
+            ) {
+                Text(
+                    text = when {
+                        isTempFocusMode && -swipeOffsetX.value >= swipeThresholdPx -> "松手退出专注"
+                        isTempFocusMode -> "左滑退出专注"
+                        -swipeOffsetX.value >= swipeThresholdPx -> "松手紧急专注"
+                        else -> "左滑紧急专注"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = leftTint
+                )
+                Icon(
+                    imageVector = if (isTempFocusMode) Icons.Default.Close else Icons.Default.Bolt,
+                    contentDescription = null,
+                    tint = leftTint,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
 
         Box(
@@ -735,15 +764,17 @@ fun MetallicSpotlightTaskCard(
                 .fillMaxWidth()
                 .graphicsLayer {
                     translationX = swipeOffsetX.value
-                    rotationZ = (swipeOffsetX.value / 130f).coerceIn(0f, 3.2f)
-                    scaleX = focusScale
-                    scaleY = focusScale
+                    rotationZ = (swipeOffsetX.value / 130f).coerceIn(-2.8f, 3.2f)
                     alpha = focusAlpha
                 }
                 .pointerInput(task.id, isSwipingDone) {
                     detectHorizontalDragGestures(
+                        onDragStart = {
+                            triggeredThresholdHaptic = false
+                        },
                         onDragEnd = {
-                            if (!isSwipingDone && swipeOffsetX.value >= swipeThresholdPx) {
+                            val current = swipeOffsetX.value
+                            if (!isSwipingDone && current >= swipeThresholdPx) {
                                 isSwipingDone = true
                                 val fb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                     HapticFeedbackConstants.CONFIRM
@@ -753,23 +784,41 @@ fun MetallicSpotlightTaskCard(
                                 view.performHapticFeedback(fb)
                                 scope.launch {
                                     swipeOffsetX.animateTo(560f, tween(200))
-                                    onDone()
+                                    latestOnDone()
+                                }
+                            } else if (!isSwipingDone && current <= -swipeThresholdPx) {
+                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                scope.launch {
+                                    swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 520f))
+                                }
+                                if (latestIsTempFocus) {
+                                    if (latestIsFocused) latestOnToggleFocus()
+                                    latestOnClearTempFocus()
+                                } else {
+                                    latestOnActivateTempFocus()
                                 }
                             } else {
                                 scope.launch {
-                                    swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 460f))
+                                    swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = 500f))
                                 }
                             }
                         },
                         onDragCancel = {
                             scope.launch {
-                                swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 460f))
+                                swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = 500f))
                             }
                         },
                         onHorizontalDrag = { _, dragAmount ->
                             if (!isSwipingDone) {
-                                val next = (swipeOffsetX.value + dragAmount).coerceIn(0f, swipeThresholdPx * 1.45f)
+                                val next = (swipeOffsetX.value + dragAmount).coerceIn(
+                                    -swipeThresholdPx * 1.35f,
+                                    swipeThresholdPx * 1.45f
+                                )
                                 scope.launch { swipeOffsetX.snapTo(next) }
+                                if ((next >= swipeThresholdPx || next <= -swipeThresholdPx) && !triggeredThresholdHaptic) {
+                                    triggeredThresholdHaptic = true
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                }
                             }
                         }
                     )
@@ -778,23 +827,12 @@ fun MetallicSpotlightTaskCard(
                     interactionSource = cardInteraction,
                     indication = null,
                     onClick = {
-                        // 0ms 瞬时响应，彻底消除系统 onDoubleClick 导致的 300ms 展开/收起延迟
-                        val nowTap = System.currentTimeMillis()
-                        if (isTempFocusMode && nowTap - lastTapTimeMillis <= 260L) {
-                            lastTapTimeMillis = 0L
-                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            if (isFocused) onToggleFocus()
-                            onClearTempFocus()
-                        } else {
-                            lastTapTimeMillis = nowTap
-                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            onToggleFocus()
-                        }
+                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        onToggleFocus()
                     },
                     onDoubleClick = null,
                     onLongClick = onLongClick?.let { cb ->
                         {
-                            lastTapTimeMillis = 0L
                             view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                             cb()
                         }
@@ -895,7 +933,7 @@ fun MetallicSpotlightTaskCard(
                                 .background(Color(0xFFF6C68E))
                         )
                         Text(
-                            text = "此刻 · ${tempFocusRemainingMinutes.coerceAtLeast(1)}m · 双击退出",
+                            text = "此刻 · ${tempFocusRemainingMinutes.coerceAtLeast(1)}m · 左滑退出",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFeatureSettings = "tnum",
                                 letterSpacing = 0.3.sp
@@ -1001,11 +1039,11 @@ fun MetallicSpotlightTaskCard(
             }
             }
 
-            // 聚焦态卡内无缝延展：顶部 10dp 间距纳入 AnimatedVisibility 内部，收起一气呵成零尾帧跳变
+            // 聚焦态卡内无缝延展：干脆 160ms/140ms 曲线，切换卡片零滞后
             AnimatedVisibility(
                 visible = isFocused,
-                enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(200, easing = FastOutSlowInEasing)) + fadeOut(tween(150))
+                enter = expandVertically(tween(160, easing = FastOutSlowInEasing)) + fadeIn(tween(130)),
+                exit = shrinkVertically(tween(140, easing = FastOutSlowInEasing)) + fadeOut(tween(110))
             ) {
                 Column(
                     modifier = Modifier
@@ -1224,6 +1262,7 @@ private fun InlineSubStepCheckRow(
  * - 右侧 30.5% 低饱和深沉着色副券 + **纯粹高对比质感白大数字（浅色黑曜墨色）** + 微小语义色点
  * - 列表级互斥景深聚焦：轻点纸票内部丝滑延展紧凑细节（完整标题、下一步、可勾选子步骤/备注、3槽位与详情），不割裂外挂、不大幅挤占其他任务！
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CustomizableTaskTicketCard(
     item: TaskWithSubSteps,
@@ -1233,7 +1272,7 @@ fun CustomizableTaskTicketCard(
     slot2Action: CardQuickAction,
     slot3Action: CardQuickAction,
     onToggleFocus: () -> Unit,
-    onDoubleTapTempFocus: () -> Unit,
+    onLeftSwipeTempFocus: () -> Unit,
     onClick: () -> Unit,
     onDone: () -> Unit,
     onExecuteCustomAction: (CardQuickAction) -> Unit,
@@ -1258,27 +1297,20 @@ fun CustomizableTaskTicketCard(
         else -> tokens.stubGradientForWeight(task.weight)
     }
 
-    val focusScale by animateFloatAsState(
-        targetValue = when {
-            isFocused -> 1.015f
-            isDimmed -> 0.985f
-            else -> 1f
-        },
-        animationSpec = spring(dampingRatio = 0.82f, stiffness = 440f),
-        label = "ticketFocusScale"
-    )
     val focusAlpha by animateFloatAsState(
-        targetValue = if (isDimmed) 0.55f else 1f,
-        animationSpec = tween(durationMillis = 200),
+        targetValue = if (isDimmed) 0.58f else 1f,
+        animationSpec = tween(durationMillis = 150),
         label = "ticketFocusAlpha"
     )
 
+    val cardInteraction = remember { MutableInteractionSource() }
     var isCompleting by remember(task.id) { mutableStateOf(false) }
     val swipeOffsetX = remember(task.id) { Animatable(0f) }
     val tearAlpha = remember(task.id) { Animatable(1f) }
     val tearThresholdPx = with(density) { 88.dp.toPx() }
     var triggeredThresholdHaptic by remember(task.id) { mutableStateOf(false) }
     var rawDragX by remember(task.id) { mutableFloatStateOf(0f) }
+    val latestOnLeftSwipeTempFocus by rememberUpdatedState(onLeftSwipeTempFocus)
 
     val smartLabel = remember(timezone) { TimeUtils.computeSmartSnooze(timezone).first }
 
@@ -1354,6 +1386,25 @@ fun CustomizableTaskTicketCard(
                     color = tokens.semanticGreen
                 )
             }
+        } else if (isTodo && swipeOffsetX.value < -12f) {
+            val leftRatio = (-swipeOffsetX.value / tearThresholdPx).coerceIn(0.10f, 0.26f)
+            Row(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(tokens.semanticWarning.copy(alpha = leftRatio))
+                    .padding(end = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
+            ) {
+                Text(
+                    text = if (-swipeOffsetX.value >= tearThresholdPx) "松手紧急专注" else "左滑紧急专注",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = tokens.semanticWarning
+                )
+                Icon(Icons.Default.Bolt, null, tint = tokens.semanticWarning, modifier = Modifier.size(18.dp))
+            }
         }
 
         // 统一实体纸票外壳：上半部 18 齿微齿双色主票 + 聚焦时内部无缝延展的紧凑细节折页
@@ -1362,9 +1413,7 @@ fun CustomizableTaskTicketCard(
                 .fillMaxWidth()
                 .graphicsLayer {
                     translationX = swipeOffsetX.value
-                    rotationZ = (swipeOffsetX.value / 110f).coerceIn(0f, 3.6f)
-                    scaleX = focusScale
-                    scaleY = focusScale
+                    rotationZ = (swipeOffsetX.value / 110f).coerceIn(-3.0f, 3.6f)
                     alpha = tearAlpha.value * focusAlpha
                 }
                 .then(
@@ -1376,25 +1425,33 @@ fun CustomizableTaskTicketCard(
                                     triggeredThresholdHaptic = false
                                 },
                                 onHorizontalDrag = { change, dragAmount ->
-                                    rawDragX = (rawDragX + dragAmount).coerceAtLeast(0f)
-                                    if (rawDragX > 6f) {
+                                    rawDragX = (rawDragX + dragAmount).coerceIn(
+                                        -tearThresholdPx * 1.5f,
+                                        tearThresholdPx * 1.6f
+                                    )
+                                    if (kotlin.math.abs(rawDragX) > 8f) {
                                         change.consume()
-                                        scope.launch { swipeOffsetX.snapTo(rawDragX * 0.85f) }
-                                        if (rawDragX * 0.85f >= tearThresholdPx && !triggeredThresholdHaptic) {
+                                        val visualX = rawDragX * 0.85f
+                                        scope.launch { swipeOffsetX.snapTo(visualX) }
+                                        if (kotlin.math.abs(visualX) >= tearThresholdPx && !triggeredThresholdHaptic) {
                                             triggeredThresholdHaptic = true
                                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                         }
                                     }
                                 },
                                 onDragEnd = {
-                                    if (swipeOffsetX.value >= tearThresholdPx) {
-                                        triggerTearComplete()
-                                    } else {
-                                        scope.launch { swipeOffsetX.animateTo(0f, spring(0.72f, 460f)) }
+                                    when {
+                                        swipeOffsetX.value >= tearThresholdPx -> triggerTearComplete()
+                                        swipeOffsetX.value <= -tearThresholdPx -> {
+                                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                            scope.launch { swipeOffsetX.animateTo(0f, spring(0.76f, 520f)) }
+                                            latestOnLeftSwipeTempFocus()
+                                        }
+                                        else -> scope.launch { swipeOffsetX.animateTo(0f, spring(0.75f, 500f)) }
                                     }
                                 },
                                 onDragCancel = {
-                                    scope.launch { swipeOffsetX.animateTo(0f, spring(0.72f, 460f)) }
+                                    scope.launch { swipeOffsetX.animateTo(0f, spring(0.75f, 500f)) }
                                 }
                             )
                         }
@@ -1470,36 +1527,25 @@ fun CustomizableTaskTicketCard(
                             )
                         }
                     }
-                    .pointerInput(task.id, isCompleting, isTodo) {
-                        var lastTapMs = 0L
-                        detectTapGestures(
-                            onTap = {
+                    .combinedClickable(
+                        interactionSource = cardInteraction,
+                        indication = null,
+                        onClick = {
+                            if (!isCompleting) {
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                onToggleFocus()
+                            }
+                        },
+                        onDoubleClick = null,
+                        onLongClick = onLongPress?.let { cb ->
+                            {
                                 if (!isCompleting) {
-                                    // 0ms 瞬时展开/收起，彻底消除 Compose 内置 onDoubleTap 的 300ms 死等延迟
-                                    val nowTap = System.currentTimeMillis()
-                                    if (isTodo && nowTap - lastTapMs <= 260L) {
-                                        lastTapMs = 0L
-                                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                        onDoubleTapTempFocus()
-                                    } else {
-                                        lastTapMs = nowTap
-                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                        onToggleFocus()
-                                    }
-                                }
-                            },
-                            onDoubleTap = null,
-                            onLongPress = onLongPress?.let { cb ->
-                                {
-                                    if (!isCompleting) {
-                                        lastTapMs = 0L
-                                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                        cb()
-                                    }
+                                    view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                    cb()
                                 }
                             }
-                        )
-                    }
+                        }
+                    )
             ) {
                 Row(
                     modifier = Modifier
@@ -1650,11 +1696,11 @@ fun CustomizableTaskTicketCard(
                 }
             }
 
-            // 下半部：纸票内部无缝延展的紧凑细节折页（对称 200ms 丝滑曲线，零顿挫）
+            // 下半部：纸票内部无缝延展的紧凑细节折页（干脆 160ms/140ms 曲线，切换卡片零滞后）
             AnimatedVisibility(
                 visible = isFocused,
-                enter = expandVertically(tween(220, easing = FastOutSlowInEasing)) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(200, easing = FastOutSlowInEasing)) + fadeOut(tween(150))
+                enter = expandVertically(tween(160, easing = FastOutSlowInEasing)) + fadeIn(tween(130)),
+                exit = shrinkVertically(tween(140, easing = FastOutSlowInEasing)) + fadeOut(tween(110))
             ) {
                 Column(
                     modifier = Modifier

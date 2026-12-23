@@ -17,6 +17,11 @@ android {
         versionCode = (project.findProperty("buildVersionCode") as String?)?.toIntOrNull() ?: 100
         versionName = (project.findProperty("buildVersionName") as String?) ?: "2.0.0"
 
+        val defaultUpdateToken = (System.getenv("TASKBRAIN_UPDATE_TOKEN")
+            ?: (project.findProperty("taskbrainUpdateToken") as String?)
+            ?: "").trim().replace("\\", "\\\\").replace("\"", "\\\"")
+        buildConfigField("String", "DEFAULT_GITHUB_TOKEN", "\"$defaultUpdateToken\"")
+
         vectorDrawables {
             useSupportLibrary = true
         }

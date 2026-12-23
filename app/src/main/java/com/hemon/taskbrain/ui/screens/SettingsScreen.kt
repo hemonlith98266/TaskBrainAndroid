@@ -919,32 +919,74 @@ fun SettingsScreen(
                             subtitle = "当前版本 v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) · 对接 GitHub Releases"
                         )
 
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            ObsidianTextField(
-                                value = githubTokenInput,
-                                onValueChange = { githubTokenInput = it },
-                                label = "GitHub Token（私有仓库必填，公开留空）",
-                                visualTransformation = PasswordVisualTransformation(),
-                                modifier = Modifier.weight(1f)
-                            )
-                            Surface(
-                                modifier = Modifier.bounceClick { onUpdateGithubToken(githubTokenInput) },
-                                shape = RoundedCornerShape(14.dp),
-                                color = tokens.accentBlue.copy(alpha = 0.16f),
-                                border = BorderStroke(0.75.dp, tokens.accentBlue.copy(alpha = 0.4f)),
-                                tonalElevation = 0.dp
+                        val hasBuiltInToken = BuildConfig.DEFAULT_GITHUB_TOKEN.isNotBlank()
+                        val hasSavedToken = settings.githubToken.isNotBlank()
+                        var showTokenEditor by remember(hasBuiltInToken, hasSavedToken) {
+                            mutableStateOf(!hasBuiltInToken && !hasSavedToken)
+                        }
+
+                        if (!showTokenEditor) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(tokens.surfaceSubtle.copy(alpha = 0.65f))
+                                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 Text(
-                                    text = "保存",
-                                    color = tokens.accentBlue,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 16.dp)
+                                    text = if (hasBuiltInToken && !hasSavedToken) {
+                                        "已内置更新凭证 · 免填 GitHub Token"
+                                    } else {
+                                        "已保存本机更新凭证 · 免重复填写"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textSecondary
                                 )
+                                Text(
+                                    text = "修改",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.accentBlue,
+                                    modifier = Modifier
+                                        .bounceClick { showTokenEditor = true }
+                                        .padding(horizontal = 4.dp, vertical = 2.dp)
+                                )
+                            }
+                        } else {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                ObsidianTextField(
+                                    value = githubTokenInput,
+                                    onValueChange = { githubTokenInput = it },
+                                    label = "GitHub Token（私有仓库必填，公开留空）",
+                                    visualTransformation = PasswordVisualTransformation(),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Surface(
+                                    modifier = Modifier.bounceClick {
+                                        onUpdateGithubToken(githubTokenInput)
+                                        if (githubTokenInput.isNotBlank() || hasBuiltInToken) {
+                                            showTokenEditor = false
+                                        }
+                                    },
+                                    shape = RoundedCornerShape(14.dp),
+                                    color = tokens.accentBlue.copy(alpha = 0.16f),
+                                    border = BorderStroke(0.75.dp, tokens.accentBlue.copy(alpha = 0.4f)),
+                                    tonalElevation = 0.dp
+                                ) {
+                                    Text(
+                                        text = "保存",
+                                        color = tokens.accentBlue,
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 16.dp)
+                                    )
+                                }
                             }
                         }
 
@@ -1001,7 +1043,12 @@ fun SettingsScreen(
                             Surface(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .bounceClick(enabled = !updateState.isChecking && !updateState.isDownloading, onClick = onCheckAppUpdate),
+                                    .bounceClick(enabled = !updateState.isChecking && !updateState.isDownloading) {
+                                        if (githubTokenInput.trim() != settings.githubToken.trim()) {
+                                            onUpdateGithubToken(githubTokenInput)
+                                        }
+                                        onCheckAppUpdate()
+                                    },
                                 shape = RoundedCornerShape(999.dp),
                                 color = tokens.surfaceSubtle,
                                 border = BorderStroke(0.75.dp, tokens.rimBorderStrong),
