@@ -63,13 +63,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.text.SpanStyle
-import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.hemon.taskbrain.data.local.RecurrenceRule
 import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
@@ -178,33 +174,56 @@ fun FocusScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            // 1. 固定极简顶栏（无硬框）
+            // 1. 一体化杂志氛围头部：左上大标题+日期，右上两枚水晶圆钮+精巧「清单/日历」胶囊（零多余顶栏占位）
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(start = 18.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
+                verticalAlignment = Alignment.Top,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                TopViewSegmentedSwitcher(
-                    labels = TopSection.entries.map { it.label },
-                    selectedIndex = topSection.ordinal,
-                    onSelect = { idx -> onSelectTopSection(TopSection.entries[idx]) },
-                    modifier = Modifier.weight(1f)
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(
+                        text = if (topSection == TopSection.CALENDAR) "日历"
+                        else when (selectedTab) {
+                            FocusTab.TODAY_AND_OVERDUE -> "今天"
+                            FocusTab.ALL_TODO -> "全部"
+                            FocusTab.DONE_AND_ARCHIVED -> "已完成"
+                        },
+                        style = MaterialTheme.typography.headlineLarge,
+                        color = tokens.textPrimary
+                    )
+                    Text(
+                        text = dateSubtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = tokens.textSecondary
+                    )
+                }
 
-                ObsidianGlassCircleButton(
-                    icon = if (searchActive) Icons.Default.Close else Icons.Default.Search,
-                    contentDescription = "搜索",
-                    tint = if (searchActive) tokens.accentBlue else tokens.textPrimary,
-                    onClick = { onToggleSearch(!searchActive) }
-                )
-
-                ObsidianGlassCircleButton(
-                    icon = Icons.Default.Settings,
-                    contentDescription = "设置",
-                    onClick = onOpenSettings
-                )
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ObsidianGlassCircleButton(
+                            icon = if (searchActive) Icons.Default.Close else Icons.Default.Search,
+                            contentDescription = "搜索",
+                            tint = if (searchActive) tokens.accentBlue else tokens.textPrimary,
+                            onClick = { onToggleSearch(!searchActive) }
+                        )
+                        ObsidianGlassCircleButton(
+                            icon = Icons.Default.Settings,
+                            contentDescription = "设置",
+                            onClick = onOpenSettings
+                        )
+                    }
+                    TopViewSegmentedSwitcher(
+                        labels = TopSection.entries.map { it.label },
+                        selectedIndex = topSection.ordinal,
+                        onSelect = { idx -> onSelectTopSection(TopSection.entries[idx]) },
+                        modifier = Modifier.width(126.dp)
+                    )
+                }
             }
 
             AnimatedVisibility(visible = searchActive) {
@@ -430,86 +449,7 @@ private fun ListSectionContent(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. 开放式 Apple 杂志大标题 + 巨数态势（直接呼吸在氛围光晕上，零外框！）
-        item(key = "editorial_hero") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 2.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = when (selectedTab) {
-                            FocusTab.TODAY_AND_OVERDUE -> "今天"
-                            FocusTab.ALL_TODO -> "全部"
-                            FocusTab.DONE_AND_ARCHIVED -> "已完成"
-                        },
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = tokens.textPrimary
-                    )
-                    Text(
-                        text = dateSubtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = tokens.textSecondary
-                    )
-                }
-
-                Column(horizontalAlignment = Alignment.End) {
-                    Text(
-                        text = buildAnnotatedString {
-                            withStyle(
-                                SpanStyle(
-                                    fontSize = 34.sp,
-                                    fontWeight = FontWeight.Black,
-                                    color = tokens.textPrimary,
-                                    fontFeatureSettings = "tnum"
-                                )
-                            ) {
-                                append("${allTodo.size}")
-                            }
-                            withStyle(
-                                SpanStyle(
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = tokens.textSecondary
-                                )
-                            ) {
-                                append(" 项待办")
-                            }
-                        }
-                    )
-                    if (urgentCount > 0) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(tokens.semanticUrgent)
-                            )
-                            Text(
-                                text = "$urgentCount 项紧急死磕",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = tokens.semanticUrgent,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        }
-                    } else {
-                        Text(
-                            text = "右滑撕票 · 轻点展开",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = tokens.textMuted
-                        )
-                    }
-                }
-            }
-        }
-
-        // 2. 实体电影票锯齿进度条（复刻标杆 10_今天-概览）
+        // 1. 实体电影票锯齿进度条（利落直线分界，1:1 复刻标杆 10_今天-概览）
         item(key = "progress_ticket") {
             ArtisticProgressTicket(
                 doneCount = doneOnlyCount,
