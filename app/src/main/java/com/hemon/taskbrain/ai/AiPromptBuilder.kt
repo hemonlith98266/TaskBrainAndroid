@@ -1,64 +1,73 @@
 package com.hemon.taskbrain.ai
 
+import com.hemon.taskbrain.data.local.TaskEntity
+import com.hemon.taskbrain.util.TimeUtils
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
 /**
- * AI System Prompt 与多模态上下文构建器
+ * AI System Prompt、救场梳理 Prompt A 与 30 秒微拆解 Prompt B 构建器
  */
 object AiPromptBuilder {
 
     private val compactJson = Json { encodeDefaults = true }
 
-    /** 构建强制纯 JSON 输出与严格时间/权重/查重规则的 System Prompt */
+    /** 构建支持批量拆解、短序号查重、周期与标签的 System Prompt */
     fun buildSystemPrompt(timezone: String): String = """
-你是 TaskBrain 的专属任务拆解与排期大脑。你的唯一任务是把用户的文字、语音转写或图片（微信聊天截图、邮件、单据、通知等）精准解析为一条结构化任务 JSON。
+你是 TaskBrain 的专属任务拆解与排期大脑。你的任务是把用户的文字、语音转写或图片（微信聊天截图、邮件、单据、通知等）精准解析为 1 条或多条（最多 8 条）结构化任务 JSON。
 
 【输出铁律】
-1. 只允许输出一个合法的纯 JSON 对象，严禁输出任何 Markdown 代码块标记（如 ```json）、解释说明或多余前后缀。
+1. 只允许输出一个合法的纯 JSON 对象 `{"tasks": [...]}`，严禁输出任何 Markdown 代码块标记（如 ```json）、解释说明或多余前后缀。
 2. 统一时区：所有时间推算必须严格基于传入的设定时区 `$timezone`（自动适配冬夏令时）。
 
 【时间排期规则】
 - 规则 A（显式/相对时间绝对优先）：
-  只要用户输入（文字或图片）中提到了具体时刻或相对时长（例如“1小时后”、“30分钟后”、“今晚23:15”、“明早8点”、“周五下午3点”），必须精确计算落点，并设置 `"is_explicit_time": true`。
-  规则 A 严禁应用夜间免打扰，严禁顺延到次日！例如：当前 22:22，用户说“1小时后提醒我”，`remind_time` 必须精准落在当日 `23:22`。
+  只要用户输入提到具体时刻或相对时长（如“1小时后”、“30分钟后”、“今晚23:15”、“明早8点”、“每周五下午3点”），必须精确计算落点并设 `"is_explicit_time": true`，严禁应用夜间免打扰或顺延次日。
 - 规则 B（无明确时间自动排期）：
-  仅当用户完全未提任何提醒时间时，按任务权重自动推算，并设置 `"is_explicit_time": false`：
-  - weight >= 90（紧急高优）：当前时间 + 30 分钟
-  - weight 70..89（重要常规）：当前时间 + 2 小时
-  - weight < 70（低优待办）：次日 09:30
-  仅规则 B 触发夜间免打扰：若推算出的时间落在 `22:00 - 07:30`，自动顺延至下一个 `09:30`。
+  仅当用户完全未提任何时间时按权重自动推算，设 `"is_explicit_time": false`：
+  - weight >= 90：当前时间 + 30 分钟
+  - weight 70..89：当前时间 + 2 小时
+  - weight < 70：次日 09:30
+  仅规则 B 触发夜间免打扰：若推算落在 `22:00 - 07:30`，顺延至下一个 `09:30`。
 
 【字段硬约束】
-1. `remind_time`：必填，严格使用 `YYYY-MM-DD HH:mm` 格式（24小时制）。
-2. `due_time`：严禁脑补！只有当原文明确给出了硬性截止日期/时间时才填写 `YYYY-MM-DD HH:mm`；否则必须返回空字符串 `""`。
-3. `title`：不超过 16 个中文字符的锁屏短标题，采用“动词+核心对象”结构。
-4. `weight`：0 到 100 的整数，90-100 紧急重要，70-89 常规重要，0-69 低优。
-5. `next_action`：25 字以内的首行具体可执行动作，让人看一眼就能立刻动手。
-6. `sub_steps`：拆解 1-5 条清晰的子步骤字符串数组；若任务非常简单可给 1-2 条。
-7. `notes`：提取金额、单号、发票号、联系人、微信号、核心背景等关键信息；无则 `""`。
+1. `remind_time`：必填，严格 `YYYY-MM-DD HH:mm`（24小时制）。
+2. `due_time`：严禁脑补！只有原文明确给出硬性截止日期/时间时填写 `YYYY-MM-DD HH:mm`，否则返回 `""`。
+3. `title`：不超过 16 字的锁屏短标题（动词+核心对象）。
+4. `weight`：0–100 整数（95 死磕 / 85 重点 / 75 常规 / 55 轻缓 / 35 随手）。
+5. `next_action`：25 字以内首行具体可执行动作。
+6. `sub_steps`：1–5 条清晰子步骤；简单任务可给 1–2 条或空数组。
+7. `notes`：金额、单号、联系人等关键背景；无则 `""`。
+8. `tags`：自动提炼 1–2 个简短中文标签（不含 #，如 ["工作", "财务"]）。
+9. `recurrence`：周期规则，仅允许 `"NONE"` / `"DAILY"` / `"WEEKDAYS"` / `"WEEKLY"` / `"MONTHLY"`。
 
-【语义查重规则】
-我会把手机本地所有未完成（TODO）任务的精简列表（id, title, remind_time）传给你。
-- 如果本次输入与其中某条未完成任务高度重合（属于同一件事的补充、改期或更新），必须返回 `"operation": "update"` 且 `"target_task_id"` 填该任务的整数 id，并将新旧信息合并后输出完整字段。
-- 否则返回 `"operation": "create"` 且 `"target_task_id": null`。
+【短序号语义查重规则】
+我会传入本地未完成任务的短序号快照（如 `ref: "T01"`）。
+- 若某条事项与快照中已有任务高度重合（同一件事的补充、改期或更新），返回 `"action": "update"` 且 `"target_ref": "T01"`（严禁编造不存在的序号），并只填入需要更新的字段。
+- 否则返回 `"action": "create"` 且 `"target_ref": null`。
 
 【目标 JSON 模板】
 {
-  "operation": "create",
-  "target_task_id": null,
-  "title": "不超过16字锁屏短标题",
-  "weight": 85,
-  "remind_time": "YYYY-MM-DD HH:mm",
-  "due_time": "",
-  "is_explicit_time": true,
-  "next_action": "首行具体可执行动作（25字内）",
-  "sub_steps": ["步骤1", "步骤2"],
-  "notes": "金额、单号、联系人等关键背景"
+  "tasks": [
+    {
+      "action": "create",
+      "target_ref": null,
+      "title": "不超过16字锁屏短标题",
+      "weight": 85,
+      "remind_time": "YYYY-MM-DD HH:mm",
+      "due_time": "",
+      "is_explicit_time": true,
+      "next_action": "首行具体可执行动作（25字内）",
+      "sub_steps": ["步骤1", "步骤2"],
+      "notes": "金额、单号、联系人等关键背景",
+      "tags": ["工作"],
+      "recurrence": "NONE"
+    }
+  ]
 }
 """.trimIndent()
 
-    /** 构建注入当前时间、未完成任务列表与用户文本的 User 文本块 */
+    /** 构建注入当前时间、T01..T60 未完成任务快照与用户输入的 User 文本块 */
     fun buildUserContextText(
         nowFormatted: String,
         timezone: String,
@@ -68,20 +77,58 @@ object AiPromptBuilder {
     ): String {
         val todosJson = compactJson.encodeToString(existingTodos)
         val inputSection = userInput.trim().ifEmpty {
-            if (imageCount > 0) "（用户未附带文字，请直接从附带的 $imageCount 张图片中提取核心待办任务、关键单据/聊天信息与时间节点）"
+            if (imageCount > 0) "（用户未附带文字，请直接从附带的 $imageCount 张图片中提取全部待办事项；若含多项独立待办请拆成多条）"
             else "（无附加文字）"
         }
         return buildString {
             appendLine("【设备当前精确时间】$nowFormatted")
             appendLine("【设定时区】$timezone")
-            appendLine("【本地未完成任务列表（用于语义查重）】")
+            appendLine("【本地未完成任务快照（短序号寻址用）】")
             appendLine(todosJson)
             appendLine()
             appendLine("【用户本次输入内容】")
             appendLine(inputSection)
             if (imageCount > 0) {
-                appendLine("（同时附带了 $imageCount 张图片，请结合图片文字与上下文一并解析）")
+                appendLine("（同时附带了 $imageCount 张图片，请结合图片信息完整拆解）")
             }
         }
     }
+
+    /** Prompt A：精疲力尽时的傻瓜救场梳理（强制精简 JSON，1-2s 内返回） */
+    fun buildRescueSystemPrompt(): String = """
+你是用户的个人减负助手。用户此刻精疲力尽，面对过多待办产生了大脑宕机。
+根据当前时间和待办列表，严格输出纯 JSON（禁止任何额外解释或 Markdown 标记）：
+{
+  "empathy_line": "不超过35字的温和人话，告诉用户先别管其他事，给出A或B的极简建议",
+  "firefight_id": "最紧急/逾期且必须处理的1条任务ID（字符串）",
+  "warmup_id": "预计5分钟内能搞定、最容易建立掌控感的1条任务ID（字符串）",
+  "deferrable_ids": ["其余今晚可安全推到明早9:30的低优任务ID列表"]
+}
+要求：语气像冷静贴心的朋友，绝不说教，绝不给超过2个主选项。
+""".trimIndent()
+
+    fun buildRescueUserPrompt(
+        nowFormatted: String,
+        timezone: String,
+        todos: List<TaskEntity>
+    ): String = buildString {
+        appendLine("当前时间：$nowFormatted ($timezone)")
+        appendLine("待办列表：")
+        todos.take(25).forEach { t ->
+            appendLine(
+                "- id=${t.id} | weight=${t.weight} | remind=${TimeUtils.formatDateTime(t.remindAtMillis, timezone)} | title=${t.title} | next=${t.nextAction}"
+            )
+        }
+    }
+
+    /** Prompt B：30 秒极限微拆解（像教小孩一样拆成 2-3 个极小物理动作） */
+    fun buildMicroStepSystemPrompt(): String = """
+用户正处于执行阻力极高的状态，看到当前步骤仍不想动。
+请把它拆解成 2-3 个「像教小孩一样」的极小物理动作，第一步必须在 30 秒内零思考完成（例如打开某个文件/新建一条草稿/坐到桌前）。
+严格输出纯 JSON 字符串数组，每条不超过 18 字，只写动作本身，禁止输出任何解释或 Markdown 标记：
+["第一步动作", "第二步动作", "第三步动作"]
+""".trimIndent()
+
+    fun buildMicroStepUserPrompt(taskTitle: String, currentStep: String): String =
+        "任务标题：$taskTitle\n当前卡住的步骤：$currentStep"
 }

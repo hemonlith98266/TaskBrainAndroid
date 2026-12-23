@@ -19,24 +19,28 @@ import com.hemon.taskbrain.data.local.TaskEntity
 import com.hemon.taskbrain.util.TimeUtils
 
 /**
- * 双通知渠道与死磕提醒通知构建器
+ * 三通知渠道与死磕提醒通知构建器
  * - channel_urgent（权重 >= 90）：强震动波形 + 系统闹钟铃声
  * - channel_normal（权重 < 90）：常规高优横幅 + 默认提示音
+ * - channel_info（IMPORTANCE_LOW）：无声无震动，仅用于周期任务完成后的 4 秒撤销反馈
  */
 class NotificationHelper(private val context: Context) {
 
     companion object {
         const val CHANNEL_URGENT = "channel_urgent"
         const val CHANNEL_NORMAL = "channel_normal"
+        const val CHANNEL_INFO = "channel_info"
+
         const val EXTRA_TASK_ID = "extra_task_id"
         const val EXTRA_ACTION_TYPE = "extra_action_type"
 
         const val ACTION_DONE = "com.hemon.taskbrain.ACTION_DONE"
         const val ACTION_SNOOZE_1H = "com.hemon.taskbrain.ACTION_SNOOZE_1H"
         const val ACTION_SNOOZE_MORNING = "com.hemon.taskbrain.ACTION_SNOOZE_MORNING"
+        const val ACTION_UNDO_DONE = "com.hemon.taskbrain.ACTION_UNDO_DONE"
     }
 
-    /** 初始化双通知渠道（应用启动时调用） */
+    /** 初始化三通知渠道 */
     fun ensureChannels() {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
@@ -71,11 +75,21 @@ class NotificationHelper(private val context: Context) {
             lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
         }
 
+        val infoChannel = NotificationChannel(
+            CHANNEL_INFO,
+            context.getString(R.string.channel_info_name),
+            NotificationManager.IMPORTANCE_LOW
+        ).apply {
+            description = context.getString(R.string.channel_info_desc)
+            enableVibration(false)
+            setSound(null, null)
+        }
+
         manager.createNotificationChannel(urgentChannel)
         manager.createNotificationChannel(normalChannel)
+        manager.createNotificationChannel(infoChannel)
     }
 
-    /** 检查是否已授予通知权限 */
     fun hasNotificationPermission(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
@@ -157,6 +171,37 @@ class NotificationHelper(private val context: Context) {
 
         runCatching {
             NotificationManagerCompat.from(context).notify(notificationIdFor(task.id), notification)
+        }
+    }
+
+    /**
+     * 周期任务通知栏点击「已完成」后，通过无声 channel_info 展示 4 秒反馈通知并附「撤销」按钮
+     */
+    fun showRecurringDoneFeedback(
+        completedTaskId: Long,
+        taskTitle: String,
+        nextRemindMillis: Long,
+        timezone: String
+    ) {
+        if (!hasNotificationPermission()) return
+        ensureChannels()
+
+        val nextText = TimeUtils.formatFriendly(nextRemindMillis, timezone)
+        val undoPi = buildActionPendingIntent(completedTaskId, ACTION_UNDO_DONE, 4)
+
+        val notification = NotificationCompat.Builder(context, CHANNEL_INFO)
+            .setSmallIcon(R.drawable.ic_notification)
+            .setContentTitle("✅ 已完成 · $taskTitle")
+            .setContentText("已自动排好下一期：$nextText")
+            .setOnlyAlertOnce(true)
+            .setSilent(true)
+            .setTimeoutAfter(4_000L)
+            .setAutoCancel(true)
+            .addAction(0, "撤销", undoPi)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(notificationIdFor(completedTaskId), notification)
         }
     }
 

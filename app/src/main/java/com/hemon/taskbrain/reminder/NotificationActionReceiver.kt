@@ -9,10 +9,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /**
- * 通知栏 3 个纯本地 1ms 快捷操作按钮接收器
- * - ✅ 已完成：标为 DONE，取消闹钟，消除通知
- * - ⏰ +1小时：延后 60 分钟，snoozeCount + 1，重置 nagCount = 0，重排闹钟，消除通知
- * - ☀️ 明早9:30：按设定时区排至下一个 09:30，snoozeCount + 1，重置 nagCount = 0，重排闹钟，消除通知
+ * 通知栏 1ms 纯本地快捷操作按钮接收器
+ * - ✅ 已完成：幂等标为 DONE；若为周期任务自动排下一期并弹 4 秒无声撤销反馈
+ * - ⏰ +1小时：延后 60 分钟，snoozeCount + 1，重置 nagCount = 0（不改 occurrenceAtMillis）
+ * - ☀️ 明早9:30：按设定时区排至下一个 09:30，snoozeCount + 1，重置 nagCount = 0
+ * - 撤销：恢复已完成任务并清理未编辑的下一期
  */
 class NotificationActionReceiver : BroadcastReceiver() {
 
@@ -24,20 +25,31 @@ class NotificationActionReceiver : BroadcastReceiver() {
         val pendingResult = goAsync()
         val app = context.applicationContext as TaskBrainApp
 
-        // 第一时间消除通知，确保用户体感 1ms 瞬时响应
+        // 第一时间消除原提醒通知，确保 1ms 瞬时体感
         app.notificationHelper.cancelNotification(taskId)
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
+                val settings = app.settingsRepository.getCurrentSettings()
                 when (actionType) {
                     NotificationHelper.ACTION_DONE -> {
-                        app.taskRepository.markTaskDone(taskId)
+                        val result = app.taskRepository.markTaskDone(taskId, settings.timezone)
+                        if (result.wasUpdated && result.nextRemindMillis != null) {
+                            app.notificationHelper.showRecurringDoneFeedback(
+                                completedTaskId = taskId,
+                                taskTitle = result.taskTitle,
+                                nextRemindMillis = result.nextRemindMillis,
+                                timezone = settings.timezone
+                            )
+                        }
+                    }
+                    NotificationHelper.ACTION_UNDO_DONE -> {
+                        app.taskRepository.reopenTask(taskId)
                     }
                     NotificationHelper.ACTION_SNOOZE_1H -> {
                         app.taskRepository.snoozeTaskByMinutes(taskId, 60)
                     }
                     NotificationHelper.ACTION_SNOOZE_MORNING -> {
-                        val settings = app.settingsRepository.getCurrentSettings()
                         app.taskRepository.snoozeTaskToNextMorning930(taskId, settings.timezone)
                     }
                 }

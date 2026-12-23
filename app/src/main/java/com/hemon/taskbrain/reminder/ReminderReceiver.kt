@@ -12,7 +12,7 @@ import kotlinx.coroutines.launch
 
 /**
  * 到点死磕提醒广播接收器
- * 触发时校验任务仍为 TODO -> 弹出通知 -> nagCount + 1 -> 自动预约下一次复催闹钟。
+ * 触发时校验任务仍为 TODO -> 弹出通知 -> nagCount + 1 & lifetimeNagCount + 1 -> 预约下一次复催闹钟。
  */
 class ReminderReceiver : BroadcastReceiver() {
 
@@ -35,17 +35,15 @@ class ReminderReceiver : BroadcastReceiver() {
                 val settings = app.settingsRepository.getCurrentSettings()
                 val now = System.currentTimeMillis()
 
-                // 1. 弹出当前提醒通知
                 app.notificationHelper.showTaskNotification(task, settings.timezone)
 
-                // 2. 不完成就继续死磕：nagCount + 1 并预约下一次复催
                 val updatedTask = task.copy(
                     nagCount = task.nagCount + 1,
+                    lifetimeNagCount = task.lifetimeNagCount + 1,
                     updatedAtMillis = now
                 )
                 dao.updateTask(updatedTask)
 
-                // 仅针对自动复催（nagCount >= 1）应用夜间静默（23:30-08:30 -> 下一个 09:00）
                 val nextNagMillis = TimeUtils.computeNextNagTime(
                     nowMillis = now,
                     intervalMinutes = settings.nagIntervalMinutes,

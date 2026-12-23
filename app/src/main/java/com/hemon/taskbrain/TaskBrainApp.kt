@@ -38,13 +38,14 @@ class TaskBrainApp : Application() {
         notificationHelper = NotificationHelper(this)
         reminderScheduler = ReminderScheduler(this)
         taskRepository = TaskRepository(
+            database = database,
             dao = database.taskDao(),
             scheduler = reminderScheduler,
             notificationHelper = notificationHelper
         )
         aiClient = AiClient()
 
-        // 应用启动时即注册双通知渠道
+        // 应用启动时即注册三通知渠道
         notificationHelper.ensureChannels()
     }
 }

@@ -1,12 +1,27 @@
 package com.hemon.taskbrain.ui.components
 
+import android.graphics.BitmapFactory
+import android.net.Uri
+import android.os.Build
+import android.view.HapticFeedbackConstants
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.IntrinsicSize
@@ -17,102 +32,184 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Checklist
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Home
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.PhotoLibrary
+import androidx.compose.material.icons.filled.PushPin
+import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.hemon.taskbrain.data.local.RecurrenceRule
 import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
-import com.hemon.taskbrain.ui.theme.ObsidianColors
-import com.hemon.taskbrain.ui.theme.weightBadgeColor
+import com.hemon.taskbrain.data.settings.CardQuickAction
+import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.ui.theme.weightShortLabel
-import com.hemon.taskbrain.ui.theme.weightStubBackground
 import com.hemon.taskbrain.util.TimeUtils
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 /**
- * 深空黑曜石主画布：纯深炭黑基底 + 顶部极柔和午夜深蓝环境光晕
+ * Apple 级跟手按压缩放修饰符（0.965f + graphicsLayer 零重组）
+ */
+fun Modifier.bounceClick(
+    enabled: Boolean = true,
+    onClick: () -> Unit
+): Modifier = composed {
+    val interactionSource = remember { MutableInteractionSource() }
+    val isPressed by interactionSource.collectIsPressedAsState()
+    val scale by animateFloatAsState(
+        targetValue = if (isPressed && enabled) 0.965f else 1f,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 500f),
+        label = "bounceScale"
+    )
+    this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .clickable(
+            enabled = enabled,
+            interactionSource = interactionSource,
+            indication = null,
+            onClick = onClick
+        )
+}
+
+/**
+ * 双主题主画布：
+ * - 深色：深炭黑 #0A0B0E + 顶部柔和午夜深蓝光晕（drawBehind 零重组）
+ * - 浅色：Apple Cupertino 极淡冷白微渐变 #FCFDFF -> #F4F7FC
  */
 @Composable
-fun ObsidianCanvas(
+fun TaskBrainCanvas(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
+    val tokens = LocalTaskBrainTokens.current
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(ObsidianColors.BgCanvas)
+            .drawBehind {
+                if (tokens.isDark) {
+                    drawRect(tokens.bgCanvas)
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                tokens.bgAmbientTop.copy(alpha = 0.72f),
+                                tokens.bgAmbientTop.copy(alpha = 0.22f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.5f, 0f),
+                            radius = size.width * 1.05f
+                        )
+                    )
+                } else {
+                    drawRect(
+                        brush = Brush.verticalGradient(
+                            colors = listOf(tokens.bgCanvas, tokens.bgCanvasBottom)
+                        )
+                    )
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                tokens.bgAmbientTop.copy(alpha = 0.55f),
+                                Color.Transparent
+                            ),
+                            center = Offset(size.width * 0.5f, 0f),
+                            radius = size.width * 0.95f
+                        )
+                    )
+                }
+            }
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            drawRect(
-                brush = Brush.radialGradient(
-                    colors = listOf(
-                        ObsidianColors.BgAmbientTop.copy(alpha = 0.72f),
-                        ObsidianColors.BgAmbientTop.copy(alpha = 0.22f),
-                        Color.Transparent
-                    ),
-                    center = Offset(size.width * 0.5f, 0f),
-                    radius = size.width * 1.05f
-                )
-            )
+        CompositionLocalProvider(LocalContentColor provides tokens.textPrimary) {
+            content()
         }
-        content()
     }
 }
 
 /**
- * Inset Grouped 大圆角微光描边卡片（摒弃重阴影，仅用 0.75dp 极细微光描边建立景深）
+ * Inset Grouped 大圆角微光描边卡片（禁用 tonalElevation，严防浅/深色默认紫泄漏）
  */
 @Composable
 fun ObsidianCard(
     modifier: Modifier = Modifier,
-    cornerRadius: Dp = 22.dp,
-    containerColor: Color = ObsidianColors.SurfaceCard,
-    borderColor: Color = ObsidianColors.RimBorder,
+    cornerRadius: Dp = 20.dp,
+    containerColor: Color? = null,
+    borderColor: Color? = null,
     contentPadding: PaddingValues = PaddingValues(16.dp),
     content: @Composable ColumnScope.() -> Unit
 ) {
+    val tokens = LocalTaskBrainTokens.current
     Surface(
         modifier = modifier,
         shape = RoundedCornerShape(cornerRadius),
-        color = containerColor,
-        border = BorderStroke(0.75.dp, borderColor),
+        color = containerColor ?: tokens.surfaceCard,
+        contentColor = tokens.textPrimary,
+        border = BorderStroke(0.85.dp, borderColor ?: tokens.rimBorder),
         tonalElevation = 0.dp,
-        shadowElevation = 0.dp
+        shadowElevation = if (tokens.isDark) 0.dp else 1.5.dp
     ) {
         Column(
             modifier = Modifier.padding(contentPadding),
@@ -121,9 +218,7 @@ fun ObsidianCard(
     }
 }
 
-/**
- * 低透明彩色底超椭圆图标容器（遵循原则 5）
- */
+/** 低透明彩色底超椭圆图标容器 */
 @Composable
 fun ObsidianIconSquircle(
     icon: ImageVector,
@@ -132,11 +227,12 @@ fun ObsidianIconSquircle(
     size: Dp = 36.dp,
     iconSize: Dp = 18.dp
 ) {
+    val tokens = LocalTaskBrainTokens.current
     Box(
         modifier = modifier
             .size(size)
             .clip(RoundedCornerShape(11.dp))
-            .background(tint.copy(alpha = 0.16f)),
+            .background(tint.copy(alpha = if (tokens.isDark) 0.18f else 0.12f)),
         contentAlignment = Alignment.Center
     ) {
         Icon(
@@ -148,260 +244,105 @@ fun ObsidianIconSquircle(
     }
 }
 
-/**
- * 顶部圆形液态玻璃微图标按钮
- */
+/** 顶部圆形液态玻璃微图标按钮（含 bounceClick） */
 @Composable
 fun ObsidianGlassCircleButton(
     icon: ImageVector,
     contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    tint: Color = ObsidianColors.TextPrimary
+    tint: Color? = null
 ) {
+    val tokens = LocalTaskBrainTokens.current
     Box(
         modifier = modifier
             .size(40.dp)
+            .bounceClick(onClick = onClick)
             .clip(CircleShape)
-            .background(ObsidianColors.GlassBg)
-            .border(0.8.dp, ObsidianColors.GlassBorder, CircleShape)
-            .clickable(onClick = onClick),
+            .background(tokens.glassBg)
+            .border(
+                width = 0.85.dp,
+                brush = Brush.verticalGradient(listOf(tokens.glassBorderTop, tokens.glassBorderBottom)),
+                shape = CircleShape
+            ),
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = tint,
+            tint = tint ?: tokens.textPrimary,
             modifier = Modifier.size(20.dp)
         )
     }
 }
 
 /**
- * 决策级票据汇总卡（遵循原则 1、2、3：大数字 + 小单位 + 决策翻译 + 实色已完成/斜纹剩余进度条）
+ * 顶栏 2 段带物理弹簧滑块胶囊（清单 / 日历）+ CLOCK_TICK 轻震
  */
 @Composable
-fun ObsidianTicketSummaryCard(
-    todoCount: Int,
-    urgentCount: Int,
-    doneCount: Int,
-    decisionLine: String,
-    modifier: Modifier = Modifier
-) {
-    val total = (todoCount + doneCount).coerceAtLeast(1)
-    val completedRatio = (doneCount.toFloat() / total.toFloat()).coerceIn(0f, 1f)
-
-    Box(modifier = modifier.fillMaxWidth()) {
-        Surface(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(22.dp),
-            color = ObsidianColors.SurfaceCardElevated,
-            border = BorderStroke(0.75.dp, ObsidianColors.RimBorderStrong)
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 20.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.Bottom,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column {
-                        Text(
-                            text = "今日作战态势",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = ObsidianColors.TextSecondary
-                        )
-                        Spacer(modifier = Modifier.height(2.dp))
-                        // 原则 1：大整数 + 60% 缩小单位，tabular-nums
-                        Text(
-                            text = buildAnnotatedString {
-                                withStyle(
-                                    SpanStyle(
-                                        fontSize = 34.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = ObsidianColors.TextPrimary,
-                                        fontFeatureSettings = "tnum"
-                                    )
-                                ) {
-                                    append("$todoCount")
-                                }
-                                withStyle(
-                                    SpanStyle(
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = ObsidianColors.TextSecondary
-                                    )
-                                ) {
-                                    append(" 项待推进")
-                                }
-                            }
-                        )
-                    }
-
-                    // 紧急死磕徽章
-                    val badgeTint = if (urgentCount > 0) ObsidianColors.SemanticUrgent else ObsidianColors.SemanticGreen
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = badgeTint.copy(alpha = 0.16f),
-                        border = BorderStroke(0.6.dp, badgeTint.copy(alpha = 0.35f))
-                    ) {
-                        Text(
-                            text = if (urgentCount > 0) "$urgentCount 项紧急死磕" else "无紧急积压",
-                            color = badgeTint,
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
-                        )
-                    }
-                }
-
-                // 原则 2：决策级翻译文案
-                Text(
-                    text = decisionLine,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = ObsidianColors.TextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                // 原则 3：实色 = 已完成，斜纹 = 剩余待办（无网格双态进度条）
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(10.dp)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(ObsidianColors.SurfaceSubtle)
-                    ) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val doneWidth = size.width * completedRatio
-                            // 右侧剩余区：斜线纹理填充
-                            val stripeStep = 14f
-                            var x = doneWidth - size.height
-                            while (x < size.width + size.height) {
-                                drawLine(
-                                    color = ObsidianColors.SemanticIndigo.copy(alpha = 0.28f),
-                                    start = Offset(x, size.height),
-                                    end = Offset(x + size.height, 0f),
-                                    strokeWidth = 3f
-                                )
-                                x += stripeStep
-                            }
-                            // 左侧已完成区：实色柔靛蓝
-                            if (doneWidth > 0f) {
-                                drawRect(
-                                    brush = Brush.horizontalGradient(
-                                        colors = listOf(
-                                            ObsidianColors.SemanticIndigo,
-                                            ObsidianColors.AccentBlue
-                                        )
-                                    ),
-                                    size = size.copy(width = doneWidth)
-                                )
-                            }
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "实色 已完成 $doneCount",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ObsidianColors.TextMuted
-                        )
-                        Text(
-                            text = "斜纹 待处理 $todoCount",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = ObsidianColors.TextMuted
-                        )
-                    }
-                }
-            }
-        }
-
-        // 左右票据半圆缺口（营造精致实体票据感）
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .size(width = 7.dp, height = 14.dp)
-                .clip(RoundedCornerShape(topEnd = 10.dp, bottomEnd = 10.dp))
-                .background(ObsidianColors.BgCanvas)
-        )
-        Box(
-            modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .size(width = 7.dp, height = 14.dp)
-                .clip(RoundedCornerShape(topStart = 10.dp, bottomStart = 10.dp))
-                .background(ObsidianColors.BgCanvas)
-        )
-    }
-}
-
-/**
- * 液态玻璃分段胶囊切换条（单行永不截断）
- */
-@Composable
-fun ObsidianSegmentedBar(
-    items: List<Pair<String, Int>>,
+fun TopViewSegmentedSwitcher(
+    labels: List<String>,
     selectedIndex: Int,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val tokens = LocalTaskBrainTokens.current
+    val view = LocalView.current
+
     Surface(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier.height(40.dp),
         shape = RoundedCornerShape(999.dp),
-        color = ObsidianColors.SurfacePillTrack,
-        border = BorderStroke(0.75.dp, ObsidianColors.RimBorder)
+        color = tokens.pillTrack,
+        border = BorderStroke(0.8.dp, tokens.rimBorder),
+        tonalElevation = 0.dp
     ) {
-        Row(
+        BoxWithConstraints(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                .fillMaxSize()
+                .padding(3.dp)
         ) {
-            items.forEachIndexed { index, (label, count) ->
-                val selected = index == selectedIndex
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(
-                            if (selected) ObsidianColors.SurfaceSubtle else Color.Transparent
-                        )
-                        .then(
-                            if (selected) Modifier.border(
-                                0.75.dp,
-                                ObsidianColors.GlassBorder,
-                                RoundedCornerShape(999.dp)
-                            ) else Modifier
-                        )
-                        .clickable { onSelect(index) }
-                        .padding(vertical = 9.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
+            val segmentWidth = maxWidth / labels.size.coerceAtLeast(1)
+            val indicatorOffset by animateDpAsState(
+                targetValue = segmentWidth * selectedIndex,
+                animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
+                label = "topSegmentSlide"
+            )
+
+            // 玻璃弹簧滑块
+            Box(
+                modifier = Modifier
+                    .offset(x = indicatorOffset)
+                    .width(segmentWidth)
+                    .fillMaxHeight()
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(if (tokens.isDark) tokens.surfaceSubtle else tokens.surfaceCard)
+                    .border(0.75.dp, tokens.glassBorderTop, RoundedCornerShape(999.dp))
+            )
+
+            Row(modifier = Modifier.fillMaxSize()) {
+                labels.forEachIndexed { idx, label ->
+                    val active = idx == selectedIndex
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                if (!active) {
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    onSelect(idx)
+                                }
+                            },
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = label,
                             style = MaterialTheme.typography.labelMedium,
-                            fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium,
-                            color = if (selected) ObsidianColors.TextPrimary else ObsidianColors.TextSecondary,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        Spacer(modifier = Modifier.width(5.dp))
-                        Text(
-                            text = "$count",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = FontWeight.Bold,
-                            color = if (selected) ObsidianColors.AccentBlue else ObsidianColors.TextMuted,
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) tokens.textPrimary else tokens.textSecondary,
                             maxLines = 1,
                             softWrap = false
                         )
@@ -413,46 +354,168 @@ fun ObsidianSegmentedBar(
 }
 
 /**
- * 锯齿票据任务卡（遵循原则 4：左侧执行内容 + 垂直虚线打孔 + 右侧低明度着色存根块 + 可选红色催办邮戳）
+ * 精简态势票据横条（放入 LazyColumn 随滚动自然让位）
  */
 @Composable
-fun ObsidianTaskTicketCard(
+fun CompactStatusStrip(
+    todoCount: Int,
+    urgentCount: Int,
+    nextReminderLine: String,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalTaskBrainTokens.current
+    Box(modifier = modifier.fillMaxWidth()) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(18.dp),
+            color = tokens.surfaceCardElevated,
+            border = BorderStroke(0.8.dp, tokens.rimBorderStrong),
+            tonalElevation = 0.dp,
+            shadowElevation = if (tokens.isDark) 0.dp else 1.5.dp
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = buildAnnotatedString {
+                            withStyle(
+                                SpanStyle(
+                                    fontSize = 22.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = tokens.textPrimary,
+                                    fontFeatureSettings = "tnum"
+                                )
+                            ) {
+                                append("$todoCount")
+                            }
+                            withStyle(
+                                SpanStyle(
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = tokens.textSecondary
+                                )
+                            ) {
+                                append(" 项待办")
+                            }
+                        }
+                    )
+
+                    val badgeTint = if (urgentCount > 0) tokens.semanticUrgent else tokens.semanticGreen
+                    Surface(
+                        shape = RoundedCornerShape(999.dp),
+                        color = badgeTint.copy(alpha = if (tokens.isDark) 0.16f else 0.12f)
+                    ) {
+                        Text(
+                            text = if (urgentCount > 0) "$urgentCount 项死磕" else "节奏平稳",
+                            color = badgeTint,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+                Text(
+                    text = nextReminderLine,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = tokens.textSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+
+        // 左右票据半圆缺口
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterStart)
+                .size(width = 6.dp, height = 12.dp)
+                .clip(RoundedCornerShape(topEnd = 8.dp, bottomEnd = 8.dp))
+                .background(tokens.bgCanvas)
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .size(width = 6.dp, height = 12.dp)
+                .clip(RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp))
+                .background(tokens.bgCanvas)
+        )
+    }
+}
+
+/**
+ * 双主题可自定义锯齿票据任务卡
+ * - 底部固定 3 槽位：槽位 1 锁定「完成」（含撕票向右滑出动效 + CONFIRM 震动），槽位 2/3 动态读取用户自定义动作池
+ * - 支持周期标记、置顶角标、#标签、子步骤进度、右侧着色存根与倾斜催办红章
+ */
+@Composable
+fun CustomizableTaskTicketCard(
     item: TaskWithSubSteps,
     timezone: String,
+    slot2Action: CardQuickAction,
+    slot3Action: CardQuickAction,
     onClick: () -> Unit,
     onDone: () -> Unit,
-    onSnooze30m: () -> Unit,
-    onSnooze1h: () -> Unit,
+    onExecuteCustomAction: (CardQuickAction) -> Unit,
     onReopen: () -> Unit,
     onDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val tokens = LocalTaskBrainTokens.current
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+
     val task = item.task
     val isTodo = task.status == TaskStatus.TODO
     val isOverdue = isTodo && task.remindAtMillis < System.currentTimeMillis()
+
     val accentColor = when (task.status) {
-        TaskStatus.DONE -> ObsidianColors.SemanticGreen
-        TaskStatus.ARCHIVED -> ObsidianColors.TextMuted
-        else -> weightBadgeColor(task.weight)
+        TaskStatus.DONE -> tokens.stubDoneFg
+        TaskStatus.ARCHIVED -> tokens.stubArchivedFg
+        else -> tokens.weightAccent(task.weight)
     }
     val stubBg = when (task.status) {
-        TaskStatus.DONE -> ObsidianColors.StubDoneBg
-        TaskStatus.ARCHIVED -> ObsidianColors.StubArchivedBg
-        else -> weightStubBackground(task.weight)
+        TaskStatus.DONE -> tokens.stubDoneBg
+        TaskStatus.ARCHIVED -> tokens.stubArchivedBg
+        else -> tokens.stubBgForWeight(task.weight)
     }
 
-    Box(modifier = modifier.fillMaxWidth()) {
+    // 票据撕下/完成归档动效状态
+    var isCompleting by remember(task.id) { mutableStateOf(false) }
+    val tearOffsetX = remember(task.id) { Animatable(0f) }
+    val tearAlpha = remember(task.id) { Animatable(1f) }
+    val tearRotation = remember(task.id) { Animatable(0f) }
+
+    val smartLabel = remember(timezone) { TimeUtils.computeSmartSnooze(timezone).first }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .graphicsLayer {
+                translationX = tearOffsetX.value
+                alpha = tearAlpha.value
+                rotationZ = tearRotation.value
+            }
+    ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .clickable(onClick = onClick),
+                .bounceClick(enabled = !isCompleting, onClick = onClick),
             shape = RoundedCornerShape(18.dp),
-            color = ObsidianColors.SurfaceCard,
+            color = tokens.surfaceCard,
+            contentColor = tokens.textPrimary,
             border = BorderStroke(
-                width = 0.75.dp,
-                color = if (isOverdue) ObsidianColors.SemanticUrgent.copy(alpha = 0.35f)
-                else ObsidianColors.RimBorder
-            )
+                width = 0.85.dp,
+                color = if (isOverdue) tokens.semanticUrgent.copy(alpha = 0.42f) else tokens.rimBorder
+            ),
+            tonalElevation = 0.dp,
+            shadowElevation = if (tokens.isDark) 0.dp else 1.5.dp
         ) {
             Row(
                 modifier = Modifier
@@ -463,18 +526,26 @@ fun ObsidianTaskTicketCard(
                 Column(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(start = 16.dp, top = 14.dp, bottom = 14.dp, end = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                        .padding(start = 14.dp, top = 13.dp, bottom = 13.dp, end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    // 标题行
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
+                        if (task.isPinned && isTodo) {
+                            Icon(
+                                imageVector = Icons.Default.PushPin,
+                                contentDescription = "置顶",
+                                tint = tokens.accentBlue,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
                         Text(
                             text = task.title,
                             style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = ObsidianColors.TextPrimary,
+                            color = tokens.textPrimary,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
@@ -482,11 +553,11 @@ fun ObsidianTaskTicketCard(
                         if (isOverdue) {
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = ObsidianColors.SemanticUrgent.copy(alpha = 0.16f)
+                                color = tokens.semanticUrgent.copy(alpha = 0.14f)
                             ) {
                                 Text(
                                     text = "已逾期",
-                                    color = ObsidianColors.SemanticUrgent,
+                                    color = tokens.semanticUrgent,
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     maxLines = 1,
@@ -500,100 +571,135 @@ fun ObsidianTaskTicketCard(
                         Text(
                             text = "▶ ${task.nextAction}",
                             style = MaterialTheme.typography.bodySmall,
-                            color = ObsidianColors.TextSecondary,
+                            color = tokens.textSecondary,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
 
-                    // 元信息行：提醒时间 + 子步骤 + 顺延次数
+                    // 元信息行：提醒时间 + 周期 + 标签 + 子步骤
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Default.Schedule,
                                 contentDescription = null,
-                                tint = if (isOverdue) ObsidianColors.SemanticUrgent else ObsidianColors.TextMuted,
-                                modifier = Modifier.size(13.dp)
+                                tint = if (isOverdue) tokens.semanticUrgent else tokens.textMuted,
+                                modifier = Modifier.size(12.dp)
                             )
                             Spacer(modifier = Modifier.width(3.dp))
                             Text(
                                 text = TimeUtils.formatFriendly(task.remindAtMillis, timezone),
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = if (isOverdue) ObsidianColors.SemanticUrgent else ObsidianColors.TextSecondary,
+                                color = if (isOverdue) tokens.semanticUrgent else tokens.textSecondary,
                                 maxLines = 1
                             )
+                        }
+
+                        val recurLabel = RecurrenceRule.displayLabel(task.recurrenceRule)
+                        if (recurLabel.isNotEmpty()) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    imageVector = Icons.Default.Repeat,
+                                    contentDescription = null,
+                                    tint = tokens.semanticIndigo,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                                Spacer(modifier = Modifier.width(2.dp))
+                                Text(
+                                    text = recurLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.semanticIndigo,
+                                    maxLines = 1
+                                )
+                            }
                         }
 
                         if (item.subSteps.isNotEmpty()) {
                             val doneSteps = item.subSteps.count { it.isDone }
                             Text(
-                                text = "步骤 $doneSteps/${item.subSteps.size}",
+                                text = "$doneSteps/${item.subSteps.size}",
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = ObsidianColors.AccentBlue,
+                                color = tokens.accentBlue,
                                 maxLines = 1
                             )
                         }
 
-                        if (task.snoozeCount > 0) {
+                        task.tagList.firstOrNull()?.let { firstTag ->
                             Text(
-                                text = "顺延${task.snoozeCount}次",
+                                text = "#$firstTag",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = ObsidianColors.TextMuted,
+                                color = tokens.textMuted,
                                 maxLines = 1
                             )
                         }
                     }
 
-                    if (task.dueAtMillis != null) {
-                        Text(
-                            text = "硬截止 ${TimeUtils.formatFriendly(task.dueAtMillis, timezone)}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                            color = ObsidianColors.SemanticWarning,
-                            maxLines = 1
-                        )
-                    }
+                    Spacer(modifier = Modifier.height(1.dp))
 
-                    Spacer(modifier = Modifier.height(2.dp))
-
-                    // 底部单行精致快捷胶囊（永不折行）
+                    // 底部 3 槽位单行快捷胶囊
                     if (isTodo) {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            CompactPillButton(
+                            // 槽位 1：永久锁定「完成」+ 撕票动效
+                            TicketActionPill(
                                 text = "完成",
                                 icon = Icons.Default.Check,
-                                tint = ObsidianColors.SemanticGreen,
+                                tint = tokens.semanticGreen,
                                 filled = true,
-                                onClick = onDone
+                                onClick = {
+                                    if (!isCompleting) {
+                                        isCompleting = true
+                                        val fb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                            HapticFeedbackConstants.CONFIRM
+                                        } else {
+                                            HapticFeedbackConstants.LONG_PRESS
+                                        }
+                                        view.performHapticFeedback(fb)
+                                        scope.launch {
+                                            launch { tearOffsetX.animateTo(260f, tween(210)) }
+                                            launch { tearRotation.animateTo(3.5f, tween(210)) }
+                                            tearAlpha.animateTo(0f, tween(200))
+                                            onDone()
+                                        }
+                                    }
+                                }
                             )
-                            CompactPillButton(
-                                text = "+30m",
-                                tint = ObsidianColors.TextSecondary,
-                                filled = false,
-                                onClick = onSnooze30m
+                            // 槽位 2：自定义动作
+                            TicketActionPill(
+                                text = resolveActionDisplayLabel(slot2Action, smartLabel, task.isPinned),
+                                tint = if (slot2Action == CardQuickAction.AI_MICRO_STEP) tokens.accentBlue else tokens.textPrimary,
+                                filled = slot2Action == CardQuickAction.AI_MICRO_STEP,
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    onExecuteCustomAction(slot2Action)
+                                }
                             )
-                            CompactPillButton(
-                                text = "+1h",
-                                tint = ObsidianColors.TextSecondary,
-                                filled = false,
-                                onClick = onSnooze1h
+                            // 槽位 3：自定义动作
+                            TicketActionPill(
+                                text = resolveActionDisplayLabel(slot3Action, smartLabel, task.isPinned),
+                                tint = if (slot3Action == CardQuickAction.AI_MICRO_STEP) tokens.accentBlue else tokens.textPrimary,
+                                filled = slot3Action == CardQuickAction.AI_MICRO_STEP,
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    onExecuteCustomAction(slot3Action)
+                                }
                             )
                         }
                     } else {
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            CompactPillButton(
+                            TicketActionPill(
                                 text = "恢复待办",
                                 icon = Icons.Default.Restore,
-                                tint = ObsidianColors.AccentBlue,
+                                tint = tokens.accentBlue,
                                 filled = true,
                                 onClick = onReopen
                             )
-                            CompactPillButton(
+                            TicketActionPill(
                                 text = "删除",
                                 icon = Icons.Default.DeleteOutline,
-                                tint = ObsidianColors.SemanticUrgent,
+                                tint = tokens.semanticUrgent,
                                 filled = false,
                                 onClick = onDelete
                             )
@@ -601,7 +707,7 @@ fun ObsidianTaskTicketCard(
                     }
                 }
 
-                // 票据垂直打孔虚线分隔
+                // 垂直打孔虚线
                 Box(
                     modifier = Modifier
                         .width(1.dp)
@@ -609,22 +715,22 @@ fun ObsidianTaskTicketCard(
                 ) {
                     Canvas(modifier = Modifier.fillMaxSize()) {
                         drawLine(
-                            color = Color.White.copy(alpha = 0.14f),
+                            color = tokens.perforationLine,
                             start = Offset(0f, 10f),
                             end = Offset(0f, size.height - 10f),
                             strokeWidth = 2f,
-                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(7f, 5f), 0f)
                         )
                     }
                 }
 
-                // 右侧低明度着色票据存根块
+                // 右侧低明度着色存根块
                 Box(
                     modifier = Modifier
-                        .width(74.dp)
+                        .width(70.dp)
                         .fillMaxHeight()
                         .background(stubBg)
-                        .padding(horizontal = 6.dp, vertical = 12.dp),
+                        .padding(horizontal = 4.dp, vertical = 10.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     Column(
@@ -634,7 +740,7 @@ fun ObsidianTaskTicketCard(
                         Text(
                             text = "${task.weight}",
                             style = MaterialTheme.typography.headlineMedium.copy(
-                                fontSize = 26.sp,
+                                fontSize = 24.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFeatureSettings = "tnum"
                             ),
@@ -649,7 +755,7 @@ fun ObsidianTaskTicketCard(
                                 else -> weightShortLabel(task.weight)
                             },
                             style = MaterialTheme.typography.labelSmall,
-                            color = accentColor.copy(alpha = 0.85f),
+                            color = accentColor.copy(alpha = 0.88f),
                             maxLines = 1
                         )
                     }
@@ -657,23 +763,16 @@ fun ObsidianTaskTicketCard(
             }
         }
 
-        // 原则 4：催办红色圆形邮戳（仅在 nagCount > 0 且未完成时点睛叠加）
+        // 催办倾斜红章（走 graphicsLayer 零重组）
         if (isTodo && task.nagCount > 0) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = 6.dp, end = 52.dp)
-                    .rotate(-14f)
-                    .border(
-                        width = 1.2.dp,
-                        color = ObsidianColors.SemanticStamp.copy(alpha = 0.78f),
-                        shape = CircleShape
-                    )
-                    .background(
-                        color = ObsidianColors.SemanticStamp.copy(alpha = 0.14f),
-                        shape = CircleShape
-                    )
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                    .padding(top = 6.dp, end = 50.dp)
+                    .graphicsLayer { rotationZ = -14f }
+                    .border(1.2.dp, tokens.stampColor.copy(alpha = 0.82f), CircleShape)
+                    .background(tokens.stampColor.copy(alpha = if (tokens.isDark) 0.14f else 0.10f), CircleShape)
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
                 contentAlignment = Alignment.Center
             ) {
                 Text(
@@ -683,7 +782,7 @@ fun ObsidianTaskTicketCard(
                         fontWeight = FontWeight.Bold,
                         fontFeatureSettings = "tnum"
                     ),
-                    color = ObsidianColors.SemanticStamp,
+                    color = tokens.stampColor,
                     maxLines = 1
                 )
             }
@@ -691,41 +790,46 @@ fun ObsidianTaskTicketCard(
     }
 }
 
+fun resolveActionDisplayLabel(action: CardQuickAction, smartSnoozeLabel: String, isPinned: Boolean): String =
+    when (action) {
+        CardQuickAction.SMART_SNOOZE -> smartSnoozeLabel
+        CardQuickAction.PIN_TODAY -> if (isPinned) "取消置顶" else "置顶"
+        else -> action.label
+    }
+
 @Composable
-private fun CompactPillButton(
+private fun TicketActionPill(
     text: String,
     tint: Color,
     filled: Boolean,
     onClick: () -> Unit,
     icon: ImageVector? = null
 ) {
+    val tokens = LocalTaskBrainTokens.current
     Surface(
-        modifier = Modifier.clickable(onClick = onClick),
+        modifier = Modifier.bounceClick(onClick = onClick),
         shape = RoundedCornerShape(999.dp),
-        color = if (filled) tint.copy(alpha = 0.18f) else ObsidianColors.SurfaceSubtle.copy(alpha = 0.85f),
+        color = if (filled) tint.copy(alpha = if (tokens.isDark) 0.18f else 0.12f)
+        else tokens.surfaceSubtle,
         border = BorderStroke(
-            width = 0.6.dp,
-            color = if (filled) tint.copy(alpha = 0.35f) else ObsidianColors.RimBorder
-        )
+            width = 0.65.dp,
+            color = if (filled) tint.copy(alpha = 0.35f) else tokens.rimBorder
+        ),
+        tonalElevation = 0.dp
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = tint,
-                    modifier = Modifier.size(13.dp)
-                )
+                Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(12.dp))
             }
             Text(
                 text = text,
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.SemiBold,
-                color = if (filled) tint else ObsidianColors.TextPrimary,
+                color = if (filled) tint else tokens.textPrimary,
                 maxLines = 1,
                 softWrap = false
             )
@@ -734,130 +838,231 @@ private fun CompactPillButton(
 }
 
 /**
- * 分离式液态玻璃悬浮底栏（遵循原则 6：左侧主导航长胶囊 + 右侧独立圆形 AI 速记玻璃按钮）
+ * 底部唯一常驻液态玻璃「打字 / 语音 / 发图 / AI 发送」一体极速输入条
+ * 单处消费 navigationBarsPadding().imePadding()，杜绝键盘双层空白！
  */
 @Composable
-fun LiquidGlassFloatingDock(
-    selectedRouteIndex: Int, // 0: 聚焦今日, 1: 全部清单, 2: 设置
-    onSelectNav: (Int) -> Unit,
-    onOpenAiCapture: () -> Unit,
+fun PermanentQuickCaptureBar(
+    inputText: String,
+    imageUris: List<Uri>,
+    isAnalyzing: Boolean,
+    placeholder: String,
+    onTextChange: (String) -> Unit,
+    onRequestVoice: () -> Unit,
+    onRequestCamera: () -> Unit,
+    onRequestGallery: () -> Unit,
+    onRemoveImage: (Uri) -> Unit,
+    onSubmit: () -> Unit,
+    onCancelAnalyze: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val navItems = listOf(
-        Triple("聚焦", Icons.Default.Home, 0),
-        Triple("清单", Icons.Default.Checklist, 1),
-        Triple("设置", Icons.Default.Settings, 2)
-    )
+    val tokens = LocalTaskBrainTokens.current
+    val canSend = !isAnalyzing && (inputText.isNotBlank() || imageUris.isNotEmpty())
 
-    Row(
+    Column(
         modifier = modifier
             .fillMaxWidth()
             .navigationBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically
+            .imePadding()
+            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .animateContentSize(animationSpec = spring(dampingRatio = 0.85f, stiffness = 450f)),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // 左侧液态玻璃长胶囊
-        Surface(
-            modifier = Modifier
-                .weight(1f)
-                .height(60.dp),
-            shape = RoundedCornerShape(999.dp),
-            color = ObsidianColors.GlassBg,
-            border = BorderStroke(
-                width = 1.dp,
-                brush = Brush.verticalGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.24f),
-                        Color.White.copy(alpha = 0.08f)
-                    )
-                )
-            )
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 6.dp, vertical = 5.dp),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
+        // 已选图片紧凑缩略条（仅在有图时平滑展开）
+        if (imageUris.isNotEmpty()) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
             ) {
-                navItems.forEach { (label, icon, index) ->
-                    val selected = selectedRouteIndex == index
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxHeight()
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(
-                                if (selected) ObsidianColors.GlassActivePill else Color.Transparent
-                            )
-                            .clickable { onSelectNav(index) },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = icon,
-                                contentDescription = label,
-                                tint = if (selected) ObsidianColors.AccentBlue else ObsidianColors.TextSecondary,
-                                modifier = Modifier.size(20.dp)
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = label,
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Normal,
-                                color = if (selected) ObsidianColors.AccentBlue else ObsidianColors.TextSecondary,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
+                items(imageUris, key = { it.toString() }) { uri ->
+                    CompactImageThumb(uri = uri, enabled = !isAnalyzing, onRemove = { onRemoveImage(uri) })
                 }
             }
         }
 
-        // 右侧独立高频圆形液态玻璃 AI 速记按钮
-        Box(
-            modifier = Modifier
-                .size(60.dp)
-                .clip(CircleShape)
-                .background(
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            ObsidianColors.AccentBlue,
-                            ObsidianColors.SemanticIndigo
-                        )
-                    )
-                )
-                .border(
-                    width = 1.2.dp,
-                    brush = Brush.verticalGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.50f),
-                            Color.White.copy(alpha = 0.14f)
-                        )
-                    ),
-                    shape = CircleShape
-                )
-                .clickable(onClick = onOpenAiCapture),
-            contentAlignment = Alignment.Center
+        // 悬浮液态玻璃输入胶囊
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(26.dp),
+            color = tokens.glassBg,
+            contentColor = tokens.textPrimary,
+            border = BorderStroke(
+                width = 0.9.dp,
+                brush = Brush.verticalGradient(listOf(tokens.glassBorderTop, tokens.glassBorderBottom))
+            ),
+            tonalElevation = 0.dp,
+            shadowElevation = if (tokens.isDark) 0.dp else 4.dp
         ) {
-            Icon(
-                imageVector = Icons.Default.AutoAwesome,
-                contentDescription = "AI 速记",
-                tint = Color.White,
-                modifier = Modifier.size(26.dp)
-            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                // 自适应多行文本输入框（1..4 行，不遮死列表）
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(vertical = 6.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    if (inputText.isEmpty()) {
+                        Text(
+                            text = placeholder,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = tokens.textMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = inputText,
+                        onValueChange = onTextChange,
+                        enabled = !isAnalyzing,
+                        minLines = 1,
+                        maxLines = 4,
+                        textStyle = TextStyle(
+                            color = tokens.textPrimary,
+                            fontSize = 14.sp,
+                            lineHeight = 20.sp
+                        ),
+                        cursorBrush = SolidColor(tokens.accentBlue),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                // 语音按钮
+                IconButton(
+                    onClick = onRequestVoice,
+                    enabled = !isAnalyzing,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Mic,
+                        contentDescription = "语音速记",
+                        tint = tokens.textSecondary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+
+                // 拍照按钮
+                IconButton(
+                    onClick = onRequestCamera,
+                    enabled = !isAnalyzing,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.CameraAlt,
+                        contentDescription = "拍照",
+                        tint = tokens.textSecondary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+
+                // 相册选图按钮
+                IconButton(
+                    onClick = onRequestGallery,
+                    enabled = !isAnalyzing,
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PhotoLibrary,
+                        contentDescription = "相册",
+                        tint = tokens.textSecondary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+
+                // AI 发送 / 取消圆形高光按钮
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .bounceClick(enabled = canSend || isAnalyzing) {
+                            if (isAnalyzing) onCancelAnalyze() else onSubmit()
+                        }
+                        .clip(CircleShape)
+                        .background(
+                            if (canSend || isAnalyzing) {
+                                Brush.linearGradient(listOf(tokens.accentBlue, tokens.semanticIndigo))
+                            } else {
+                                SolidColor(tokens.surfaceSubtle)
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isAnalyzing) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = Color.White
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = "AI 解析",
+                            tint = if (canSend) Color.White else tokens.textMuted,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+            }
         }
     }
 }
 
-/**
- * 统一的黑曜石圆角文本输入框
- */
+@Composable
+private fun CompactImageThumb(
+    uri: Uri,
+    enabled: Boolean,
+    onRemove: () -> Unit
+) {
+    val context = LocalContext.current
+    val tokens = LocalTaskBrainTokens.current
+    val bitmap by produceState<androidx.compose.ui.graphics.ImageBitmap?>(initialValue = null, key1 = uri) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val opts = BitmapFactory.Options().apply { inSampleSize = 6 }
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, opts)?.asImageBitmap()
+                }
+            }.getOrNull()
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .size(52.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(tokens.surfaceSubtle)
+            .border(0.75.dp, tokens.rimBorderStrong, RoundedCornerShape(10.dp))
+    ) {
+        if (bitmap != null) {
+            Image(
+                bitmap = bitmap!!,
+                contentDescription = "已选图片",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.matchParentSize()
+            )
+        }
+        if (enabled) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(2.dp)
+                    .size(18.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.72f))
+                    .clickable(onClick = onRemove),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(Icons.Default.Close, contentDescription = "移除", tint = Color.White, modifier = Modifier.size(11.dp))
+            }
+        }
+    }
+}
+
+/** 统一的双主题圆角文本输入框 */
 @Composable
 fun ObsidianTextField(
     value: String,
@@ -869,9 +1074,9 @@ fun ObsidianTextField(
     maxLines: Int = if (singleLine) 1 else 5,
     enabled: Boolean = true,
     trailingIcon: @Composable (() -> Unit)? = null,
-    visualTransformation: androidx.compose.ui.text.input.VisualTransformation =
-        androidx.compose.ui.text.input.VisualTransformation.None
+    visualTransformation: VisualTransformation = VisualTransformation.None
 ) {
+    val tokens = LocalTaskBrainTokens.current
     OutlinedTextField(
         value = value,
         onValueChange = onValueChange,
@@ -884,15 +1089,15 @@ fun ObsidianTextField(
         visualTransformation = visualTransformation,
         shape = RoundedCornerShape(14.dp),
         colors = OutlinedTextFieldDefaults.colors(
-            focusedBorderColor = ObsidianColors.AccentBlue,
-            unfocusedBorderColor = ObsidianColors.RimBorderStrong,
-            focusedContainerColor = ObsidianColors.SurfaceSubtle.copy(alpha = 0.55f),
-            unfocusedContainerColor = ObsidianColors.SurfaceSubtle.copy(alpha = 0.35f),
-            focusedLabelColor = ObsidianColors.AccentBlue,
-            unfocusedLabelColor = ObsidianColors.TextSecondary,
-            focusedTextColor = ObsidianColors.TextPrimary,
-            unfocusedTextColor = ObsidianColors.TextPrimary,
-            cursorColor = ObsidianColors.AccentBlue
+            focusedBorderColor = tokens.accentBlue,
+            unfocusedBorderColor = tokens.rimBorderStrong,
+            focusedContainerColor = tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.55f else 0.75f),
+            unfocusedContainerColor = tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.35f else 0.55f),
+            focusedLabelColor = tokens.accentBlue,
+            unfocusedLabelColor = tokens.textSecondary,
+            focusedTextColor = tokens.textPrimary,
+            unfocusedTextColor = tokens.textPrimary,
+            cursorColor = tokens.accentBlue
         ),
         modifier = modifier
     )

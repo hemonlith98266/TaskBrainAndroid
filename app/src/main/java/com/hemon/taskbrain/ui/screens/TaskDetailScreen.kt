@@ -17,6 +17,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -24,6 +26,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Save
@@ -56,28 +59,31 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.hemon.taskbrain.data.local.RecurrenceRule
 import com.hemon.taskbrain.data.local.SubStepEntity
 import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
-import com.hemon.taskbrain.ui.components.ObsidianCanvas
 import com.hemon.taskbrain.ui.components.ObsidianCard
 import com.hemon.taskbrain.ui.components.ObsidianGlassCircleButton
 import com.hemon.taskbrain.ui.components.ObsidianTextField
-import com.hemon.taskbrain.ui.theme.ObsidianColors
-import com.hemon.taskbrain.ui.theme.weightBadgeColor
+import com.hemon.taskbrain.ui.components.TaskBrainCanvas
+import com.hemon.taskbrain.ui.components.bounceClick
+import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.ui.theme.weightLevelLabel
 import com.hemon.taskbrain.util.TimeUtils
 import kotlin.math.roundToInt
 
 /**
- * 界面 2：深空黑曜石 · 任务详情与子步骤拆解页（金属拉丝状态卡 + Inset Grouped 无横线分组）
+ * 界面 2：双主题任务详情与子步骤拆解页
+ * 支持编辑标签、重复周期、一键进入全屏单步引导模式。
  */
 @Composable
 fun TaskDetailScreen(
     taskWithSubSteps: TaskWithSubSteps?,
     timezone: String,
     onBack: () -> Unit,
-    onSave: (Long, String, String, String, Int, String, String) -> Unit,
+    onStartStepGuide: (Long) -> Unit,
+    onSave: (Long, String, String, String, Int, String, String, String, String) -> Unit,
     onToggleSubStep: (SubStepEntity) -> Unit,
     onAddSubStep: (Long, String, Int) -> Unit,
     onDeleteSubStep: (Long) -> Unit,
@@ -86,9 +92,10 @@ fun TaskDetailScreen(
     onArchive: (Long) -> Unit,
     onDelete: (Long) -> Unit
 ) {
+    val tokens = LocalTaskBrainTokens.current
     val task = taskWithSubSteps?.task
     if (task == null) {
-        ObsidianCanvas {
+        TaskBrainCanvas {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -102,7 +109,7 @@ fun TaskDetailScreen(
                     onClick = onBack
                 )
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text("该任务不存在或已被删除", color = ObsidianColors.TextSecondary)
+                    Text("该备忘不存在或已被删除", color = tokens.textSecondary)
                 }
             }
         }
@@ -119,6 +126,8 @@ fun TaskDetailScreen(
     var dueTimeText by remember(task.id) {
         mutableStateOf(task.dueAtMillis?.let { TimeUtils.formatDateTime(it, timezone) }.orEmpty())
     }
+    var tagsText by remember(task.id) { mutableStateOf(task.tags) }
+    var recurrence by remember(task.id) { mutableStateOf(task.recurrenceRule) }
     var newStepText by remember { mutableStateOf("") }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
@@ -128,22 +137,22 @@ fun TaskDetailScreen(
 
     val steps = taskWithSubSteps.orderedSubSteps
     val currentWeight = weightSlider.roundToInt()
-    val weightTint = weightBadgeColor(currentWeight)
+    val weightTint = tokens.weightAccent(currentWeight)
 
     val metallicGradient = when {
-        currentWeight >= 90 -> listOf(Color(0xFF7B2838), Color(0xFF3E161E))
-        currentWeight >= 70 -> listOf(Color(0xFF6B4423), Color(0xFF332114))
-        else -> listOf(Color(0xFF28487A), Color(0xFF16243D))
+        currentWeight >= 90 -> listOf(Color(0xFF9E2B3E), Color(0xFF561822))
+        currentWeight >= 70 -> listOf(Color(0xFF9C5E28), Color(0xFF523015))
+        else -> listOf(Color(0xFF2B60A8), Color(0xFF193561))
     }
 
-    ObsidianCanvas {
+    TaskBrainCanvas {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // 自定义悬浮感顶部栏
+            // 顶部栏
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -160,26 +169,30 @@ fun TaskDetailScreen(
                         contentDescription = "返回",
                         onClick = onBack
                     )
-                    Text(
-                        text = "任务详情与拆解",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = ObsidianColors.TextPrimary
-                    )
+                    Text("备忘详情与拆解", style = MaterialTheme.typography.titleLarge, color = tokens.textPrimary)
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (task.status == TaskStatus.TODO) {
+                        ObsidianGlassCircleButton(
+                            icon = Icons.Default.AutoAwesome,
+                            contentDescription = "进入单步引导",
+                            tint = tokens.accentBlue,
+                            onClick = { onStartStepGuide(task.id) }
+                        )
+                    }
                     ObsidianGlassCircleButton(
                         icon = Icons.Default.Save,
                         contentDescription = "保存",
-                        tint = ObsidianColors.AccentBlue,
+                        tint = tokens.semanticGreen,
                         onClick = {
-                            onSave(task.id, title, nextAction, notes, currentWeight, remindTimeText, dueTimeText)
+                            onSave(task.id, title, nextAction, notes, currentWeight, remindTimeText, dueTimeText, tagsText, recurrence)
                         }
                     )
                     ObsidianGlassCircleButton(
                         icon = Icons.Default.DeleteOutline,
                         contentDescription = "删除",
-                        tint = ObsidianColors.SemanticUrgent,
+                        tint = tokens.semanticUrgent,
                         onClick = { showDeleteConfirm = true }
                     )
                 }
@@ -192,11 +205,11 @@ fun TaskDetailScreen(
                     .padding(horizontal = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // 1. 金属拉丝质感状态卡（遵循原则 4）
+                // 金属拉丝状态卡
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
+                        .clip(RoundedCornerShape(22.dp))
                         .background(Brush.linearGradient(metallicGradient))
                         .padding(18.dp)
                 ) {
@@ -205,7 +218,7 @@ fun TaskDetailScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.weight(1f)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.weight(1f)) {
                             Text(
                                 text = "${task.status} · ${weightLevelLabel(currentWeight)}",
                                 style = MaterialTheme.typography.titleSmall,
@@ -213,46 +226,34 @@ fun TaskDetailScreen(
                                 color = Color.White
                             )
                             Text(
-                                text = "已顺延 ${task.snoozeCount} 次 · 已死磕催办 ${task.nagCount} 次",
+                                text = "已顺延 ${task.snoozeCount} 次 · 累计催办 ${task.lifetimeNagCount} 次",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.82f)
+                                color = Color.White.copy(alpha = 0.86f)
                             )
                             Text(
-                                text = "${if (task.isExplicitTime) "显式指定时间" else "AI 自动排期"} · 创建于 ${
+                                text = "${if (task.isExplicitTime) "显式时间" else "AI 自动排期"} · ${
                                     TimeUtils.formatDateTime(task.createdAtMillis, timezone)
                                 }",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.65f)
+                                color = Color.White.copy(alpha = 0.70f)
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text(
                                 text = "$currentWeight",
-                                style = MaterialTheme.typography.headlineMedium.copy(
-                                    fontSize = 36.sp,
-                                    fontFeatureSettings = "tnum"
-                                ),
+                                style = MaterialTheme.typography.headlineMedium.copy(fontSize = 34.sp, fontFeatureSettings = "tnum"),
                                 color = Color.White
                             )
-                            Text(
-                                text = "权重分",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.72f)
-                            )
+                            Text("权重分", style = MaterialTheme.typography.labelSmall, color = Color.White.copy(alpha = 0.75f))
                         }
                     }
                 }
 
-                // 2. Inset Grouped 分组 1：核心信息与权重
+                // 分组 1：核心信息、标签与权重
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("核心信息", style = MaterialTheme.typography.titleMedium, color = ObsidianColors.TextPrimary)
-                        ObsidianTextField(
-                            value = title,
-                            onValueChange = { title = it },
-                            label = "锁屏短标题",
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                        Text("核心信息", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
+                        ObsidianTextField(title, { title = it }, "锁屏短标题", Modifier.fillMaxWidth())
                         ObsidianTextField(
                             value = nextAction,
                             onValueChange = { nextAction = it },
@@ -261,15 +262,14 @@ fun TaskDetailScreen(
                             maxLines = 3,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                "权重调节（≥90 闹钟强催）",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = ObsidianColors.TextSecondary
-                            )
+                        ObsidianTextField(
+                            value = tagsText,
+                            onValueChange = { tagsText = it },
+                            label = "标签（逗号分隔，如 工作,财务）",
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                            Text("权重调节（≥90 闹钟强催）", style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
                             Text(
                                 "$currentWeight",
                                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
@@ -284,69 +284,68 @@ fun TaskDetailScreen(
                             colors = SliderDefaults.colors(
                                 thumbColor = weightTint,
                                 activeTrackColor = weightTint,
-                                inactiveTrackColor = ObsidianColors.SurfaceSubtle
+                                inactiveTrackColor = tokens.surfaceSubtle
                             )
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            DetailQuickPill("紧急 95", ObsidianColors.SemanticUrgent, Modifier.weight(1f)) {
-                                weightSlider = 95f
-                            }
-                            DetailQuickPill("重点 80", ObsidianColors.SemanticWarning, Modifier.weight(1f)) {
-                                weightSlider = 80f
-                            }
-                            DetailQuickPill("常规 55", ObsidianColors.AccentBlue, Modifier.weight(1f)) {
-                                weightSlider = 55f
-                            }
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            DetailQuickPill("死磕 95", tokens.semanticUrgent, Modifier.weight(1f)) { weightSlider = 95f }
+                            DetailQuickPill("重点 85", tokens.semanticWarning, Modifier.weight(1f)) { weightSlider = 85f }
+                            DetailQuickPill("常规 55", tokens.accentBlue, Modifier.weight(1f)) { weightSlider = 55f }
                         }
                     }
                 }
 
-                // 3. Inset Grouped 分组 2：提醒与截止排期
+                // 分组 2：时间与重复周期
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("时间排期 ($timezone)", style = MaterialTheme.typography.titleMedium, color = ObsidianColors.TextPrimary)
-                        ObsidianTextField(
-                            value = remindTimeText,
-                            onValueChange = { remindTimeText = it },
-                            label = "提醒时间 (YYYY-MM-DD HH:mm)",
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            DetailQuickPill("+30m", ObsidianColors.TextPrimary, Modifier.weight(1f)) {
-                                remindTimeText = TimeUtils.formatDateTime(
-                                    System.currentTimeMillis() + 30 * 60_000L,
-                                    timezone
-                                )
+                        Text("提醒与周期 ($timezone)", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
+                        ObsidianTextField(remindTimeText, { remindTimeText = it }, "提醒时间 (YYYY-MM-DD HH:mm)", Modifier.fillMaxWidth())
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            DetailQuickPill("+30m", tokens.textPrimary, Modifier.weight(1f)) {
+                                remindTimeText = TimeUtils.formatDateTime(System.currentTimeMillis() + 30 * 60_000L, timezone)
                             }
-                            DetailQuickPill("+1h", ObsidianColors.TextPrimary, Modifier.weight(1f)) {
-                                remindTimeText = TimeUtils.formatDateTime(
-                                    System.currentTimeMillis() + 60 * 60_000L,
-                                    timezone
-                                )
+                            DetailQuickPill("+2h", tokens.textPrimary, Modifier.weight(1f)) {
+                                remindTimeText = TimeUtils.formatDateTime(System.currentTimeMillis() + 120 * 60_000L, timezone)
                             }
-                            DetailQuickPill("明早 9:30", ObsidianColors.AccentBlue, Modifier.weight(1.2f)) {
-                                remindTimeText = TimeUtils.formatDateTime(
-                                    TimeUtils.computeNextMorning930(timezone),
-                                    timezone
-                                )
+                            DetailQuickPill("明早 9:30", tokens.accentBlue, Modifier.weight(1.2f)) {
+                                remindTimeText = TimeUtils.formatDateTime(TimeUtils.computeNextMorning930(timezone), timezone)
                             }
                         }
-                        ObsidianTextField(
-                            value = dueTimeText,
-                            onValueChange = { dueTimeText = it },
-                            label = "硬截止时间（选填，留空）",
-                            modifier = Modifier.fillMaxWidth()
+
+                        Text("重复周期", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                        val ruleOptions = listOf(
+                            RecurrenceRule.NONE to "不重复",
+                            RecurrenceRule.DAILY to "每天",
+                            RecurrenceRule.WEEKDAYS to "工作日",
+                            RecurrenceRule.WEEKLY to "每周",
+                            RecurrenceRule.MONTHLY to "每月"
                         )
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            items(ruleOptions) { (code, label) ->
+                                val active = recurrence == code
+                                Surface(
+                                    modifier = Modifier.bounceClick { recurrence = code },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (active) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.22f else 0.14f) else tokens.surfaceSubtle,
+                                    border = BorderStroke(0.75.dp, if (active) tokens.accentBlue else tokens.rimBorder),
+                                    tonalElevation = 0.dp
+                                ) {
+                                    Text(
+                                        text = label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (active) tokens.accentBlue else tokens.textSecondary,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        ObsidianTextField(dueTimeText, { dueTimeText = it }, "硬截止时间（选填，留空）", Modifier.fillMaxWidth())
                     }
                 }
 
-                // 4. Inset Grouped 分组 3：执行子步骤
+                // 分组 3：执行子步骤
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
@@ -354,42 +353,34 @@ fun TaskDetailScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("执行子步骤", style = MaterialTheme.typography.titleMedium, color = ObsidianColors.TextPrimary)
+                            Text("执行子步骤", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
                             Text(
                                 text = "${steps.count { it.isDone }} / ${steps.size}",
                                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                color = ObsidianColors.AccentBlue
+                                color = tokens.accentBlue
                             )
                         }
 
                         steps.forEach { step ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
+                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                                 Checkbox(
                                     checked = step.isDone,
                                     onCheckedChange = { onToggleSubStep(step) },
                                     colors = CheckboxDefaults.colors(
-                                        checkedColor = ObsidianColors.SemanticGreen,
-                                        uncheckedColor = ObsidianColors.TextMuted,
-                                        checkmarkColor = Color.Black
+                                        checkedColor = tokens.semanticGreen,
+                                        uncheckedColor = tokens.textMuted,
+                                        checkmarkColor = Color.White
                                     )
                                 )
                                 Text(
                                     text = step.content,
                                     style = MaterialTheme.typography.bodyMedium,
-                                    color = if (step.isDone) ObsidianColors.TextMuted else ObsidianColors.TextPrimary,
+                                    color = if (step.isDone) tokens.textMuted else tokens.textPrimary,
                                     textDecoration = if (step.isDone) TextDecoration.LineThrough else TextDecoration.None,
                                     modifier = Modifier.weight(1f)
                                 )
                                 IconButton(onClick = { onDeleteSubStep(step.id) }) {
-                                    Icon(
-                                        Icons.Default.DeleteOutline,
-                                        contentDescription = "删除步骤",
-                                        tint = ObsidianColors.TextMuted,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                                    Icon(Icons.Default.DeleteOutline, "删除步骤", tint = tokens.textMuted, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
@@ -399,16 +390,11 @@ fun TaskDetailScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            ObsidianTextField(
-                                value = newStepText,
-                                onValueChange = { newStepText = it },
-                                label = "新增子步骤",
-                                modifier = Modifier.weight(1f)
-                            )
+                            ObsidianTextField(newStepText, { newStepText = it }, "新增子步骤", Modifier.weight(1f))
                             ObsidianGlassCircleButton(
                                 icon = Icons.Default.Add,
                                 contentDescription = "添加步骤",
-                                tint = if (newStepText.isNotBlank()) ObsidianColors.AccentBlue else ObsidianColors.TextMuted,
+                                tint = if (newStepText.isNotBlank()) tokens.accentBlue else tokens.textMuted,
                                 onClick = {
                                     if (newStepText.isNotBlank()) {
                                         onAddSubStep(task.id, newStepText, steps.size)
@@ -420,10 +406,10 @@ fun TaskDetailScreen(
                     }
                 }
 
-                // 5. Inset Grouped 分组 4：背景备注
+                // 分组 4：背景备注
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text("背景与关键信息", style = MaterialTheme.typography.titleMedium, color = ObsidianColors.TextPrimary)
+                        Text("背景与关键信息", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
                         ObsidianTextField(
                             value = notes,
                             onValueChange = { notes = it },
@@ -436,83 +422,79 @@ fun TaskDetailScreen(
                     }
                 }
 
-                // 6. 底部主操作区
                 Button(
                     onClick = {
-                        onSave(task.id, title, nextAction, notes, currentWeight, remindTimeText, dueTimeText)
+                        onSave(task.id, title, nextAction, notes, currentWeight, remindTimeText, dueTimeText, tagsText, recurrence)
                     },
                     shape = RoundedCornerShape(999.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ObsidianColors.AccentBlue,
-                        contentColor = Color(0xFF041426)
-                    ),
+                    colors = ButtonDefaults.buttonColors(containerColor = tokens.accentBlue, contentColor = tokens.onAccent),
                     contentPadding = PaddingValues(vertical = 14.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Icon(Icons.Default.Save, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.Save, null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("保存修改并同步闹钟", fontWeight = FontWeight.Bold)
                 }
 
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     if (task.status == TaskStatus.TODO) {
                         Surface(
                             modifier = Modifier
                                 .weight(1f)
-                                .clickable {
+                                .bounceClick {
                                     onMarkDone(task.id)
                                     onBack()
                                 },
                             shape = RoundedCornerShape(999.dp),
-                            color = ObsidianColors.SemanticGreen.copy(alpha = 0.16f),
-                            border = BorderStroke(0.75.dp, ObsidianColors.SemanticGreen.copy(alpha = 0.4f))
+                            color = tokens.semanticGreen.copy(alpha = if (tokens.isDark) 0.18f else 0.12f),
+                            border = BorderStroke(0.75.dp, tokens.semanticGreen.copy(alpha = 0.4f)),
+                            tonalElevation = 0.dp
                         ) {
                             Row(
                                 modifier = Modifier.padding(vertical = 12.dp),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.Check, null, tint = ObsidianColors.SemanticGreen, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.Check, null, tint = tokens.semanticGreen, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("标记完成", color = ObsidianColors.SemanticGreen, fontWeight = FontWeight.SemiBold)
+                                Text("标记完成", color = tokens.semanticGreen, fontWeight = FontWeight.SemiBold)
                             }
                         }
 
                         Surface(
                             modifier = Modifier
                                 .weight(1f)
-                                .clickable {
+                                .bounceClick {
                                     onArchive(task.id)
                                     onBack()
                                 },
                             shape = RoundedCornerShape(999.dp),
-                            color = ObsidianColors.SurfaceSubtle,
-                            border = BorderStroke(0.75.dp, ObsidianColors.RimBorderStrong)
+                            color = tokens.surfaceSubtle,
+                            border = BorderStroke(0.75.dp, tokens.rimBorderStrong),
+                            tonalElevation = 0.dp
                         ) {
                             Row(
                                 modifier = Modifier.padding(vertical = 12.dp),
                                 horizontalArrangement = Arrangement.Center,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.Archive, null, tint = ObsidianColors.TextSecondary, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.Archive, null, tint = tokens.textSecondary, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("归档", color = ObsidianColors.TextPrimary, fontWeight = FontWeight.Medium)
+                                Text("归档", color = tokens.textPrimary, fontWeight = FontWeight.Medium)
                             }
                         }
                     } else {
                         Surface(
                             modifier = Modifier
                                 .weight(1f)
-                                .clickable { onReopen(task.id) },
+                                .bounceClick { onReopen(task.id) },
                             shape = RoundedCornerShape(999.dp),
-                            color = ObsidianColors.AccentBlue.copy(alpha = 0.16f),
-                            border = BorderStroke(0.75.dp, ObsidianColors.AccentBlue.copy(alpha = 0.4f))
+                            color = tokens.accentBlue.copy(alpha = 0.16f),
+                            border = BorderStroke(0.75.dp, tokens.accentBlue.copy(alpha = 0.4f)),
+                            tonalElevation = 0.dp
                         ) {
                             Box(modifier = Modifier.padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
-                                Text("重新激活待办", color = ObsidianColors.AccentBlue, fontWeight = FontWeight.SemiBold)
+                                Text("重新激活待办", color = tokens.accentBlue, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
@@ -526,21 +508,19 @@ fun TaskDetailScreen(
     if (showDeleteConfirm) {
         AlertDialog(
             onDismissRequest = { showDeleteConfirm = false },
-            containerColor = ObsidianColors.SurfaceCardElevated,
+            containerColor = tokens.surfaceCardElevated,
             shape = RoundedCornerShape(24.dp),
-            title = { Text("确认删除任务", color = ObsidianColors.TextPrimary, fontWeight = FontWeight.Bold) },
-            text = { Text("删除后任务及其全部子步骤不可恢复，并会立即取消相关闹钟。", color = ObsidianColors.TextSecondary) },
+            title = { Text("确认删除备忘", color = tokens.textPrimary, fontWeight = FontWeight.Bold) },
+            text = { Text("删除后备忘及其全部子步骤不可恢复，并会立即取消相关闹钟。", color = tokens.textSecondary) },
             confirmButton = {
                 TextButton(onClick = {
                     showDeleteConfirm = false
                     onDelete(task.id)
                     onBack()
-                }) { Text("删除", color = ObsidianColors.SemanticUrgent) }
+                }) { Text("删除", color = tokens.semanticUrgent, fontWeight = FontWeight.Bold) }
             },
             dismissButton = {
-                TextButton(onClick = { showDeleteConfirm = false }) {
-                    Text("取消", color = ObsidianColors.TextSecondary)
-                }
+                TextButton(onClick = { showDeleteConfirm = false }) { Text("取消", color = tokens.textSecondary) }
             }
         )
     }
@@ -553,16 +533,15 @@ private fun DetailQuickPill(
     modifier: Modifier = Modifier,
     onClick: () -> Unit
 ) {
+    val tokens = LocalTaskBrainTokens.current
     Surface(
-        modifier = modifier.clickable(onClick = onClick),
+        modifier = modifier.bounceClick(onClick = onClick),
         shape = RoundedCornerShape(999.dp),
-        color = ObsidianColors.SurfaceSubtle,
-        border = BorderStroke(0.6.dp, ObsidianColors.RimBorderStrong)
+        color = tokens.surfaceSubtle,
+        border = BorderStroke(0.65.dp, tokens.rimBorderStrong),
+        tonalElevation = 0.dp
     ) {
-        Box(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
-            contentAlignment = Alignment.Center
-        ) {
+        Box(modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp), contentAlignment = Alignment.Center) {
             Text(
                 text = text,
                 style = MaterialTheme.typography.labelSmall,

@@ -1,9 +1,14 @@
 package com.hemon.taskbrain.data.repository
 
+import androidx.room.withTransaction
 import com.hemon.taskbrain.ai.AiTaskDraft
+import com.hemon.taskbrain.ai.BatchPreviewItem
 import com.hemon.taskbrain.ai.ExistingTaskBrief
+import com.hemon.taskbrain.ai.TodoSnapshotRef
+import com.hemon.taskbrain.data.local.RecurrenceRule
 import com.hemon.taskbrain.data.local.SubStepEntity
 import com.hemon.taskbrain.data.local.TaskDao
+import com.hemon.taskbrain.data.local.TaskDatabase
 import com.hemon.taskbrain.data.local.TaskEntity
 import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
@@ -14,10 +19,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import java.util.UUID
 
 @Serializable
 data class BackupPayload(
-    val version: Int = 1,
+    val version: Int = 2,
     val exportedAtMillis: Long = System.currentTimeMillis(),
     val tasks: List<BackupTaskItem> = emptyList()
 )
@@ -27,7 +33,7 @@ data class BackupTaskItem(
     val title: String,
     val nextAction: String = "",
     val notes: String = "",
-    val weight: Int = 70,
+    val weight: Int = 75,
     val status: String = TaskStatus.TODO,
     val remindAtMillis: Long,
     val dueAtMillis: Long? = null,
@@ -36,6 +42,14 @@ data class BackupTaskItem(
     val nagCount: Int = 0,
     val createdAtMillis: Long = System.currentTimeMillis(),
     val updatedAtMillis: Long = System.currentTimeMillis(),
+    val tags: String = "",
+    val recurrenceRule: String = RecurrenceRule.NONE,
+    val seriesId: String? = null,
+    val occurrenceAtMillis: Long? = null,
+    val recurrenceAnchorDay: Int? = null,
+    val completedAtMillis: Long? = null,
+    val lifetimeNagCount: Int = 0,
+    val isPinned: Boolean = false,
     val subSteps: List<BackupSubStepItem> = emptyList()
 )
 
@@ -46,10 +60,42 @@ data class BackupSubStepItem(
     val sortOrder: Int = 0
 )
 
+/** 幂等完成返回结果 */
+data class DoneResult(
+    val wasUpdated: Boolean,
+    val taskTitle: String = "",
+    val nextTaskId: Long? = null,
+    val nextRemindMillis: Long? = null
+)
+
+/** 恢复完成返回结果 */
+data class ReopenResult(
+    val reopened: Boolean,
+    val keptEditedNextOccurrence: Boolean = false
+)
+
+/** 批量提交结果 */
+data class BatchCommitResult(
+    val createdCount: Int,
+    val updatedCount: Int,
+    val skippedConflictCount: Int
+)
+
+/** 本地 0ms 救场候选方案 */
+data class LocalRescuePlan(
+    val firefight: TaskWithSubSteps?,
+    val warmup: TaskWithSubSteps?,
+    val deferrableIds: List<Long>
+)
+
 /**
- * 本地任务核心仓库：协调 Room 持久化、AlarmManager 闹钟与通知状态保持强一致
+ * 本地任务核心仓库 (v2)
+ * - 事务性幂等完成 + 周期下一期自动生成 + 撤销回滚
+ * - 短序号 T01 批量解析与 TOCTOU 二次校验
+ * - 0ms 本地救场打分器 + 一键视觉清场与撤销 + 引导模式单源子步骤微拆插入
  */
 class TaskRepository(
+    private val database: TaskDatabase,
     private val dao: TaskDao,
     private val scheduler: ReminderScheduler,
     private val notificationHelper: NotificationHelper
@@ -58,6 +104,7 @@ class TaskRepository(
     private val backupJson = Json {
         prettyPrint = true
         ignoreUnknownKeys = true
+        coerceInputValues = true
         encodeDefaults = true
     }
 
@@ -65,80 +112,227 @@ class TaskRepository(
 
     fun observeTask(taskId: Long): Flow<TaskWithSubSteps?> = dao.observeTaskWithSubSteps(taskId)
 
-    /** 获取传给 AI 做语义查重的精简未完成任务列表 */
-    suspend fun getExistingTodoBriefs(timezone: String): List<ExistingTaskBrief> {
-        return dao.getAllTodoTasks().map { task ->
-            ExistingTaskBrief(
-                id = task.id,
+    /** 构建用于 AI 查重的短序号快照（最多 60 条，避免超长上下文） */
+    suspend fun buildTodoSnapshots(timezone: String): Pair<List<ExistingTaskBrief>, Map<String, TodoSnapshotRef>> {
+        val todos = dao.getAllTodoTasks().take(60)
+        val briefs = mutableListOf<ExistingTaskBrief>()
+        val map = LinkedHashMap<String, TodoSnapshotRef>()
+        todos.forEachIndexed { idx, task ->
+            val ref = "T%02d".format(idx + 1)
+            val formatted = TimeUtils.formatDateTime(task.remindAtMillis, timezone)
+            briefs.add(ExistingTaskBrief(ref = ref, title = task.title, remindTime = formatted))
+            map[ref] = TodoSnapshotRef(
+                ref = ref,
+                taskId = task.id,
                 title = task.title,
-                remindTime = TimeUtils.formatDateTime(task.remindAtMillis, timezone)
+                remindTime = formatted,
+                updatedAtMillis = task.updatedAtMillis
             )
         }
+        return briefs to map
     }
 
     /**
-     * 将 AI 解析草稿落库（自动区分 create 与 update 语义合并），并立即注册精准闹钟。
-     * @return Pair(任务ID, 是否为合并更新)
+     * 将 AI 返回的批量草稿转换为带冲突/查重标记的 BatchPreviewItem 列表
      */
-    suspend fun saveAiDraft(draft: AiTaskDraft, timezone: String): Pair<Long, Boolean> {
-        val now = System.currentTimeMillis()
-        val weight = draft.weight.coerceIn(0, 100)
-        val parsedRemind = TimeUtils.parseDateTimeMillis(draft.remindTime, timezone)
-            ?: computeFallbackRemindMillis(weight, timezone, now)
-        val parsedDue = TimeUtils.parseDateTimeMillis(draft.dueTime, timezone)
+    suspend fun prepareBatchPreviewItems(
+        drafts: List<AiTaskDraft>,
+        snapshotMap: Map<String, TodoSnapshotRef>
+    ): List<BatchPreviewItem> {
+        val existingTodos = dao.getAllTodoTasks()
+        val seenCreateNorms = mutableSetOf<String>()
+        val mergedUpdates = LinkedHashMap<String, AiTaskDraft>()
+        val mergedCounts = mutableMapOf<String, Int>()
+        val creates = mutableListOf<AiTaskDraft>()
 
-        val targetId = draft.targetTaskId
-        val isUpdate = draft.operation.equals("update", ignoreCase = true) && targetId != null
-        val existing = if (isUpdate) dao.getTaskById(targetId!!) else null
-
-        if (existing != null) {
-            val merged = existing.copy(
-                title = draft.title.trim().take(24).ifEmpty { existing.title },
-                nextAction = draft.nextAction.trim().ifEmpty { existing.nextAction },
-                notes = draft.notes.trim().ifEmpty { existing.notes },
-                weight = weight,
-                status = TaskStatus.TODO,
-                remindAtMillis = parsedRemind,
-                dueAtMillis = parsedDue ?: existing.dueAtMillis,
-                isExplicitTime = draft.isExplicitTime,
-                nagCount = 0,
-                updatedAtMillis = now
-            )
-            dao.updateTask(merged)
-            if (draft.subSteps.isNotEmpty()) {
-                dao.deleteSubStepsForTask(existing.id)
-                dao.insertSubSteps(
-                    draft.subSteps.filter { it.isNotBlank() }.mapIndexed { idx, step ->
-                        SubStepEntity(taskId = existing.id, content = step.trim(), sortOrder = idx)
-                    }
-                )
+        // 同目标 targetRef 的多条 update 自动合并
+        for (draft in drafts) {
+            val isUpdate = draft.normalizedAction == "update"
+            val refKey = draft.targetRef?.trim()?.uppercase()
+            if (isUpdate && !refKey.isNullOrBlank() && snapshotMap.containsKey(refKey)) {
+                val prev = mergedUpdates[refKey]
+                mergedUpdates[refKey] = if (prev == null) draft else mergeDraftPatch(prev, draft)
+                mergedCounts[refKey] = (mergedCounts[refKey] ?: 0) + 1
+            } else {
+                creates.add(draft)
             }
-            notificationHelper.cancelNotification(existing.id)
-            scheduler.scheduleTask(existing.id, merged.remindAtMillis)
-            return existing.id to true
         }
 
-        val entity = TaskEntity(
-            title = draft.title.trim().take(24),
-            nextAction = draft.nextAction.trim(),
-            notes = draft.notes.trim(),
-            weight = weight,
-            status = TaskStatus.TODO,
-            remindAtMillis = parsedRemind,
-            dueAtMillis = parsedDue,
-            isExplicitTime = draft.isExplicitTime,
-            createdAtMillis = now,
-            updatedAtMillis = now
-        )
-        val newId = dao.insertTask(entity)
-        val steps = draft.subSteps.filter { it.isNotBlank() }.mapIndexed { idx, step ->
-            SubStepEntity(taskId = newId, content = step.trim(), sortOrder = idx)
+        val items = mutableListOf<BatchPreviewItem>()
+        var seq = 0
+
+        // 1. 更新条目
+        mergedUpdates.forEach { (ref, draft) ->
+            seq++
+            val snap = snapshotMap[ref]!!
+            val count = mergedCounts[ref] ?: 1
+            val banner = if (count > 1) "将合并更新「${snap.title}」（已合并 $count 条修改）"
+            else "将更新已有任务「${snap.title}」"
+            items.add(
+                BatchPreviewItem(
+                    localKey = "upd_${seq}_$ref",
+                    draft = draft.copy(action = "update", operation = "update", targetRef = ref),
+                    resolvedTargetId = snap.taskId,
+                    resolvedTargetTitle = snap.title,
+                    selected = true,
+                    warningBanner = banner
+                )
+            )
         }
-        if (steps.isNotEmpty()) {
-            dao.insertSubSteps(steps)
+
+        // 2. 新建条目（含未匹配降级与本地规范化查重）
+        for (draft in creates) {
+            seq++
+            var banner: String? = null
+            var defaultSelected = true
+            if (draft.normalizedAction == "update") {
+                banner = "原任务序号未匹配，已自动转为新建"
+            } else {
+                val norm = normalizeForDup(draft.title)
+                val dupTodo = existingTodos.firstOrNull { isLikelyDuplicate(norm, normalizeForDup(it.title)) }
+                if (dupTodo != null) {
+                    banner = "疑似与已有待办「${dupTodo.title}」重复（默认未勾选）"
+                    defaultSelected = false
+                } else if (norm.isNotEmpty() && !seenCreateNorms.add(norm)) {
+                    banner = "与同批另一条任务高度相似（默认未勾选）"
+                    defaultSelected = false
+                }
+            }
+            items.add(
+                BatchPreviewItem(
+                    localKey = "crt_$seq",
+                    draft = draft.copy(action = "create", operation = "create", targetRef = null),
+                    resolvedTargetId = null,
+                    resolvedTargetTitle = null,
+                    selected = defaultSelected,
+                    warningBanner = banner
+                )
+            )
         }
-        scheduler.scheduleTask(newId, entity.remindAtMillis)
-        return newId to false
+        return items
+    }
+
+    /**
+     * 在单事务内提交批量勾选条目（含 TOCTOU updatedAtMillis 二次校验），事务成功后统一调度闹钟
+     */
+    suspend fun commitBatchPreview(
+        items: List<BatchPreviewItem>,
+        snapshotMap: Map<String, TodoSnapshotRef>,
+        timezone: String
+    ): BatchCommitResult {
+        val selectedItems = items.filter { it.selected }
+        if (selectedItems.isEmpty()) return BatchCommitResult(0, 0, 0)
+
+        val toSchedule = mutableListOf<Pair<Long, Long>>()
+        val toCancelNotif = mutableListOf<Long>()
+        var created = 0
+        var updated = 0
+        var skipped = 0
+
+        database.withTransaction {
+            val now = System.currentTimeMillis()
+            for (item in selectedItems) {
+                val draft = item.draft
+                val weight = draft.weight.coerceIn(0, 100)
+                val rule = RecurrenceRule.sanitize(draft.recurrence)
+                val parsedRemind = TimeUtils.parseDateTimeMillis(draft.remindTime, timezone)
+                    ?: computeFallbackRemindMillis(weight, timezone, now)
+                val parsedDue = TimeUtils.parseDateTimeMillis(draft.dueTime, timezone)
+                val cleanTags = TaskEntity.normalizeTags(draft.tags)
+
+                if (draft.normalizedAction == "update" && item.resolvedTargetId != null) {
+                    val existing = dao.getTaskById(item.resolvedTargetId)
+                    val snap = draft.targetRef?.let { snapshotMap[it] }
+                    // TOCTOU 二次校验：若目标已删除、已完成或期间被用户修改，则安全跳过不静默覆盖
+                    if (existing == null || existing.status != TaskStatus.TODO ||
+                        (snap != null && existing.updatedAtMillis != snap.updatedAtMillis)
+                    ) {
+                        skipped++
+                        continue
+                    }
+
+                    val nextRemind = TimeUtils.parseDateTimeMillis(draft.remindTime, timezone)
+                        ?: existing.remindAtMillis
+                    val mergedNotes = if (draft.notes.isNotBlank()) {
+                        if (existing.notes.isBlank()) draft.notes.trim()
+                        else if (existing.notes.contains(draft.notes.trim())) existing.notes
+                        else "${existing.notes}\n${draft.notes.trim()}"
+                    } else existing.notes
+
+                    val mergedTags = if (cleanTags.isNotEmpty()) {
+                        TaskEntity.normalizeTags(existing.tagList + draft.tags)
+                    } else existing.tags
+
+                    val mergedRule = if (rule != RecurrenceRule.NONE) rule else existing.recurrenceRule
+                    val anchorDay = if (mergedRule != RecurrenceRule.NONE) {
+                        existing.recurrenceAnchorDay ?: TimeUtils.toLocalDate(nextRemind, timezone).dayOfMonth
+                    } else null
+
+                    // 严格白名单 patch：绝不覆盖 status / snoozeCount / nagCount / completedAtMillis
+                    val patched = existing.copy(
+                        title = draft.title.trim().take(24).ifEmpty { existing.title },
+                        nextAction = draft.nextAction.trim().ifEmpty { existing.nextAction },
+                        notes = mergedNotes,
+                        weight = weight,
+                        remindAtMillis = nextRemind,
+                        dueAtMillis = parsedDue ?: existing.dueAtMillis,
+                        isExplicitTime = draft.isExplicitTime || existing.isExplicitTime,
+                        tags = mergedTags,
+                        recurrenceRule = mergedRule,
+                        seriesId = if (mergedRule != RecurrenceRule.NONE) existing.seriesId ?: UUID.randomUUID().toString() else null,
+                        occurrenceAtMillis = if (mergedRule != RecurrenceRule.NONE) existing.occurrenceAtMillis ?: nextRemind else null,
+                        recurrenceAnchorDay = anchorDay,
+                        updatedAtMillis = now
+                    )
+                    dao.updateTask(patched)
+                    if (draft.subSteps.isNotEmpty()) {
+                        val existingSteps = dao.getSubStepsForTask(existing.id)
+                        val startOrder = existingSteps.size
+                        val appendSteps = draft.subSteps
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() && existingSteps.none { s -> s.content == it } }
+                            .mapIndexed { i, content ->
+                                SubStepEntity(taskId = existing.id, content = content, sortOrder = startOrder + i)
+                            }
+                        if (appendSteps.isNotEmpty()) dao.insertSubSteps(appendSteps)
+                    }
+                    toCancelNotif.add(existing.id)
+                    toSchedule.add(existing.id to patched.remindAtMillis)
+                    updated++
+                } else {
+                    val anchorDay = if (rule != RecurrenceRule.NONE) {
+                        TimeUtils.toLocalDate(parsedRemind, timezone).dayOfMonth
+                    } else null
+                    val entity = TaskEntity(
+                        title = draft.title.trim().take(24).ifEmpty { "未命名备忘" },
+                        nextAction = draft.nextAction.trim(),
+                        notes = draft.notes.trim(),
+                        weight = weight,
+                        status = TaskStatus.TODO,
+                        remindAtMillis = parsedRemind,
+                        dueAtMillis = parsedDue,
+                        isExplicitTime = draft.isExplicitTime,
+                        tags = cleanTags,
+                        recurrenceRule = rule,
+                        seriesId = if (rule != RecurrenceRule.NONE) UUID.randomUUID().toString() else null,
+                        occurrenceAtMillis = if (rule != RecurrenceRule.NONE) parsedRemind else null,
+                        recurrenceAnchorDay = anchorDay,
+                        createdAtMillis = now,
+                        updatedAtMillis = now
+                    )
+                    val newId = dao.insertTask(entity)
+                    val steps = draft.subSteps.map { it.trim() }.filter { it.isNotEmpty() }
+                        .mapIndexed { idx, s -> SubStepEntity(taskId = newId, content = s, sortOrder = idx) }
+                    if (steps.isNotEmpty()) dao.insertSubSteps(steps)
+                    toSchedule.add(newId to entity.remindAtMillis)
+                    created++
+                }
+            }
+        }
+
+        toCancelNotif.forEach { notificationHelper.cancelNotification(it) }
+        toSchedule.forEach { (id, millis) -> scheduler.scheduleTask(id, millis) }
+        return BatchCommitResult(created, updated, skipped)
     }
 
     /** 手动创建任务 */
@@ -149,9 +343,17 @@ class TaskRepository(
         weight: Int,
         remindAtMillis: Long,
         dueAtMillis: Long?,
+        timezone: String,
+        tags: List<String> = emptyList(),
+        recurrenceRule: String = RecurrenceRule.NONE,
         subSteps: List<String> = emptyList()
     ): Long {
         val now = System.currentTimeMillis()
+        val rule = RecurrenceRule.sanitize(recurrenceRule)
+        val anchorDay = if (rule != RecurrenceRule.NONE) {
+            TimeUtils.toLocalDate(remindAtMillis, timezone).dayOfMonth
+        } else null
+
         val task = TaskEntity(
             title = title.trim(),
             nextAction = nextAction.trim(),
@@ -161,6 +363,11 @@ class TaskRepository(
             remindAtMillis = remindAtMillis,
             dueAtMillis = dueAtMillis,
             isExplicitTime = true,
+            tags = TaskEntity.normalizeTags(tags),
+            recurrenceRule = rule,
+            seriesId = if (rule != RecurrenceRule.NONE) UUID.randomUUID().toString() else null,
+            occurrenceAtMillis = if (rule != RecurrenceRule.NONE) remindAtMillis else null,
+            recurrenceAnchorDay = anchorDay,
             createdAtMillis = now,
             updatedAtMillis = now
         )
@@ -184,10 +391,18 @@ class TaskRepository(
         notes: String,
         weight: Int,
         remindAtMillis: Long,
-        dueAtMillis: Long?
+        dueAtMillis: Long?,
+        tags: List<String>,
+        recurrenceRule: String,
+        timezone: String
     ) {
         val existing = dao.getTaskById(taskId) ?: return
         val remindChanged = existing.remindAtMillis != remindAtMillis
+        val rule = RecurrenceRule.sanitize(recurrenceRule)
+        val anchorDay = if (rule != RecurrenceRule.NONE) {
+            TimeUtils.toLocalDate(remindAtMillis, timezone).dayOfMonth
+        } else null
+
         val updated = existing.copy(
             title = title.trim().ifEmpty { existing.title },
             nextAction = nextAction.trim(),
@@ -195,104 +410,341 @@ class TaskRepository(
             weight = weight.coerceIn(0, 100),
             remindAtMillis = remindAtMillis,
             dueAtMillis = dueAtMillis,
+            tags = TaskEntity.normalizeTags(tags),
+            recurrenceRule = rule,
+            seriesId = if (rule != RecurrenceRule.NONE) existing.seriesId ?: UUID.randomUUID().toString() else null,
+            occurrenceAtMillis = if (rule != RecurrenceRule.NONE) {
+                if (remindChanged || existing.occurrenceAtMillis == null) remindAtMillis else existing.occurrenceAtMillis
+            } else null,
+            recurrenceAnchorDay = anchorDay,
             nagCount = if (remindChanged) 0 else existing.nagCount,
             updatedAtMillis = System.currentTimeMillis()
         )
         dao.updateTask(updated)
         if (updated.status == TaskStatus.TODO) {
-            if (remindChanged) {
-                notificationHelper.cancelNotification(taskId)
-            }
+            if (remindChanged) notificationHelper.cancelNotification(taskId)
             scheduler.scheduleTask(taskId, updated.remindAtMillis)
         }
     }
 
-    /** 标记任务完成并取消闹钟与通知 */
-    suspend fun markTaskDone(taskId: Long) {
-        val task = dao.getTaskById(taskId) ?: return
-        dao.updateTask(
-            task.copy(
-                status = TaskStatus.DONE,
-                updatedAtMillis = System.currentTimeMillis()
-            )
-        )
+    /**
+     * 事务性幂等完成：
+     * - 用条件 UPDATE WHERE id=? AND status='TODO' 防止双击重复生成下一期
+     * - 周期任务自动生成下一期 TODO（重置子步骤、snoozeCount、nagCount、lifetimeNagCount）
+     */
+    suspend fun markTaskDone(taskId: Long, timezone: String): DoneResult {
+        var result = DoneResult(wasUpdated = false)
+        database.withTransaction {
+            val existing = dao.getTaskById(taskId) ?: return@withTransaction
+            val now = System.currentTimeMillis()
+            val affected = dao.markDoneIfTodo(taskId, now)
+            if (affected != 1) {
+                return@withTransaction
+            }
+
+            val rule = RecurrenceRule.sanitize(existing.recurrenceRule)
+            if (rule != RecurrenceRule.NONE) {
+                val baseAnchor = existing.occurrenceAtMillis ?: existing.remindAtMillis
+                val nextAt = TimeUtils.computeNextRecurrenceMillis(
+                    baseOccurrenceMillis = baseAnchor,
+                    rule = rule,
+                    anchorDay = existing.recurrenceAnchorDay,
+                    nowMillis = now,
+                    zoneIdStr = timezone
+                )
+                val nextTask = existing.copy(
+                    id = 0L,
+                    status = TaskStatus.TODO,
+                    remindAtMillis = nextAt,
+                    occurrenceAtMillis = nextAt,
+                    dueAtMillis = null,
+                    snoozeCount = 0,
+                    nagCount = 0,
+                    lifetimeNagCount = 0,
+                    completedAtMillis = null,
+                    prevOccurrenceId = existing.id,
+                    seriesId = existing.seriesId ?: UUID.randomUUID().toString(),
+                    createdAtMillis = now,
+                    updatedAtMillis = now
+                )
+                val nextId = dao.insertTask(nextTask)
+                val oldSteps = dao.getSubStepsForTask(existing.id)
+                if (oldSteps.isNotEmpty()) {
+                    dao.insertSubSteps(
+                        oldSteps.mapIndexed { i, step ->
+                            SubStepEntity(taskId = nextId, content = step.content, isDone = false, sortOrder = i)
+                        }
+                    )
+                }
+                result = DoneResult(
+                    wasUpdated = true,
+                    taskTitle = existing.title,
+                    nextTaskId = nextId,
+                    nextRemindMillis = nextAt
+                )
+            } else {
+                result = DoneResult(wasUpdated = true, taskTitle = existing.title)
+            }
+        }
+
         scheduler.cancelTask(taskId)
         notificationHelper.cancelNotification(taskId)
+        if (result.nextTaskId != null && result.nextRemindMillis != null) {
+            scheduler.scheduleTask(result.nextTaskId!!, result.nextRemindMillis!!)
+        }
+        return result
     }
 
-    /** 将已完成或已归档任务重新激活为待办 */
-    suspend fun reopenTask(taskId: Long) {
-        val task = dao.getTaskById(taskId) ?: return
-        val now = System.currentTimeMillis()
-        val nextRemind = if (task.remindAtMillis > now) task.remindAtMillis else now + 30 * 60_000L
-        dao.updateTask(
-            task.copy(
-                status = TaskStatus.TODO,
-                remindAtMillis = nextRemind,
-                nagCount = 0,
-                updatedAtMillis = now
+    /**
+     * 安全撤销/恢复待办：
+     * - 清空 completedAtMillis
+     * - 若该任务曾自动生成下一期且下一期未被用户编辑，则一并删除并取消其闹钟
+     */
+    suspend fun reopenTask(taskId: Long): ReopenResult {
+        var nextToCancel: Long? = null
+        var keptEdited = false
+        var reopenedRemind: Long? = null
+
+        database.withTransaction {
+            val task = dao.getTaskById(taskId) ?: return@withTransaction
+            val now = System.currentTimeMillis()
+            val nextRemind = if (task.remindAtMillis > now) task.remindAtMillis else now + 30 * 60_000L
+
+            val child = dao.getNextOccurrenceByPrevId(taskId)
+            if (child != null) {
+                val untouched = child.status == TaskStatus.TODO && child.updatedAtMillis == child.createdAtMillis
+                if (untouched) {
+                    dao.deleteTaskById(child.id)
+                    nextToCancel = child.id
+                } else {
+                    dao.updateTask(child.copy(prevOccurrenceId = null))
+                    keptEdited = true
+                }
+            }
+
+            dao.updateTask(
+                task.copy(
+                    status = TaskStatus.TODO,
+                    remindAtMillis = nextRemind,
+                    completedAtMillis = null,
+                    nagCount = 0,
+                    updatedAtMillis = now
+                )
             )
-        )
-        scheduler.scheduleTask(taskId, nextRemind)
+            reopenedRemind = nextRemind
+        }
+
+        nextToCancel?.let {
+            scheduler.cancelTask(it)
+            notificationHelper.cancelNotification(it)
+        }
+        reopenedRemind?.let {
+            scheduler.scheduleTask(taskId, it)
+            return ReopenResult(reopened = true, keptEditedNextOccurrence = keptEdited)
+        }
+        return ReopenResult(reopened = false)
     }
 
-    /** 归档任务 */
     suspend fun archiveTask(taskId: Long) {
         val task = dao.getTaskById(taskId) ?: return
-        dao.updateTask(
-            task.copy(
-                status = TaskStatus.ARCHIVED,
-                updatedAtMillis = System.currentTimeMillis()
-            )
-        )
+        dao.updateTask(task.copy(status = TaskStatus.ARCHIVED, updatedAtMillis = System.currentTimeMillis()))
         scheduler.cancelTask(taskId)
         notificationHelper.cancelNotification(taskId)
     }
 
-    /** 永久删除任务 */
     suspend fun deleteTask(taskId: Long) {
         scheduler.cancelTask(taskId)
         notificationHelper.cancelNotification(taskId)
         dao.deleteTaskById(taskId)
     }
 
-    /** 顺延指定分钟数（重置 nagCount = 0） */
+    /** 顺延指定分钟数（不修改 occurrenceAtMillis，防周期漂移） */
     suspend fun snoozeTaskByMinutes(taskId: Long, minutes: Int) {
-        val task = dao.getTaskById(taskId) ?: return
-        val now = System.currentTimeMillis()
-        val nextMillis = now + minutes * 60_000L
-        dao.updateTask(
-            task.copy(
-                status = TaskStatus.TODO,
-                remindAtMillis = nextMillis,
-                snoozeCount = task.snoozeCount + 1,
-                nagCount = 0,
-                updatedAtMillis = now
-            )
-        )
-        notificationHelper.cancelNotification(taskId)
-        scheduler.scheduleTask(taskId, nextMillis)
+        snoozeTaskToTimestamp(taskId, System.currentTimeMillis() + minutes * 60_000L)
     }
 
-    /** 顺延至设定时区的下一个 09:30（重置 nagCount = 0） */
+    /** 顺延至设定时区的下一个 09:30 */
     suspend fun snoozeTaskToNextMorning930(taskId: Long, timezone: String) {
+        snoozeTaskToTimestamp(taskId, TimeUtils.computeNextMorning930(timezone))
+    }
+
+    /** 顺延至任意精确时间戳（重置 nagCount = 0，保持 occurrenceAtMillis 不变） */
+    suspend fun snoozeTaskToTimestamp(taskId: Long, targetMillis: Long) {
         val task = dao.getTaskById(taskId) ?: return
         val now = System.currentTimeMillis()
-        val nextMillis = TimeUtils.computeNextMorning930(timezone, now)
         dao.updateTask(
             task.copy(
                 status = TaskStatus.TODO,
-                remindAtMillis = nextMillis,
+                remindAtMillis = targetMillis,
                 snoozeCount = task.snoozeCount + 1,
                 nagCount = 0,
                 updatedAtMillis = now
             )
         )
         notificationHelper.cancelNotification(taskId)
-        scheduler.scheduleTask(taskId, nextMillis)
+        scheduler.scheduleTask(taskId, targetMillis)
     }
 
-    /** 一键归档所有已过期且低优（权重 < 70）的待办任务 */
+    /** 10 分钟高优先级强催（权重提至 95） */
+    suspend fun hardUrgeIn10Min(taskId: Long) {
+        val task = dao.getTaskById(taskId) ?: return
+        val now = System.currentTimeMillis()
+        val target = now + 10 * 60_000L
+        dao.updateTask(
+            task.copy(
+                status = TaskStatus.TODO,
+                weight = maxOf(task.weight, 95),
+                remindAtMillis = target,
+                nagCount = 0,
+                updatedAtMillis = now
+            )
+        )
+        notificationHelper.cancelNotification(taskId)
+        scheduler.scheduleTask(taskId, target)
+    }
+
+    /** 切换今日吸顶置顶 */
+    suspend fun togglePinTask(taskId: Long): Boolean {
+        val task = dao.getTaskById(taskId) ?: return false
+        val newPinned = !task.isPinned
+        dao.updateTask(task.copy(isPinned = newPinned, updatedAtMillis = System.currentTimeMillis()))
+        return newPinned
+    }
+
+    /**
+     * 傻瓜救场「一键视觉清场」：批量把指定低优任务顺延至明早 9:30，返回 (taskId -> 原提醒时间) 供 5 秒撤销
+     */
+    suspend fun deferTasksToNextMorning(taskIds: List<Long>, timezone: String): List<Pair<Long, Long>> {
+        if (taskIds.isEmpty()) return emptyList()
+        val nextMorning = TimeUtils.computeNextMorning930(timezone)
+        val snapshots = mutableListOf<Pair<Long, Long>>()
+        database.withTransaction {
+            val now = System.currentTimeMillis()
+            for (id in taskIds) {
+                val t = dao.getTaskById(id) ?: continue
+                if (t.status != TaskStatus.TODO) continue
+                snapshots.add(t.id to t.remindAtMillis)
+                dao.updateTask(
+                    t.copy(
+                        remindAtMillis = nextMorning,
+                        snoozeCount = t.snoozeCount + 1,
+                        nagCount = 0,
+                        updatedAtMillis = now
+                    )
+                )
+            }
+        }
+        snapshots.forEach { (id, _) ->
+            notificationHelper.cancelNotification(id)
+            scheduler.scheduleTask(id, nextMorning)
+        }
+        return snapshots
+    }
+
+    /** 撤销「一键视觉清场」，恢复原提醒时间 */
+    suspend fun restoreDeferredTasks(originalTimes: List<Pair<Long, Long>>) {
+        if (originalTimes.isEmpty()) return
+        database.withTransaction {
+            val now = System.currentTimeMillis()
+            for ((id, oldRemind) in originalTimes) {
+                val t = dao.getTaskById(id) ?: continue
+                if (t.status != TaskStatus.TODO) continue
+                dao.updateTask(
+                    t.copy(
+                        remindAtMillis = oldRemind,
+                        snoozeCount = (t.snoozeCount - 1).coerceAtLeast(0),
+                        updatedAtMillis = now
+                    )
+                )
+            }
+        }
+        originalTimes.forEach { (id, oldRemind) ->
+            scheduler.scheduleTask(id, oldRemind)
+        }
+    }
+
+    /**
+     * 手把手引导模式「再拆小点」：把 AI 拆出的 2–3 个 30 秒微动作直接插入原任务 sub_steps（Room 单源同步）
+     */
+    suspend fun insertMicroStepsBefore(
+        taskId: Long,
+        anchorStepId: Long?,
+        newSteps: List<String>
+    ) {
+        val cleaned = newSteps.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleaned.isEmpty()) return
+
+        database.withTransaction {
+            val existing = dao.getSubStepsForTask(taskId)
+            val insertIndex = if (anchorStepId != null) {
+                existing.indexOfFirst { it.id == anchorStepId }.takeIf { it >= 0 } ?: 0
+            } else {
+                0
+            }
+            val merged = mutableListOf<SubStepEntity>()
+            existing.take(insertIndex).forEach { merged.add(it) }
+            cleaned.forEach { content ->
+                merged.add(SubStepEntity(taskId = taskId, content = content, isDone = false, sortOrder = 0))
+            }
+            existing.drop(insertIndex).forEach { merged.add(it) }
+
+            dao.deleteSubStepsForTask(taskId)
+            dao.insertSubSteps(
+                merged.mapIndexed { idx, s -> s.copy(id = 0L, sortOrder = idx) }
+            )
+            val task = dao.getTaskById(taskId)
+            if (task != null) {
+                dao.updateTask(task.copy(updatedAtMillis = System.currentTimeMillis()))
+            }
+        }
+    }
+
+    /**
+     * 0ms 本地确定性打分器：瞬间选出「救火项（Firefight）」与「热身项（Warmup）」二选一及可推迟列表
+     */
+    fun computeLocalRescuePlan(
+        allTasks: List<TaskWithSubSteps>,
+        nowMillis: Long = System.currentTimeMillis()
+    ): LocalRescuePlan {
+        val todos = allTasks.filter { it.task.status == TaskStatus.TODO }
+        if (todos.isEmpty()) return LocalRescuePlan(null, null, emptyList())
+
+        // 卡 A：救火项（逾期优先 + 权重高 + 截止近）
+        val firefight = todos.maxByOrNull { item ->
+            val t = item.task
+            var score = t.weight * 10L
+            if (t.remindAtMillis < nowMillis) {
+                val overdueHours = ((nowMillis - t.remindAtMillis) / 3_600_000L).coerceAtMost(72)
+                score += 1000L + overdueHours * 25L
+            }
+            if (t.dueAtMillis != null && t.dueAtMillis < nowMillis + 24 * 3_600_000L) {
+                score += 600L
+            }
+            if (t.isPinned) score += 300L
+            score
+        }
+
+        // 卡 B：热身项（排除救火项，子步骤少/标题短/轻量易启动）
+        val warmup = todos
+            .filter { it.task.id != firefight?.task?.id }
+            .maxByOrNull { item ->
+                val t = item.task
+                val undoneSteps = item.subSteps.count { !it.isDone }
+                var ease = 500L
+                ease -= undoneSteps * 80L
+                ease -= (t.title.length + t.nextAction.length).coerceAtMost(80) * 3L
+                if (t.weight in 60..88) ease += 120L
+                ease
+            }
+
+        val keepIds = setOfNotNull(firefight?.task?.id, warmup?.task?.id)
+        val deferrableIds = todos
+            .filter { it.task.id !in keepIds && it.task.weight < 90 }
+            .map { it.task.id }
+
+        return LocalRescuePlan(firefight, warmup, deferrableIds)
+    }
+
     suspend fun archiveOverdueLowPriority(): Int {
         val now = System.currentTimeMillis()
         val ids = dao.getOverdueLowPriorityTodoIds(now)
@@ -303,26 +755,30 @@ class TaskRepository(
         return dao.archiveOverdueLowPriorityTasks(now)
     }
 
-    /** 切换子步骤勾选状态 */
     suspend fun toggleSubStep(step: SubStepEntity) {
         dao.updateSubStep(step.copy(isDone = !step.isDone))
     }
 
-    /** 添加子步骤 */
+    suspend fun markSubStepDone(step: SubStepEntity) {
+        if (!step.isDone) {
+            dao.updateSubStep(step.copy(isDone = true))
+        }
+    }
+
     suspend fun addSubStep(taskId: Long, content: String, sortOrder: Int) {
         if (content.isBlank()) return
         dao.insertSubStep(SubStepEntity(taskId = taskId, content = content.trim(), sortOrder = sortOrder))
     }
 
-    /** 删除子步骤 */
     suspend fun deleteSubStep(stepId: Long) {
         dao.deleteSubStepById(stepId)
     }
 
-    /** 导出全量本地数据为 JSON 字符串 */
+    /** 导出全量本地数据为 JSON 字符串（不含 API Key） */
     suspend fun exportBackupJson(): String {
         val all = dao.getAllTasksWithSubSteps()
         val payload = BackupPayload(
+            version = 2,
             exportedAtMillis = System.currentTimeMillis(),
             tasks = all.map { item ->
                 val t = item.task
@@ -339,6 +795,14 @@ class TaskRepository(
                     nagCount = t.nagCount,
                     createdAtMillis = t.createdAtMillis,
                     updatedAtMillis = t.updatedAtMillis,
+                    tags = t.tags,
+                    recurrenceRule = t.recurrenceRule,
+                    seriesId = t.seriesId,
+                    occurrenceAtMillis = t.occurrenceAtMillis,
+                    recurrenceAnchorDay = t.recurrenceAnchorDay,
+                    completedAtMillis = t.completedAtMillis,
+                    lifetimeNagCount = t.lifetimeNagCount,
+                    isPinned = t.isPinned,
                     subSteps = item.orderedSubSteps.map { s ->
                         BackupSubStepItem(s.content, s.isDone, s.sortOrder)
                     }
@@ -348,48 +812,89 @@ class TaskRepository(
         return backupJson.encodeToString(payload)
     }
 
-    /** 从 JSON 备份导入任务（追加恢复并重建待办闹钟） */
+    /** 从 v1/v2 JSON 备份导入任务（导入后重排全部 TODO 闹钟） */
     suspend fun importBackupJson(rawJson: String): Int {
         val payload = backupJson.decodeFromString<BackupPayload>(rawJson)
+        val existingTodos = dao.getAllTodoTasks()
+        existingTodos.forEach { scheduler.cancelTask(it.id) }
+
         var count = 0
-        payload.tasks.forEach { item ->
-            val id = dao.insertTask(
-                TaskEntity(
-                    title = item.title,
-                    nextAction = item.nextAction,
-                    notes = item.notes,
-                    weight = item.weight.coerceIn(0, 100),
-                    status = item.status,
-                    remindAtMillis = item.remindAtMillis,
-                    dueAtMillis = item.dueAtMillis,
-                    isExplicitTime = item.isExplicitTime,
-                    snoozeCount = item.snoozeCount,
-                    nagCount = item.nagCount,
-                    createdAtMillis = item.createdAtMillis,
-                    updatedAtMillis = item.updatedAtMillis
+        val toSchedule = mutableListOf<Pair<Long, Long>>()
+        database.withTransaction {
+            payload.tasks.forEach { item ->
+                val rule = RecurrenceRule.sanitize(item.recurrenceRule)
+                val id = dao.insertTask(
+                    TaskEntity(
+                        title = item.title,
+                        nextAction = item.nextAction,
+                        notes = item.notes,
+                        weight = item.weight.coerceIn(0, 100),
+                        status = item.status,
+                        remindAtMillis = item.remindAtMillis,
+                        dueAtMillis = item.dueAtMillis,
+                        isExplicitTime = item.isExplicitTime,
+                        snoozeCount = item.snoozeCount,
+                        nagCount = item.nagCount,
+                        createdAtMillis = item.createdAtMillis,
+                        updatedAtMillis = item.updatedAtMillis,
+                        tags = TaskEntity.normalizeTags(item.tags.split(",")),
+                        recurrenceRule = rule,
+                        seriesId = item.seriesId,
+                        occurrenceAtMillis = item.occurrenceAtMillis,
+                        recurrenceAnchorDay = item.recurrenceAnchorDay,
+                        completedAtMillis = item.completedAtMillis,
+                        lifetimeNagCount = item.lifetimeNagCount,
+                        isPinned = item.isPinned
+                    )
                 )
-            )
-            if (item.subSteps.isNotEmpty()) {
-                dao.insertSubSteps(
-                    item.subSteps.mapIndexed { idx, s ->
-                        SubStepEntity(
-                            taskId = id,
-                            content = s.content,
-                            isDone = s.isDone,
-                            sortOrder = idx
-                        )
-                    }
-                )
+                if (item.subSteps.isNotEmpty()) {
+                    dao.insertSubSteps(
+                        item.subSteps.mapIndexed { idx, s ->
+                            SubStepEntity(taskId = id, content = s.content, isDone = s.isDone, sortOrder = idx)
+                        }
+                    )
+                }
+                if (item.status == TaskStatus.TODO) {
+                    toSchedule.add(id to item.remindAtMillis)
+                }
+                count++
             }
-            if (item.status == TaskStatus.TODO) {
-                scheduler.scheduleTask(id, item.remindAtMillis)
-            }
-            count += 1
         }
+        // 重建全部 TODO（含原有 + 新导入）闹钟
+        dao.getAllTodoTasks().forEach { scheduler.scheduleTask(it.id, it.remindAtMillis) }
         return count
     }
 
-    /** 当 AI 未返回有效 remind_time 时的本地兜底排期 */
+    private fun mergeDraftPatch(base: AiTaskDraft, incoming: AiTaskDraft): AiTaskDraft = base.copy(
+        title = incoming.title.ifBlank { base.title },
+        weight = incoming.weight,
+        remindTime = incoming.remindTime.ifBlank { base.remindTime },
+        dueTime = incoming.dueTime.ifBlank { base.dueTime },
+        isExplicitTime = incoming.isExplicitTime || base.isExplicitTime,
+        nextAction = incoming.nextAction.ifBlank { base.nextAction },
+        subSteps = (base.subSteps + incoming.subSteps).distinct(),
+        notes = listOf(base.notes, incoming.notes).filter { it.isNotBlank() }.distinct().joinToString("\n"),
+        tags = (base.tags + incoming.tags).distinct(),
+        recurrence = if (RecurrenceRule.sanitize(incoming.recurrence) != RecurrenceRule.NONE) {
+            incoming.recurrence
+        } else base.recurrence
+    )
+
+    private fun normalizeForDup(title: String): String =
+        title.lowercase().replace(Regex("[\\s\\p{Punct}，。！？、：；“”‘’（）【】]+"), "")
+
+    private fun isLikelyDuplicate(a: String, b: String): Boolean {
+        if (a.isBlank() || b.isBlank()) return false
+        if (a == b) return true
+        if (a.length >= 4 && b.length >= 4 && (a.contains(b) || b.contains(a))) return true
+        val bigramsA = a.windowed(2).toSet()
+        val bigramsB = b.windowed(2).toSet()
+        if (bigramsA.isEmpty() || bigramsB.isEmpty()) return false
+        val inter = bigramsA.intersect(bigramsB).size.toFloat()
+        val union = bigramsA.union(bigramsB).size.toFloat()
+        return (inter / union) >= 0.72f
+    }
+
     private fun computeFallbackRemindMillis(weight: Int, timezone: String, now: Long): Long {
         return when {
             weight >= 90 -> now + 30 * 60_000L

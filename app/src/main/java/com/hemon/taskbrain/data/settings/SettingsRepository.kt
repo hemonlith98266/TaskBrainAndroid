@@ -18,6 +18,80 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
 )
 
 /**
+ * 主题模式三态：跟随系统 / 浅色（Apple Cupertino 冷白）/ 深色（黑曜石液态玻璃）
+ */
+enum class ThemeMode(val id: String, val label: String) {
+    SYSTEM("system", "跟随系统"),
+    LIGHT("light", "浅色磨砂"),
+    DARK("dark", "深空黑曜石");
+
+    companion object {
+        fun fromId(id: String?): ThemeMode = entries.firstOrNull { it.id == id } ?: SYSTEM
+    }
+}
+
+/**
+ * 票据卡片底部自定义快捷动作池（槽位 2、槽位 3 可选）
+ */
+enum class CardQuickAction(
+    val id: String,
+    val label: String,
+    val description: String
+) {
+    SMART_SNOOZE("SMART_SNOOZE", "智能顺延", "上午→14:00 · 下午→20:00 · 晚间→明早9:30"),
+    SNOOZE_15M("SNOOZE_15M", "+15m", "延后 15 分钟并重排闹钟"),
+    SNOOZE_30M("SNOOZE_30M", "+30m", "延后 30 分钟并重排闹钟"),
+    SNOOZE_1H("SNOOZE_1H", "+1h", "延后 1 小时并重排闹钟"),
+    SNOOZE_2H("SNOOZE_2H", "+2h", "延后 2 小时并重排闹钟"),
+    TONIGHT_20("TONIGHT_20", "今晚 20:00", "顺延至今天 20:00（已过则明晚）"),
+    TOMORROW_930("TOMORROW_930", "明早 9:30", "顺延至设定时区下一个 09:30"),
+    WEEKEND("WEEKEND", "周末", "顺延至本周六 10:00"),
+    HARD_URGE_10M("HARD_URGE_10M", "10m 强催", "提升权重至 95 并 10 分钟后强闹钟"),
+    AI_MICRO_STEP("AI_MICRO_STEP", "AI 拆一步", "直接进入手把手单步引导模式"),
+    PIN_TODAY("PIN_TODAY", "置顶", "吸顶/取消吸顶锁定在列表顶部"),
+    COPY_CONTENT("COPY_CONTENT", "复制", "一键复制标题与动作至剪贴板"),
+    PICK_TIME("PICK_TIME", "改时间", "打开轻量快捷改时面板");
+
+    companion object {
+        fun fromId(id: String?, fallback: CardQuickAction): CardQuickAction =
+            entries.firstOrNull { it.id == id } ?: fallback
+    }
+}
+
+/**
+ * 3 套懒人一键票据卡片预设
+ */
+enum class CardPreset(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val slot2: CardQuickAction,
+    val slot3: CardQuickAction
+) {
+    DEADLINE_GUARD(
+        id = "deadline_guard",
+        title = "死磕防漏流",
+        subtitle = "完成 · +30m · 智能顺延",
+        slot2 = CardQuickAction.SNOOZE_30M,
+        slot3 = CardQuickAction.SMART_SNOOZE
+    ),
+    ADHD_RELIEF(
+        id = "adhd_relief",
+        title = "ADHD 减负流",
+        subtitle = "完成 · AI 拆一步 · 今晚 20:00",
+        slot2 = CardQuickAction.AI_MICRO_STEP,
+        slot3 = CardQuickAction.TONIGHT_20
+    ),
+    QUICK_MEMO(
+        id = "quick_memo",
+        title = "极速备忘流",
+        subtitle = "完成 · 智能顺延 · 复制",
+        slot2 = CardQuickAction.SMART_SNOOZE,
+        slot3 = CardQuickAction.COPY_CONTENT
+    )
+}
+
+/**
  * 内置 4 套 OpenAI 兼容厂商预设
  */
 enum class AiProviderPreset(
@@ -74,7 +148,10 @@ data class SettingsState(
     val autoSaveAfterAi: Boolean = true,
     val timezone: String = TimeUtils.DEFAULT_TIMEZONE,
     val nagIntervalMinutes: Int = 30,
-    val quietHoursForNag: Boolean = true
+    val quietHoursForNag: Boolean = true,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val cardSlot2: CardQuickAction = CardQuickAction.SNOOZE_30M,
+    val cardSlot3: CardQuickAction = CardQuickAction.SMART_SNOOZE
 ) {
     val providerPreset: AiProviderPreset
         get() = AiProviderPreset.fromId(providerId)
@@ -95,6 +172,9 @@ class SettingsRepository(private val context: Context) {
         val TIMEZONE = stringPreferencesKey("timezone")
         val NAG_INTERVAL_MINUTES = intPreferencesKey("nag_interval_minutes")
         val QUIET_HOURS_FOR_NAG = booleanPreferencesKey("quiet_hours_for_nag")
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val CARD_SLOT_2 = stringPreferencesKey("card_slot_2")
+        val CARD_SLOT_3 = stringPreferencesKey("card_slot_3")
     }
 
     val settingsFlow: Flow<SettingsState> = context.settingsDataStore.data.map { prefs ->
@@ -108,13 +188,15 @@ class SettingsRepository(private val context: Context) {
             autoSaveAfterAi = prefs[Keys.AUTO_SAVE_AFTER_AI] ?: true,
             timezone = prefs[Keys.TIMEZONE] ?: TimeUtils.DEFAULT_TIMEZONE,
             nagIntervalMinutes = prefs[Keys.NAG_INTERVAL_MINUTES] ?: 30,
-            quietHoursForNag = prefs[Keys.QUIET_HOURS_FOR_NAG] ?: true
+            quietHoursForNag = prefs[Keys.QUIET_HOURS_FOR_NAG] ?: true,
+            themeMode = ThemeMode.fromId(prefs[Keys.THEME_MODE]),
+            cardSlot2 = CardQuickAction.fromId(prefs[Keys.CARD_SLOT_2], CardQuickAction.SNOOZE_30M),
+            cardSlot3 = CardQuickAction.fromId(prefs[Keys.CARD_SLOT_3], CardQuickAction.SMART_SNOOZE)
         )
     }
 
     suspend fun getCurrentSettings(): SettingsState = settingsFlow.first()
 
-    /** 切换厂商预设：自动填充 Base URL 与默认模型，保留或供用户填写 API Key */
     suspend fun selectProviderPreset(preset: AiProviderPreset) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.PROVIDER_ID] = preset.id
@@ -153,5 +235,23 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setQuietHoursForNag(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.QUIET_HOURS_FOR_NAG] = enabled }
+    }
+
+    suspend fun setThemeMode(mode: ThemeMode) {
+        context.settingsDataStore.edit { it[Keys.THEME_MODE] = mode.id }
+    }
+
+    suspend fun updateCardSlot(slotIndex: Int, action: CardQuickAction) {
+        context.settingsDataStore.edit { prefs ->
+            if (slotIndex == 2) prefs[Keys.CARD_SLOT_2] = action.id
+            else if (slotIndex == 3) prefs[Keys.CARD_SLOT_3] = action.id
+        }
+    }
+
+    suspend fun applyCardPreset(preset: CardPreset) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.CARD_SLOT_2] = preset.slot2.id
+            prefs[Keys.CARD_SLOT_3] = preset.slot3.id
+        }
     }
 }

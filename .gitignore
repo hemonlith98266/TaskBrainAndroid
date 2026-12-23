@@ -19,5 +19,6 @@ captures/
 # Dist & OS files
 dist/
 *.apk
+用于UI参考的apk/
 .DS_Store
 Thumbs.db

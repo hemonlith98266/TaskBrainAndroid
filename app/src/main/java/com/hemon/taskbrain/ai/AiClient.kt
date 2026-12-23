@@ -1,5 +1,6 @@
 package com.hemon.taskbrain.ai
 
+import com.hemon.taskbrain.data.local.TaskEntity
 import com.hemon.taskbrain.data.settings.SettingsState
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -14,18 +15,21 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 /**
- * OpenAI 兼容多模态 AI 客户端
- * - 支持智谱 / 火山方舟豆包 / DeepSeek / 自定义 OpenAI 兼容接口
- * - 支持关闭思考模式（thinking: {type: "disabled"}），遇到 HTTP 400 自动剥离静默重试
- * - 自动清洗 Markdown 代码块与思考标签后反序列化 JSON
+ * OpenAI 兼容多模态 AI 客户端 (v2)
+ * - 支持批量拆解（兼容 {"tasks":[...]} / 顶层数组 / 旧单对象，最多 8 条）
+ * - 检测 finish_reason == "length" 拒绝半截截断 JSON
+ * - 支持取消正在进行的请求（防连点）
+ * - 支持救场梳理（Prompt A）与 30 秒微拆解（Prompt B）
  */
 class AiClient {
 
@@ -42,17 +46,23 @@ class AiClient {
         .build()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val activeParseCall = AtomicReference<Call?>(null)
+
+    /** 取消当前正在进行的解析请求 */
+    fun cancelActiveParse() {
+        activeParseCall.getAndSet(null)?.cancel()
+    }
 
     /**
-     * 调用多模态模型解析用户输入与图片，返回结构化任务草稿
+     * 调用多模态模型批量解析用户输入与图片，返回 1..8 条结构化任务草稿
      */
-    suspend fun parseTask(
+    suspend fun parseTasksBatch(
         settings: SettingsState,
         nowFormatted: String,
         existingTodos: List<ExistingTaskBrief>,
         userInput: String,
         imageDataUrls: List<String>
-    ): Result<AiTaskDraft> = withContext(Dispatchers.IO) {
+    ): Result<List<AiTaskDraft>> = withContext(Dispatchers.IO) {
         runCatching {
             validateSettings(settings)
 
@@ -70,20 +80,92 @@ class AiClient {
                 systemPrompt = systemPrompt,
                 userText = userContextText,
                 imageDataUrls = imageDataUrls,
-                maxTokens = 1024
+                maxTokens = 2048,
+                trackAsParseCall = true
             )
 
-            val cleanedJson = extractCleanJsonObject(rawContent)
-            val draft = json.decodeFromString<AiTaskDraft>(cleanedJson)
-            if (draft.title.isBlank()) {
-                throw IllegalStateException("AI 未能解析出有效任务标题，原始返回：$rawContent")
+            val cleaned = stripWrappers(rawContent)
+            val element = json.parseToJsonElement(cleaned)
+            val drafts: List<AiTaskDraft> = when {
+                element is JsonObject && element["tasks"] is JsonArray -> {
+                    element["tasks"]!!.jsonArray.map { item ->
+                        json.decodeFromString<AiTaskDraft>(item.toString())
+                    }
+                }
+                element is JsonArray -> {
+                    element.map { item ->
+                        json.decodeFromString<AiTaskDraft>(item.toString())
+                    }
+                }
+                element is JsonObject -> {
+                    listOf(json.decodeFromString<AiTaskDraft>(element.toString()))
+                }
+                else -> emptyList()
             }
-            draft
+
+            val valid = drafts
+                .filter { it.title.isNotBlank() || it.normalizedAction == "update" }
+                .take(8)
+            if (valid.isEmpty()) {
+                throw IllegalStateException("未识别到有效任务，请换一种说法或补充细节")
+            }
+            valid
         }
     }
 
     /**
-     * 一键测试 API 连通性，真实发一条轻量请求并返回延迟
+     * Prompt A：精疲力尽时的傻瓜救场梳理（1–2s 极速返回温情建议）
+     */
+    suspend fun analyzeRescue(
+        settings: SettingsState,
+        nowFormatted: String,
+        todos: List<TaskEntity>
+    ): Result<AiRescueAdvice> = withContext(Dispatchers.IO) {
+        runCatching {
+            validateSettings(settings)
+            val raw = executeChatCompletion(
+                settings = settings,
+                systemPrompt = AiPromptBuilder.buildRescueSystemPrompt(),
+                userText = AiPromptBuilder.buildRescueUserPrompt(nowFormatted, settings.timezone, todos),
+                imageDataUrls = emptyList(),
+                maxTokens = 320,
+                trackAsParseCall = false
+            )
+            val cleaned = extractJsonObject(raw)
+            json.decodeFromString<AiRescueAdvice>(cleaned)
+        }
+    }
+
+    /**
+     * Prompt B：30 秒极限微拆解（返回 2–3 个极小物理动作）
+     */
+    suspend fun breakDownMicroSteps(
+        settings: SettingsState,
+        taskTitle: String,
+        currentStep: String
+    ): Result<List<String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            validateSettings(settings)
+            val raw = executeChatCompletion(
+                settings = settings,
+                systemPrompt = AiPromptBuilder.buildMicroStepSystemPrompt(),
+                userText = AiPromptBuilder.buildMicroStepUserPrompt(taskTitle, currentStep),
+                imageDataUrls = emptyList(),
+                maxTokens = 256,
+                trackAsParseCall = false
+            )
+            val cleaned = extractJsonArray(raw)
+            val arr = json.parseToJsonElement(cleaned).jsonArray
+            val steps = arr.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
+                .filter { it.isNotEmpty() }
+                .take(3)
+            if (steps.isEmpty()) throw IllegalStateException("AI 未返回可拆解微步骤")
+            steps
+        }
+    }
+
+    /**
+     * 一键测试 API 连通性
      */
     suspend fun testConnection(settings: SettingsState): ApiPingResult = withContext(Dispatchers.IO) {
         val start = System.currentTimeMillis()
@@ -94,7 +176,8 @@ class AiClient {
                 systemPrompt = "You are a connectivity probe.",
                 userText = "Reply with OK only.",
                 imageDataUrls = emptyList(),
-                maxTokens = 16
+                maxTokens = 16,
+                trackAsParseCall = false
             )
             val latency = System.currentTimeMillis() - start
             ApiPingResult(
@@ -113,36 +196,23 @@ class AiClient {
     }
 
     private fun validateSettings(settings: SettingsState) {
-        if (settings.baseUrl.isBlank()) {
-            throw IllegalArgumentException("请先在设置页填写 Base URL")
-        }
-        if (settings.model.isBlank()) {
-            throw IllegalArgumentException("请先在设置页填写模型名称")
-        }
-        if (settings.apiKey.isBlank()) {
-            throw IllegalArgumentException("请先在设置页填写 API Key")
-        }
+        if (settings.baseUrl.isBlank()) throw IllegalArgumentException("请先在设置页填写 Base URL")
+        if (settings.model.isBlank()) throw IllegalArgumentException("请先在设置页填写模型名称")
+        if (settings.apiKey.isBlank()) throw IllegalArgumentException("请先在设置页填写 API Key")
     }
 
     private fun buildEndpointUrl(baseUrl: String): String {
         val trimmed = baseUrl.trim().trimEnd('/')
-        return if (trimmed.endsWith("/chat/completions")) {
-            trimmed
-        } else {
-            "$trimmed/chat/completions"
-        }
+        return if (trimmed.endsWith("/chat/completions")) trimmed else "$trimmed/chat/completions"
     }
 
-    /**
-     * 执行 Chat Completions 请求；若开启关闭思考模式且服务端返回 HTTP 400，
-     * 自动剥离 thinking 字段静默重试一次。
-     */
     private fun executeChatCompletion(
         settings: SettingsState,
         systemPrompt: String,
         userText: String,
         imageDataUrls: List<String>,
-        maxTokens: Int
+        maxTokens: Int,
+        trackAsParseCall: Boolean
     ): String {
         val endpoint = buildEndpointUrl(settings.baseUrl)
         val firstBody = buildRequestBody(
@@ -154,9 +224,8 @@ class AiClient {
             maxTokens = maxTokens
         )
 
-        val firstResponse = postJson(endpoint, settings.apiKey.trim(), firstBody)
+        val firstResponse = postJson(endpoint, settings.apiKey.trim(), firstBody, trackAsParseCall)
         if (firstResponse.code == 400 && settings.disableThinking) {
-            // 服务端不识别 thinking 参数，剥离后静默重试一次
             val fallbackBody = buildRequestBody(
                 model = settings.model.trim(),
                 systemPrompt = systemPrompt,
@@ -165,10 +234,9 @@ class AiClient {
                 includeDisableThinking = false,
                 maxTokens = maxTokens
             )
-            val retryResponse = postJson(endpoint, settings.apiKey.trim(), fallbackBody)
+            val retryResponse = postJson(endpoint, settings.apiKey.trim(), fallbackBody, trackAsParseCall)
             return parseAssistantContent(retryResponse)
         }
-
         return parseAssistantContent(firstResponse)
     }
 
@@ -182,12 +250,10 @@ class AiClient {
     ): String {
         val payload = buildJsonObject {
             put("model", model)
-            put("temperature", 0.1)
+            put("temperature", 0.15)
             put("max_tokens", maxTokens)
             if (includeDisableThinking) {
-                put("thinking", buildJsonObject {
-                    put("type", "disabled")
-                })
+                put("thinking", buildJsonObject { put("type", "disabled") })
             }
             put("messages", buildJsonArray {
                 add(buildJsonObject {
@@ -207,9 +273,7 @@ class AiClient {
                             imageDataUrls.forEach { dataUrl ->
                                 add(buildJsonObject {
                                     put("type", "image_url")
-                                    put("image_url", buildJsonObject {
-                                        put("url", dataUrl)
-                                    })
+                                    put("image_url", buildJsonObject { put("url", dataUrl) })
                                 })
                             }
                         })
@@ -222,7 +286,12 @@ class AiClient {
 
     private data class HttpReply(val code: Int, val body: String)
 
-    private fun postJson(url: String, apiKey: String, jsonBody: String): HttpReply {
+    private fun postJson(
+        url: String,
+        apiKey: String,
+        jsonBody: String,
+        trackAsParseCall: Boolean
+    ): HttpReply {
         val request = Request.Builder()
             .url(url)
             .addHeader("Authorization", "Bearer $apiKey")
@@ -230,9 +299,18 @@ class AiClient {
             .post(jsonBody.toRequestBody(jsonMediaType))
             .build()
 
-        httpClient.newCall(request).execute().use { response ->
-            val bodyStr = response.body?.string().orEmpty()
-            return HttpReply(response.code, bodyStr)
+        val call = httpClient.newCall(request)
+        if (trackAsParseCall) {
+            activeParseCall.getAndSet(call)?.cancel()
+        }
+        try {
+            call.execute().use { response ->
+                return HttpReply(response.code, response.body?.string().orEmpty())
+            }
+        } finally {
+            if (trackAsParseCall) {
+                activeParseCall.compareAndSet(call, null)
+            }
         }
     }
 
@@ -244,10 +322,15 @@ class AiClient {
         val root = json.parseToJsonElement(reply.body).jsonObject
         val choices = root["choices"]?.jsonArray
             ?: throw IllegalStateException("响应缺少 choices 字段")
-        if (choices.isEmpty()) {
-            throw IllegalStateException("响应 choices 为空")
+        if (choices.isEmpty()) throw IllegalStateException("响应 choices 为空")
+
+        val firstChoice = choices[0].jsonObject
+        val finishReason = firstChoice["finish_reason"]?.jsonPrimitive?.contentOrNull
+        if (finishReason.equals("length", ignoreCase = true)) {
+            throw IllegalStateException("AI 返回内容过长被截断，请减少一次输入的事项数量后重试")
         }
-        val message = choices[0].jsonObject["message"]?.jsonObject
+
+        val message = firstChoice["message"]?.jsonObject
             ?: throw IllegalStateException("响应缺少 message 字段")
         val contentElement = message["content"]
             ?: throw IllegalStateException("响应缺少 content 字段")
@@ -261,28 +344,38 @@ class AiClient {
         }
     }
 
-    /**
-     * 清洗模型输出：移除 <think> 标签、Markdown ```json 代码块，并提取最外层 JSON 对象
-     */
-    internal fun extractCleanJsonObject(raw: String): String {
+    private fun stripWrappers(raw: String): String {
         var text = raw.trim()
-        // 剥离可能的 <think>...</think> 块
         text = text.replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "").trim()
-        // 剥离 Markdown 代码块围栏
         if (text.startsWith("```")) {
             text = text.removePrefix("```json")
                 .removePrefix("```JSON")
                 .removePrefix("```")
                 .trim()
-            if (text.endsWith("```")) {
-                text = text.removeSuffix("```").trim()
-            }
+            if (text.endsWith("```")) text = text.removeSuffix("```").trim()
         }
+        val objStart = text.indexOf('{')
+        val arrStart = text.indexOf('[')
+        return when {
+            arrStart in 0 until (if (objStart >= 0) objStart else Int.MAX_VALUE) -> extractJsonArray(text)
+            objStart >= 0 -> extractJsonObject(text)
+            else -> throw IllegalStateException("AI 返回内容中未找到合法 JSON：$raw")
+        }
+    }
+
+    private fun extractJsonObject(raw: String): String {
+        val text = raw.replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "").trim()
         val start = text.indexOf('{')
         val end = text.lastIndexOf('}')
-        if (start >= 0 && end > start) {
-            return text.substring(start, end + 1)
-        }
-        throw IllegalStateException("AI 返回内容中未找到合法 JSON 对象：$raw")
+        if (start >= 0 && end > start) return text.substring(start, end + 1)
+        throw IllegalStateException("未找到合法 JSON 对象：$raw")
+    }
+
+    private fun extractJsonArray(raw: String): String {
+        val text = raw.replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "").trim()
+        val start = text.indexOf('[')
+        val end = text.lastIndexOf(']')
+        if (start >= 0 && end > start) return text.substring(start, end + 1)
+        throw IllegalStateException("未找到合法 JSON 数组：$raw")
     }
 }

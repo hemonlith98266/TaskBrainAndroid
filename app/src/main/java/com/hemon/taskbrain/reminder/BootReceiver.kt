@@ -1,5 +1,6 @@
 package com.hemon.taskbrain.reminder
 
+import android.app.AlarmManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -9,7 +10,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /**
- * 开机、系统时间修改、跨时区或应用覆盖安装后的闹钟自愈接收器
+ * 开机、系统时间修改、跨时区、覆盖安装及精准闹钟权限变更后的闹钟自愈接收器
  */
 class BootReceiver : BroadcastReceiver() {
 
@@ -19,7 +20,8 @@ class BootReceiver : BroadcastReceiver() {
             Intent.ACTION_BOOT_COMPLETED,
             Intent.ACTION_TIME_CHANGED,
             Intent.ACTION_TIMEZONE_CHANGED,
-            Intent.ACTION_MY_PACKAGE_REPLACED
+            Intent.ACTION_MY_PACKAGE_REPLACED,
+            AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED
         )
         if (action !in validActions) return
 
