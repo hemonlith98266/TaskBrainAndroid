@@ -40,6 +40,7 @@ object AiPromptBuilder {
 7. `notes`：金额、单号、联系人等关键背景；无则 `""`。
 8. `tags`：自动提炼 1–2 个简短中文标签（不含 #，如 ["工作", "财务"]）。
 9. `recurrence`：周期规则，仅允许 `"NONE"` / `"DAILY"` / `"WEEKDAYS"` / `"WEEKLY"` / `"MONTHLY"`。
+10. `is_top_priority`：布尔值，默认 `false`；仅当用户明确表达“现在马上先做这个 / 设为当前第一要务 / 暂时不管别的事”时，在最核心的那 1 条任务上设为 `true`（同一批最多 1 条）。
 
 【短序号语义查重规则】
 我会传入本地未完成任务的短序号快照（如 `ref: "T01"`）。
@@ -61,7 +62,8 @@ object AiPromptBuilder {
       "sub_steps": ["步骤1", "步骤2"],
       "notes": "金额、单号、联系人等关键背景",
       "tags": ["工作"],
-      "recurrence": "NONE"
+      "recurrence": "NONE",
+      "is_top_priority": false
     }
   ]
 }

@@ -68,6 +68,7 @@ fun BatchPreviewSheet(
     items: List<BatchPreviewItem>,
     onDismiss: () -> Unit,
     onToggleSelect: (String) -> Unit,
+    onToggleTopPriority: (String) -> Unit,
     onScoreChange: (String, Int) -> Unit,
     onUpdateItemDraft: (String, AiTaskDraft) -> Unit,
     onCommitSelected: () -> Unit
@@ -130,6 +131,7 @@ fun BatchPreviewSheet(
                     BatchPreviewTicketRow(
                         item = item,
                         onToggleSelect = { onToggleSelect(item.localKey) },
+                        onToggleTopPriority = { onToggleTopPriority(item.localKey) },
                         onScoreChange = { newScore -> onScoreChange(item.localKey, newScore) },
                         onEdit = { editingItem = item }
                     )
@@ -187,6 +189,7 @@ fun BatchPreviewSheet(
 private fun BatchPreviewTicketRow(
     item: BatchPreviewItem,
     onToggleSelect: () -> Unit,
+    onToggleTopPriority: () -> Unit,
     onScoreChange: (Int) -> Unit,
     onEdit: () -> Unit
 ) {
@@ -298,7 +301,26 @@ private fun BatchPreviewTicketRow(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Surface(
+                        modifier = Modifier.clickable(onClick = onToggleTopPriority),
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (item.setAsTopPriority) tokens.semanticWarning.copy(alpha = 0.16f) else tokens.surfaceSubtle,
+                        border = BorderStroke(
+                            width = 0.75.dp,
+                            color = if (item.setAsTopPriority) tokens.semanticWarning else tokens.rimBorder
+                        )
+                    ) {
+                        Text(
+                            text = if (item.setAsTopPriority) "★ 第一要务" else "设为首务",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (item.setAsTopPriority) FontWeight.Bold else FontWeight.Medium,
+                            color = if (item.setAsTopPriority) tokens.semanticWarning else tokens.textSecondary,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(6.dp))
                     PrismaticPullToScoreBadge(
                         score = draft.priorityScore,
                         onScoreChange = onScoreChange,

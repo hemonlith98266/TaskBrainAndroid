@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.hemon.taskbrain.util.TimeUtils
@@ -151,10 +152,17 @@ data class SettingsState(
     val quietHoursForNag: Boolean = true,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val cardSlot2: CardQuickAction = CardQuickAction.SNOOZE_30M,
-    val cardSlot3: CardQuickAction = CardQuickAction.SMART_SNOOZE
+    val cardSlot3: CardQuickAction = CardQuickAction.SMART_SNOOZE,
+    val tempFocusTaskId: Long? = null,
+    val tempFocusUntilMillis: Long = 0L,
+    val tempFocusDefaultMinutes: Int = 10
 ) {
     val providerPreset: AiProviderPreset
         get() = AiProviderPreset.fromId(providerId)
+
+    /** 当前是否处于有效的「第一要务临时专心」窗口内 */
+    fun hasActiveTempFocus(nowMillis: Long = System.currentTimeMillis()): Boolean =
+        tempFocusTaskId != null && tempFocusUntilMillis > nowMillis
 }
 
 /**
@@ -175,10 +183,14 @@ class SettingsRepository(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val CARD_SLOT_2 = stringPreferencesKey("card_slot_2")
         val CARD_SLOT_3 = stringPreferencesKey("card_slot_3")
+        val TEMP_FOCUS_TASK_ID = longPreferencesKey("temp_focus_task_id")
+        val TEMP_FOCUS_UNTIL_MILLIS = longPreferencesKey("temp_focus_until_millis")
+        val TEMP_FOCUS_DEFAULT_MINUTES = intPreferencesKey("temp_focus_default_minutes")
     }
 
     val settingsFlow: Flow<SettingsState> = context.settingsDataStore.data.map { prefs ->
         val provider = AiProviderPreset.fromId(prefs[Keys.PROVIDER_ID])
+        val rawFocusId = prefs[Keys.TEMP_FOCUS_TASK_ID] ?: -1L
         SettingsState(
             providerId = provider.id,
             baseUrl = prefs[Keys.BASE_URL] ?: provider.baseUrl,
@@ -191,7 +203,10 @@ class SettingsRepository(private val context: Context) {
             quietHoursForNag = prefs[Keys.QUIET_HOURS_FOR_NAG] ?: true,
             themeMode = ThemeMode.fromId(prefs[Keys.THEME_MODE]),
             cardSlot2 = CardQuickAction.fromId(prefs[Keys.CARD_SLOT_2], CardQuickAction.SNOOZE_30M),
-            cardSlot3 = CardQuickAction.fromId(prefs[Keys.CARD_SLOT_3], CardQuickAction.SMART_SNOOZE)
+            cardSlot3 = CardQuickAction.fromId(prefs[Keys.CARD_SLOT_3], CardQuickAction.SMART_SNOOZE),
+            tempFocusTaskId = rawFocusId.takeIf { it > 0L },
+            tempFocusUntilMillis = prefs[Keys.TEMP_FOCUS_UNTIL_MILLIS] ?: 0L,
+            tempFocusDefaultMinutes = (prefs[Keys.TEMP_FOCUS_DEFAULT_MINUTES] ?: 10).coerceIn(5, 120)
         )
     }
 
@@ -252,6 +267,26 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.CARD_SLOT_2] = preset.slot2.id
             prefs[Keys.CARD_SLOT_3] = preset.slot3.id
+        }
+    }
+
+    suspend fun setTempFocus(taskId: Long, untilMillis: Long) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.TEMP_FOCUS_TASK_ID] = taskId
+            prefs[Keys.TEMP_FOCUS_UNTIL_MILLIS] = untilMillis
+        }
+    }
+
+    suspend fun clearTempFocus() {
+        context.settingsDataStore.edit { prefs ->
+            prefs.remove(Keys.TEMP_FOCUS_TASK_ID)
+            prefs.remove(Keys.TEMP_FOCUS_UNTIL_MILLIS)
+        }
+    }
+
+    suspend fun updateTempFocusDefaultMinutes(minutes: Int) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.TEMP_FOCUS_DEFAULT_MINUTES] = minutes.coerceIn(5, 120)
         }
     }
 }

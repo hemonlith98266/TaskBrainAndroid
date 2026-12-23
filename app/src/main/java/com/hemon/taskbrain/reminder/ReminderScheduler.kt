@@ -16,6 +16,11 @@ import com.hemon.taskbrain.util.TimeUtils
  */
 class ReminderScheduler(private val context: Context) {
 
+    companion object {
+        private const val TEMP_FOCUS_REQUEST_CODE = 990_001
+        private const val TEMP_FOCUS_ACTION = "com.hemon.taskbrain.TEMP_FOCUS_TRIGGER"
+    }
+
     private val alarmManager: AlarmManager
         get() = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
 
@@ -63,12 +68,56 @@ class ReminderScheduler(private val context: Context) {
         pendingIntent.cancel()
     }
 
-    /** 开机/改时间/跨时区时批量重建全部 TODO 任务的闹钟 */
+    /** 预约独立通道的「当前第一要务」临时复催闹钟（不覆盖原任务常规排期） */
+    fun scheduleTempFocus(taskId: Long, triggerAtMillis: Long) {
+        val pendingIntent = buildTempFocusPendingIntent(taskId)
+        val safeTrigger = triggerAtMillis.coerceAtLeast(System.currentTimeMillis() + 5_000L)
+        try {
+            if (canScheduleExactAlarms()) {
+                alarmManager.setExactAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    safeTrigger,
+                    pendingIntent
+                )
+            } else {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    safeTrigger,
+                    pendingIntent
+                )
+            }
+        } catch (_: SecurityException) {
+            alarmManager.setAndAllowWhileIdle(
+                AlarmManager.RTC_WAKEUP,
+                safeTrigger,
+                pendingIntent
+            )
+        }
+    }
+
+    /** 取消当前第一要务的临时复催闹钟 */
+    fun cancelTempFocus() {
+        val pendingIntent = buildTempFocusPendingIntent(-1L)
+        alarmManager.cancel(pendingIntent)
+        pendingIntent.cancel()
+    }
+
+    /** 开机/改时间/跨时区/退出第一要务时批量重建全部 TODO 任务的闹钟 */
     fun rescheduleAllTodo(tasks: List<TaskEntity>, settings: SettingsState) {
         val now = System.currentTimeMillis()
+        val activeFocusId = settings.tempFocusTaskId?.takeIf { settings.hasActiveTempFocus(now) }
+        val activeFocusTodo = activeFocusId?.let { id ->
+            tasks.firstOrNull { it.id == id && it.status == TaskStatus.TODO }
+        }
+        if (activeFocusTodo != null) {
+            scheduleTempFocus(activeFocusTodo.id, settings.tempFocusUntilMillis)
+        } else {
+            cancelTempFocus()
+        }
+
         var overdueIndex = 0
         tasks.filter { it.status == TaskStatus.TODO }.forEach { task ->
-            val targetMillis = when {
+            val rawTarget = when {
                 task.remindAtMillis > now -> task.remindAtMillis
                 task.nagCount > 0 -> {
                     // 已经在死磕复催周期内的任务，按复催策略计算下一次触发
@@ -80,13 +129,33 @@ class ReminderScheduler(private val context: Context) {
                     )
                 }
                 else -> {
-                    // 已过原定时间但尚未触发的任务，开机后错峰 3 秒补发提醒
+                    // 已过原定时间但尚未触发的任务，错峰 3 秒补发提醒
                     overdueIndex += 1
                     now + overdueIndex * 3_000L
                 }
             }
+            // 第一要务专心窗口期间，其余任务的闹钟平滑顺延至窗口结束 30 秒后，零打扰且零漏催
+            val targetMillis = if (activeFocusTodo != null && task.id != activeFocusTodo.id && rawTarget <= settings.tempFocusUntilMillis) {
+                settings.tempFocusUntilMillis + 30_000L + overdueIndex * 2_000L
+            } else {
+                rawTarget
+            }
             scheduleTask(task.id, targetMillis)
         }
+    }
+
+    private fun buildTempFocusPendingIntent(taskId: Long): PendingIntent {
+        val intent = Intent(context, ReminderReceiver::class.java).apply {
+            action = TEMP_FOCUS_ACTION
+            putExtra(NotificationHelper.EXTRA_TASK_ID, taskId)
+            putExtra(NotificationHelper.EXTRA_IS_TEMP_FOCUS, true)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            TEMP_FOCUS_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     private fun buildReminderPendingIntent(taskId: Long): PendingIntent {

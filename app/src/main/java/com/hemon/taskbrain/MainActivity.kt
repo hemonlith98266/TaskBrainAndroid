@@ -220,11 +220,14 @@ class MainActivity : ComponentActivity() {
                                 onMarkDone = viewModel::markDone,
                                 onExecuteCustomAction = viewModel::executeCardQuickAction,
                                 onToggleSubStep = viewModel::toggleSubStep,
+                                onActivateTempFocus = viewModel::activateTempFocus,
+                                onClearTempFocus = { viewModel.clearTempFocus() },
                                 onReopenTask = viewModel::reopenTask,
                                 onDeleteTask = viewModel::deleteTask,
                                 onArchiveOverdueLowPriority = viewModel::archiveOverdueLowPriority,
                                 onCreateManualTask = viewModel::createManualTask,
                                 onCaptureTextChange = viewModel::updateCaptureText,
+                                onToggleCaptureTopPriority = viewModel::toggleCaptureTopPriority,
                                 onRequestVoice = ::launchVoiceInput,
                                 onRequestCamera = ::launchCameraCapture,
                                 onRequestGallery = { galleryPickerLauncher.launch("image/*") },
@@ -274,6 +277,7 @@ class MainActivity : ComponentActivity() {
                                 onSetAutoSaveAfterAi = viewModel::setAutoSaveAfterAi,
                                 onUpdateTimezone = viewModel::updateTimezone,
                                 onUpdateNagInterval = viewModel::updateNagInterval,
+                                onUpdateTempFocusDefaultMinutes = viewModel::updateTempFocusDefaultMinutes,
                                 onSetQuietHoursForNag = viewModel::setQuietHoursForNag,
                                 onExportBackup = {
                                     exportBackupLauncher.launch("TaskBrain_backup_${LocalDate.now()}.json")
@@ -328,6 +332,7 @@ class MainActivity : ComponentActivity() {
                         items = batchPreviewItems,
                         onDismiss = viewModel::dismissBatchPreview,
                         onToggleSelect = viewModel::toggleBatchItemSelected,
+                        onToggleTopPriority = viewModel::toggleBatchItemTopPriority,
                         onScoreChange = viewModel::updateBatchItemScore,
                         onUpdateItemDraft = viewModel::updateBatchItemDraft,
                         onCommitSelected = viewModel::commitBatchPreview

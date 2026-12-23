@@ -61,7 +61,8 @@ enum class FocusTab(val label: String) {
 data class CaptureBarUiState(
     val inputText: String = "",
     val imageUris: List<Uri> = emptyList(),
-    val isAnalyzing: Boolean = false
+    val isAnalyzing: Boolean = false,
+    val setAsTopPriority: Boolean = false
 )
 
 /** 傻瓜救场覆层 UI 状态 */
@@ -179,6 +180,10 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         _captureBarState.update { it.copy(inputText = text) }
     }
 
+    fun toggleCaptureTopPriority() {
+        _captureBarState.update { it.copy(setAsTopPriority = !it.setAsTopPriority) }
+    }
+
     fun appendVoiceText(recognizedText: String) {
         if (recognizedText.isBlank()) return
         _captureBarState.update { state ->
@@ -252,7 +257,11 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
             result.fold(
                 onSuccess = { drafts ->
-                    val previewItems = taskRepo.prepareBatchPreviewItems(drafts, snapshotMap)
+                    val previewItems = taskRepo.prepareBatchPreviewItems(
+                        drafts = drafts,
+                        snapshotMap = snapshotMap,
+                        forceFirstAsTopPriority = state.setAsTopPriority
+                    )
                     lastSnapshotMap = snapshotMap
 
                     // 审计铁律：仅「单条 create + 无查重警告 + 开启自动入库」直接静默入库；
@@ -266,7 +275,9 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                         val commit = taskRepo.commitBatchPreview(previewItems, snapshotMap, currentSettings.timezone)
                         val first = previewItems[0].draft
                         _captureBarState.value = CaptureBarUiState()
-                        if (commit.createdCount > 0) {
+                        if (commit.topPriorityTaskId != null) {
+                            activateTempFocus(commit.topPriorityTaskId)
+                        } else if (commit.createdCount > 0) {
                             emitToast("已入库：[${first.weight}] ${first.title}")
                         }
                     } else {
@@ -284,7 +295,26 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun toggleBatchItemSelected(localKey: String) {
         _batchPreviewItems.update { list ->
-            list.map { if (it.localKey == localKey) it.copy(selected = !it.selected) else it }
+            list.map {
+                if (it.localKey == localKey) {
+                    val nextSel = !it.selected
+                    it.copy(selected = nextSel, setAsTopPriority = if (nextSel) it.setAsTopPriority else false)
+                } else it
+            }
+        }
+    }
+
+    fun toggleBatchItemTopPriority(localKey: String) {
+        _batchPreviewItems.update { list ->
+            val currentlyTop = list.firstOrNull { it.localKey == localKey }?.setAsTopPriority == true
+            list.map { item ->
+                if (item.localKey == localKey) {
+                    val next = !currentlyTop
+                    item.copy(selected = if (next) true else item.selected, setAsTopPriority = next)
+                } else {
+                    item.copy(setAsTopPriority = false)
+                }
+            }
         }
     }
 
@@ -315,6 +345,10 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
             val res = taskRepo.commitBatchPreview(items, lastSnapshotMap, tz)
             _batchPreviewItems.value = emptyList()
             _captureBarState.value = CaptureBarUiState()
+            if (res.topPriorityTaskId != null) {
+                activateTempFocus(res.topPriorityTaskId)
+                return@launch
+            }
             val msg = buildString {
                 if (res.createdCount > 0) append("新建 ${res.createdCount} 项")
                 if (res.updatedCount > 0) {
@@ -433,11 +467,13 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                     ?.subSteps?.count { !it.isDone && it.id != currentSubStep.id } ?: 0
                 if (remaining == 0) {
                     val done = taskRepo.markTaskDone(taskId, tz)
+                    clearTempFocusIfMatching(taskId)
                     _activeGuideTaskId.value = null
                     emitDoneToast(done.taskTitle, done.nextRemindMillis, tz)
                 }
             } else {
                 val done = taskRepo.markTaskDone(taskId, tz)
+                clearTempFocusIfMatching(taskId)
                 _activeGuideTaskId.value = null
                 emitDoneToast(done.taskTitle, done.nextRemindMillis, tz)
             }
@@ -558,6 +594,52 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    // ==================== 当前第一要务（临时专心置顶 + 短时复催 + 短时静默护航） ====================
+
+    fun activateTempFocus(taskId: Long, minutes: Int? = null) {
+        viewModelScope.launch {
+            val curSettings = settingsRepo.getCurrentSettings()
+            val durationMin = (minutes ?: curSettings.tempFocusDefaultMinutes).coerceIn(5, 120)
+            val untilMillis = System.currentTimeMillis() + durationMin * 60_000L
+            settingsRepo.setTempFocus(taskId, untilMillis)
+            val updatedSettings = settingsRepo.getCurrentSettings()
+            val todos = taskRepo.getAllTodoTasks()
+            app.reminderScheduler.rescheduleAllTodo(todos, updatedSettings)
+            _topSection.value = TopSection.LIST
+            _selectedTab.value = FocusTab.TODAY_AND_OVERDUE
+            val title = todos.firstOrNull { it.id == taskId }?.title.orEmpty()
+            val label = if (title.isNotBlank()) "「$title」" else "该任务"
+            emitToast("已设为当前第一要务：$label · ${durationMin}分钟后复催，其余提醒暂静默")
+        }
+    }
+
+    fun clearTempFocus(showToast: Boolean = true) {
+        viewModelScope.launch {
+            settingsRepo.clearTempFocus()
+            app.reminderScheduler.cancelTempFocus()
+            val cleared = settingsRepo.getCurrentSettings()
+            app.reminderScheduler.rescheduleAllTodo(taskRepo.getAllTodoTasks(), cleared)
+            if (showToast) emitToast("已退出第一要务，其余任务提醒已恢复")
+        }
+    }
+
+    fun updateTempFocusDefaultMinutes(minutes: Int) {
+        viewModelScope.launch {
+            settingsRepo.updateTempFocusDefaultMinutes(minutes)
+            emitToast("第一要务默认复催已设为 $minutes 分钟")
+        }
+    }
+
+    private suspend fun clearTempFocusIfMatching(taskId: Long) {
+        val cur = settingsRepo.getCurrentSettings()
+        if (cur.tempFocusTaskId == taskId) {
+            settingsRepo.clearTempFocus()
+            app.reminderScheduler.cancelTempFocus()
+            val cleared = settingsRepo.getCurrentSettings()
+            app.reminderScheduler.rescheduleAllTodo(taskRepo.getAllTodoTasks(), cleared)
+        }
+    }
+
     // ==================== 常规任务增删改查 ====================
 
     fun createManualTask(
@@ -568,7 +650,8 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         remindTimeText: String,
         dueTimeText: String,
         tagsText: String = "",
-        recurrenceRule: String = RecurrenceRule.NONE
+        recurrenceRule: String = RecurrenceRule.NONE,
+        setAsTopPriority: Boolean = false
     ) {
         viewModelScope.launch {
             val tz = settingsRepo.getCurrentSettings().timezone
@@ -576,7 +659,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
             val remindMillis = TimeUtils.parseDateTimeMillis(remindTimeText, tz) ?: (now + 60 * 60_000L)
             val dueMillis = TimeUtils.parseDateTimeMillis(dueTimeText, tz)
             val tags = tagsText.split(",", "，").map { it.trim() }.filter { it.isNotEmpty() }
-            taskRepo.createManualTask(
+            val newId = taskRepo.createManualTask(
                 title = title,
                 nextAction = nextAction,
                 notes = notes,
@@ -587,7 +670,11 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                 tags = tags,
                 recurrenceRule = recurrenceRule
             )
-            emitToast("已创建备忘：$title")
+            if (setAsTopPriority) {
+                activateTempFocus(newId)
+            } else {
+                emitToast("已创建备忘：$title")
+            }
         }
     }
 
@@ -636,6 +723,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val tz = settingsRepo.getCurrentSettings().timezone
             val res = taskRepo.markTaskDone(taskId, tz)
+            clearTempFocusIfMatching(taskId)
             if (res.wasUpdated) {
                 emitDoneToast(res.taskTitle, res.nextRemindMillis, tz)
             }
@@ -654,6 +742,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     fun archiveTask(taskId: Long) {
         viewModelScope.launch {
             taskRepo.archiveTask(taskId)
+            clearTempFocusIfMatching(taskId)
             emitToast("已归档备忘")
         }
     }
@@ -661,6 +750,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     fun deleteTask(taskId: Long) {
         viewModelScope.launch {
             taskRepo.deleteTask(taskId)
+            clearTempFocusIfMatching(taskId)
             emitToast("已删除备忘")
         }
     }

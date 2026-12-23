@@ -22,6 +22,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -604,8 +605,10 @@ fun ArtisticProgressTicket(
 }
 
 /**
- * 复刻「存根」10_今天-概览 金属拉丝焦点卡（62° 双光带斜向拉丝扫光 + 顶边弧面亮棱）
- * 纳入列表级统一互斥聚焦：点击丝滑展开子步骤/备注与快捷操作带，其余任务柔和退暗。
+ * 温润喷砂磨砂钛金属焦点卡（Warm Satin Bead-Blasted Metal）：
+ * - 摒弃锐利硬反光斜条，采用哑光柔和渐变 + 宽幅绸缎漫射光晕 + 160 颗极细微喷砂颗粒肌理 + 柔和顶棱
+ * - 支持「当前第一要务（临时专心置顶）」专属态：显示实时剩余复催分钟数、一键改时长(5/10/20/30m)与退出专心
+ * - 纳入列表级统一互斥聚焦：轻点丝滑展开子步骤/备注与快捷操作带，其余任务柔和退暗。
  */
 @Composable
 fun MetallicSpotlightTaskCard(
@@ -613,6 +616,8 @@ fun MetallicSpotlightTaskCard(
     timezone: String,
     isFocused: Boolean,
     isDimmed: Boolean,
+    isTempFocusMode: Boolean,
+    tempFocusRemainingMinutes: Int,
     slot2Action: CardQuickAction,
     slot3Action: CardQuickAction,
     onToggleFocus: () -> Unit,
@@ -621,6 +626,8 @@ fun MetallicSpotlightTaskCard(
     onDone: () -> Unit,
     onExecuteCustomAction: (CardQuickAction) -> Unit,
     onToggleSubStep: (SubStepEntity) -> Unit,
+    onChangeTempFocusMinutes: (Int) -> Unit,
+    onClearTempFocus: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalTaskBrainTokens.current
@@ -644,11 +651,28 @@ fun MetallicSpotlightTaskCard(
         label = "metalFocusAlpha"
     )
 
+    // 温润喷砂磨砂金属色板（柔和低对比哑光，零塑料锐光）
     val baseGradient = when {
-        isUrgent && tokens.isDark -> listOf(Color(0xFF5D467C), Color(0xFF393E78), Color(0xFF282E58))
-        isUrgent && !tokens.isDark -> listOf(Color(0xFF4F5A9E), Color(0xFF3B4682))
-        tokens.isDark -> listOf(Color(0xFF474C5A), Color(0xFF2F333E))
-        else -> listOf(Color(0xFF56637A), Color(0xFF3D475B))
+        isTempFocusMode && tokens.isDark -> listOf(Color(0xFF4F485A), Color(0xFF3A3545), Color(0xFF2B2835))
+        isTempFocusMode && !tokens.isDark -> listOf(Color(0xFF5C5873), Color(0xFF49465E))
+        isUrgent && tokens.isDark -> listOf(Color(0xFF474961), Color(0xFF34374B), Color(0xFF272A39))
+        isUrgent && !tokens.isDark -> listOf(Color(0xFF5A6484), Color(0xFF47516E))
+        tokens.isDark -> listOf(Color(0xFF424652), Color(0xFF2F333D))
+        else -> listOf(Color(0xFF5C6679), Color(0xFF4A5365))
+    }
+
+    // 确定性喷砂微颗粒点阵（缓存一次，零帧分配）
+    val beadGrains = remember {
+        val rng = Random(20261223L)
+        List(160) {
+            floatArrayOf(
+                rng.nextFloat(),
+                rng.nextFloat(),
+                0.55f + rng.nextFloat() * 0.55f,
+                if (rng.nextBoolean()) 1f else 0f,
+                0.024f + rng.nextFloat() * 0.034f
+            )
+        }
     }
 
     val previewSubSteps = remember(item.subSteps) {
@@ -677,52 +701,119 @@ fun MetallicSpotlightTaskCard(
                 onToggleFocus()
             }
             .shadow(
-                elevation = if (isFocused) 16.dp else if (tokens.isDark) 10.dp else 12.dp,
+                elevation = if (isFocused || isTempFocusMode) 14.dp else if (tokens.isDark) 10.dp else 11.dp,
                 shape = RoundedCornerShape(22.dp),
                 ambientColor = tokens.shadowAmbient,
                 spotColor = tokens.shadowContact
             )
             .clip(RoundedCornerShape(22.dp))
+            .border(
+                width = 0.75.dp,
+                brush = Brush.verticalGradient(
+                    listOf(
+                        Color(0xFFFDF8F0).copy(alpha = if (isTempFocusMode) 0.28f else 0.20f),
+                        Color.White.copy(alpha = 0.05f),
+                        Color.Black.copy(alpha = 0.14f)
+                    )
+                ),
+                shape = RoundedCornerShape(22.dp)
+            )
             .drawWithCache {
                 val bg = Brush.linearGradient(
                     colors = baseGradient,
                     start = Offset(0f, 0f),
-                    end = Offset(size.width, size.height)
+                    end = Offset(size.width * 0.85f, size.height)
                 )
-                val sheen = Brush.linearGradient(
+                // 宽幅温润绸缎漫射光晕（模拟喷砂阳极氧化铝/钛金属的丝绒漫反射）
+                val warmDiffuseGlow = Brush.radialGradient(
                     colorStops = arrayOf(
-                        0.00f to Color.Transparent,
-                        0.26f to Color.White.copy(alpha = 0.04f),
-                        0.38f to Color.White.copy(alpha = 0.18f),
-                        0.48f to Color.White.copy(alpha = 0.03f),
-                        0.58f to Color.White.copy(alpha = 0.12f),
-                        0.68f to Color.Transparent,
-                        1.00f to Color.Black.copy(alpha = 0.16f)
+                        0.0f to (if (isTempFocusMode) Color(0xFFFFEFE0) else Color(0xFFF7FAFF)).copy(alpha = 0.14f),
+                        0.52f to Color.White.copy(alpha = 0.04f),
+                        1.0f to Color.Transparent
                     ),
-                    start = Offset(0f, 0f),
-                    end = Offset(size.width, size.height * 0.56f)
+                    center = Offset(size.width * 0.22f, size.height * 0.14f),
+                    radius = size.width * 0.92f
+                )
+                val bottomVignette = Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0.0f to Color.Black.copy(alpha = 0.15f),
+                        1.0f to Color.Transparent
+                    ),
+                    center = Offset(size.width * 0.88f, size.height * 1.05f),
+                    radius = size.width * 0.75f
                 )
                 val topArc = Brush.horizontalGradient(
                     listOf(
-                        Color.White.copy(alpha = 0.08f),
-                        Color.White.copy(alpha = if (isFocused) 0.62f else 0.45f),
-                        Color.White.copy(alpha = 0.08f)
+                        Color.Transparent,
+                        Color(0xFFFFF8EE).copy(alpha = if (isFocused || isTempFocusMode) 0.34f else 0.24f),
+                        Color.Transparent
                     )
                 )
                 onDrawBehind {
                     drawRect(brush = bg)
-                    drawRect(brush = sheen)
+                    drawRect(brush = warmDiffuseGlow)
+                    drawRect(brush = bottomVignette)
+                    // 极细腻喷砂微颗粒肌理
+                    beadGrains.forEach { g ->
+                        val col = if (g[3] > 0.5f) Color(0xFFFFFBF5).copy(alpha = g[4]) else Color.Black.copy(alpha = g[4] * 0.85f)
+                        drawCircle(
+                            color = col,
+                            radius = g[2].dp.toPx(),
+                            center = Offset(g[0] * size.width, g[1] * size.height)
+                        )
+                    }
                     drawLine(
                         brush = topArc,
-                        start = Offset(22.dp.toPx(), 0.7.dp.toPx()),
-                        end = Offset(size.width - 22.dp.toPx(), 0.7.dp.toPx()),
-                        strokeWidth = 1.dp.toPx()
+                        start = Offset(24.dp.toPx(), 0.75.dp.toPx()),
+                        end = Offset(size.width - 24.dp.toPx(), 0.75.dp.toPx()),
+                        strokeWidth = 0.85.dp.toPx()
                     )
                 }
             }
             .padding(horizontal = 18.dp, vertical = 16.dp)
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            if (isTempFocusMode) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(Color(0xFFF6C68E))
+                        )
+                        Text(
+                            text = "当前第一要务 · 剩 ${tempFocusRemainingMinutes.coerceAtLeast(1)}m 复催 · 其余静默",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = Color(0xFFFFE9CF),
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .bounceClick(onClick = onClearTempFocus)
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color.White.copy(alpha = 0.14f))
+                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = "退出",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = Color.White.copy(alpha = 0.88f),
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -752,12 +843,12 @@ fun MetallicSpotlightTaskCard(
                     )
                 }
 
-                // 轻巧玻璃「引导做」胶囊
+                // 轻巧磨砂「引导做」胶囊
                 Box(
                     modifier = Modifier
                         .bounceClick(onClick = onQuickGuide)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(Color.White.copy(alpha = 0.20f))
+                        .background(Color.White.copy(alpha = 0.18f))
                         .padding(horizontal = 11.dp, vertical = 5.dp)
                 ) {
                     Text(
@@ -774,7 +865,7 @@ fun MetallicSpotlightTaskCard(
                 Text(
                     text = task.nextAction,
                     style = MaterialTheme.typography.bodySmall,
-                    color = Color.White.copy(alpha = 0.82f),
+                    color = Color.White.copy(alpha = 0.80f),
                     maxLines = if (isFocused) 2 else 1,
                     overflow = TextOverflow.Ellipsis
                 )
@@ -800,7 +891,7 @@ fun MetallicSpotlightTaskCard(
                 )
             }
 
-            // 聚焦态卡内无缝延展：最多 2 条可原地勾选子步骤（或 1 行备注/硬截止）+ 紧凑 3 槽位与详情
+            // 聚焦态卡内无缝延展：第一要务时长快切(若激活) + 最多 2 条可原地勾选子步骤（或备注/截止）+ 紧凑 3 槽位与详情
             AnimatedVisibility(
                 visible = isFocused,
                 enter = expandVertically(spring(0.82f, 440f)) + fadeIn(tween(160)),
@@ -816,6 +907,39 @@ fun MetallicSpotlightTaskCard(
                             .height(0.6.dp)
                             .background(Color.White.copy(alpha = 0.16f))
                     )
+
+                    if (isTempFocusMode) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = "复催",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.68f)
+                            )
+                            listOf(5, 10, 20, 30).forEach { min ->
+                                Box(
+                                    modifier = Modifier
+                                        .bounceClick {
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            onChangeTempFocusMinutes(min)
+                                        }
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(Color.White.copy(alpha = 0.14f))
+                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "${min}m",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = Color(0xFFFFE9CF),
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                        }
+                    }
 
                     if (previewSubSteps.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
@@ -1001,6 +1125,7 @@ fun CustomizableTaskTicketCard(
     slot2Action: CardQuickAction,
     slot3Action: CardQuickAction,
     onToggleFocus: () -> Unit,
+    onDoubleTapTempFocus: () -> Unit,
     onClick: () -> Unit,
     onDone: () -> Unit,
     onExecuteCustomAction: (CardQuickAction) -> Unit,
@@ -1237,9 +1362,26 @@ fun CustomizableTaskTicketCard(
                             )
                         }
                     }
-                    .bounceClick(enabled = !isCompleting) {
-                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                        onToggleFocus()
+                    .pointerInput(task.id, isCompleting, isTodo) {
+                        detectTapGestures(
+                            onTap = {
+                                if (!isCompleting) {
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    onToggleFocus()
+                                }
+                            },
+                            onDoubleTap = {
+                                if (!isCompleting) {
+                                    if (isTodo) {
+                                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                        onDoubleTapTempFocus()
+                                    } else {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        onToggleFocus()
+                                    }
+                                }
+                            }
+                        )
                     }
             ) {
                 Row(
@@ -1581,8 +1723,11 @@ fun PermanentQuickCaptureBar(
     inputText: String,
     imageUris: List<Uri>,
     isAnalyzing: Boolean,
+    setAsTopPriority: Boolean,
+    defaultTempFocusMinutes: Int,
     placeholder: String,
     onTextChange: (String) -> Unit,
+    onToggleTopPriority: () -> Unit,
     onRequestVoice: () -> Unit,
     onRequestCamera: () -> Unit,
     onRequestGallery: () -> Unit,
@@ -1603,6 +1748,51 @@ fun PermanentQuickCaptureBar(
             .animateContentSize(animationSpec = spring(dampingRatio = 0.84f, stiffness = 440f)),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // 平时完全隐身保持底栏纯净；有输入内容时才轻浮一枚「设为当前第一要务」克制开关
+        AnimatedVisibility(
+            visible = canSend,
+            enter = expandVertically(spring(0.84f, 440f)) + fadeIn(tween(140)),
+            exit = shrinkVertically(spring(0.86f, 460f)) + fadeOut(tween(110))
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.Start
+            ) {
+                Row(
+                    modifier = Modifier
+                        .bounceClick(onClick = onToggleTopPriority)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (setAsTopPriority) tokens.semanticWarning.copy(alpha = if (tokens.isDark) 0.22f else 0.14f)
+                            else tokens.glassBg
+                        )
+                        .border(
+                            width = 0.75.dp,
+                            color = if (setAsTopPriority) tokens.semanticWarning.copy(alpha = 0.72f) else tokens.rimBorderStrong,
+                            shape = RoundedCornerShape(999.dp)
+                        )
+                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(if (setAsTopPriority) tokens.semanticWarning else tokens.textMuted)
+                    )
+                    Text(
+                        text = if (setAsTopPriority) "★ 将设为当前第一要务（${defaultTempFocusMinutes}m后复催，其余暂静默）"
+                        else "设为当前第一要务（暂管此项）",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = if (setAsTopPriority) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (setAsTopPriority) tokens.semanticWarning else tokens.textSecondary,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+
         if (imageUris.isNotEmpty()) {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),

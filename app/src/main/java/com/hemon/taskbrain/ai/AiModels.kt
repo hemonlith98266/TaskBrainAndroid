@@ -52,7 +52,9 @@ data class AiTaskDraft(
     val subSteps: List<String> = emptyList(),
     val notes: String = "",
     val tags: List<String> = emptyList(),
-    val recurrence: String = RecurrenceRule.NONE
+    val recurrence: String = RecurrenceRule.NONE,
+    @SerialName("is_top_priority")
+    val isTopPriority: Boolean = false
 ) {
     /** 统一识别最终操作类型（update / create） */
     val normalizedAction: String
@@ -76,6 +78,7 @@ data class BatchPreviewItem(
     val resolvedTargetId: Long? = null,
     val resolvedTargetTitle: String? = null,
     val selected: Boolean = true,
+    val setAsTopPriority: Boolean = false,
     val warningBanner: String? = null
 )
 

@@ -33,6 +33,7 @@ class NotificationHelper(private val context: Context) {
 
         const val EXTRA_TASK_ID = "extra_task_id"
         const val EXTRA_ACTION_TYPE = "extra_action_type"
+        const val EXTRA_IS_TEMP_FOCUS = "extra_is_temp_focus"
 
         const val ACTION_DONE = "com.hemon.taskbrain.ACTION_DONE"
         const val ACTION_SNOOZE_1H = "com.hemon.taskbrain.ACTION_SNOOZE_1H"
@@ -102,15 +103,22 @@ class NotificationHelper(private val context: Context) {
     }
 
     /** 弹出任务提醒通知，附带 3 个纯本地 1ms 快捷操作按钮 */
-    fun showTaskNotification(task: TaskEntity, timezone: String) {
+    fun showTaskNotification(task: TaskEntity, timezone: String, isTempFocusCheckIn: Boolean = false) {
         if (!hasNotificationPermission()) return
         ensureChannels()
 
-        val channelId = if (task.weight >= 90) CHANNEL_URGENT else CHANNEL_NORMAL
-        val prefix = if (task.nagCount > 0) "⚠️第${task.nagCount}次催办 " else ""
-        val contentTitle = "$prefix[${task.weight}] ${task.title}"
+        val channelId = if (task.weight >= 90 || isTempFocusCheckIn) CHANNEL_URGENT else CHANNEL_NORMAL
+        val prefix = when {
+            isTempFocusCheckIn -> "🎯 第一要务复核 "
+            task.nagCount > 0 -> "⚠️第${task.nagCount}次催办 "
+            else -> ""
+        }
+        val contentTitle = "$prefix${task.title}"
 
-        val firstLine = if (task.nextAction.isNotBlank()) {
+        val firstLine = if (isTempFocusCheckIn) {
+            if (task.nextAction.isNotBlank()) "▶ ${task.nextAction}（其他任务提醒已恢复）"
+            else "▶ 短时专心已到点，检查进展（其他任务提醒已恢复）"
+        } else if (task.nextAction.isNotBlank()) {
             "▶ ${task.nextAction}"
         } else {
             "▶ 请立即处理该待办任务"

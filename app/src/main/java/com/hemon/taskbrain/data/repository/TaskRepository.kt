@@ -78,7 +78,8 @@ data class ReopenResult(
 data class BatchCommitResult(
     val createdCount: Int,
     val updatedCount: Int,
-    val skippedConflictCount: Int
+    val skippedConflictCount: Int,
+    val topPriorityTaskId: Long? = null
 )
 
 /** 本地 0ms 救场候选方案 */
@@ -137,7 +138,8 @@ class TaskRepository(
      */
     suspend fun prepareBatchPreviewItems(
         drafts: List<AiTaskDraft>,
-        snapshotMap: Map<String, TodoSnapshotRef>
+        snapshotMap: Map<String, TodoSnapshotRef>,
+        forceFirstAsTopPriority: Boolean = false
     ): List<BatchPreviewItem> {
         val existingTodos = dao.getAllTodoTasks()
         val seenCreateNorms = mutableSetOf<String>()
@@ -209,7 +211,21 @@ class TaskRepository(
                 )
             )
         }
-        return items
+        // 确保最多只有 1 条默认勾选为「当前第一要务」（用户显式开关优先，其次采纳 AI 口语识别）
+        val aiIdx = items.indexOfFirst { it.selected && it.draft.isTopPriority }
+        val topIdx = when {
+            aiIdx >= 0 -> aiIdx
+            forceFirstAsTopPriority -> items.indexOfFirst { it.selected }.takeIf { it >= 0 }
+                ?: if (items.isNotEmpty()) 0 else -1
+            else -> -1
+        }
+        return if (topIdx >= 0) {
+            items.mapIndexed { i, item ->
+                if (i == topIdx) item.copy(selected = true, setAsTopPriority = true) else item
+            }
+        } else {
+            items
+        }
     }
 
     /**
@@ -228,6 +244,7 @@ class TaskRepository(
         var created = 0
         var updated = 0
         var skipped = 0
+        var topPriorityTaskId: Long? = null
 
         database.withTransaction {
             val now = System.currentTimeMillis()
@@ -298,6 +315,7 @@ class TaskRepository(
                     }
                     toCancelNotif.add(existing.id)
                     toSchedule.add(existing.id to patched.remindAtMillis)
+                    if (item.setAsTopPriority) topPriorityTaskId = existing.id
                     updated++
                 } else {
                     val anchorDay = if (rule != RecurrenceRule.NONE) {
@@ -325,6 +343,7 @@ class TaskRepository(
                         .mapIndexed { idx, s -> SubStepEntity(taskId = newId, content = s, sortOrder = idx) }
                     if (steps.isNotEmpty()) dao.insertSubSteps(steps)
                     toSchedule.add(newId to entity.remindAtMillis)
+                    if (item.setAsTopPriority) topPriorityTaskId = newId
                     created++
                 }
             }
@@ -332,8 +351,11 @@ class TaskRepository(
 
         toCancelNotif.forEach { notificationHelper.cancelNotification(it) }
         toSchedule.forEach { (id, millis) -> scheduler.scheduleTask(id, millis) }
-        return BatchCommitResult(created, updated, skipped)
+        return BatchCommitResult(created, updated, skipped, topPriorityTaskId)
     }
+
+    /** 读取全部未完成任务，供全局闹钟重建与第一要务静音窗口切换复用 */
+    suspend fun getAllTodoTasks(): List<TaskEntity> = dao.getAllTodoTasks()
 
     /** 手动创建任务 */
     suspend fun createManualTask(

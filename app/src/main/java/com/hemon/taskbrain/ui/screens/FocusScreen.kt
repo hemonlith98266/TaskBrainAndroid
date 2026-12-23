@@ -59,6 +59,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -134,11 +135,14 @@ fun FocusScreen(
     onMarkDone: (Long) -> Unit,
     onExecuteCustomAction: (TaskWithSubSteps, CardQuickAction) -> Unit,
     onToggleSubStep: (SubStepEntity) -> Unit,
+    onActivateTempFocus: (Long, Int?) -> Unit,
+    onClearTempFocus: () -> Unit,
     onReopenTask: (Long) -> Unit,
     onDeleteTask: (Long) -> Unit,
     onArchiveOverdueLowPriority: () -> Unit,
-    onCreateManualTask: (String, String, String, Int, String, String, String, String) -> Unit,
+    onCreateManualTask: (String, String, String, Int, String, String, String, String, Boolean) -> Unit,
     onCaptureTextChange: (String) -> Unit,
+    onToggleCaptureTopPriority: () -> Unit,
     onRequestVoice: () -> Unit,
     onRequestCamera: () -> Unit,
     onRequestGallery: () -> Unit,
@@ -149,7 +153,15 @@ fun FocusScreen(
     onApplyPickedTime: (Long, String) -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
-    val now = System.currentTimeMillis()
+    var liveNowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(settings.tempFocusTaskId, settings.tempFocusUntilMillis) {
+        liveNowMillis = System.currentTimeMillis()
+        while (settings.tempFocusTaskId != null && settings.tempFocusUntilMillis > liveNowMillis) {
+            delay(15_000L)
+            liveNowMillis = System.currentTimeMillis()
+        }
+    }
+    val now = liveNowMillis
     val endOfToday = remember(settings.timezone, allTasks.size) {
         TimeUtils.endOfTodayMillis(settings.timezone, now)
     }
@@ -287,6 +299,7 @@ fun FocusScreen(
                                 sortMode = sortMode,
                                 selectedTag = selectedTag,
                                 searchQuery = searchQuery,
+                                nowMillis = now,
                                 focusedTaskId = focusedTaskId,
                                 onToggleFocus = { id ->
                                     focusedTaskId = if (focusedTaskId == id) null else id
@@ -305,6 +318,11 @@ fun FocusScreen(
                                 },
                                 onExecuteCustomAction = onExecuteCustomAction,
                                 onToggleSubStep = onToggleSubStep,
+                                onActivateTempFocus = { id, mins ->
+                                    focusedTaskId = null
+                                    onActivateTempFocus(id, mins)
+                                },
+                                onClearTempFocus = onClearTempFocus,
                                 onReopenTask = onReopenTask,
                                 onDeleteTask = { id ->
                                     if (focusedTaskId == id) focusedTaskId = null
@@ -337,6 +355,10 @@ fun FocusScreen(
                                 },
                                 onExecuteCustomAction = onExecuteCustomAction,
                                 onToggleSubStep = onToggleSubStep,
+                                onActivateTempFocus = { id, mins ->
+                                    focusedTaskId = null
+                                    onActivateTempFocus(id, mins)
+                                },
                                 onReopenTask = onReopenTask,
                                 onDeleteTask = { id ->
                                     if (focusedTaskId == id) focusedTaskId = null
@@ -358,8 +380,11 @@ fun FocusScreen(
                 inputText = captureBarState.inputText,
                 imageUris = captureBarState.imageUris,
                 isAnalyzing = captureBarState.isAnalyzing,
+                setAsTopPriority = captureBarState.setAsTopPriority,
+                defaultTempFocusMinutes = settings.tempFocusDefaultMinutes,
                 placeholder = placeholder,
                 onTextChange = onCaptureTextChange,
+                onToggleTopPriority = onToggleCaptureTopPriority,
                 onRequestVoice = onRequestVoice,
                 onRequestCamera = onRequestCamera,
                 onRequestGallery = onRequestGallery,
@@ -392,10 +417,11 @@ fun FocusScreen(
     if (showManualDialog) {
         ManualTaskDialog(
             timezone = settings.timezone,
+            defaultTempFocusMinutes = settings.tempFocusDefaultMinutes,
             onDismiss = { showManualDialog = false },
-            onConfirm = { title, nextAction, notes, weight, remindStr, dueStr, tagsStr, recur ->
+            onConfirm = { title, nextAction, notes, weight, remindStr, dueStr, tagsStr, recur, setTop ->
                 showManualDialog = false
-                onCreateManualTask(title, nextAction, notes, weight, remindStr, dueStr, tagsStr, recur)
+                onCreateManualTask(title, nextAction, notes, weight, remindStr, dueStr, tagsStr, recur, setTop)
             }
         )
     }
@@ -426,6 +452,7 @@ private fun ListSectionContent(
     sortMode: TaskSortMode,
     selectedTag: String?,
     searchQuery: String,
+    nowMillis: Long,
     focusedTaskId: Long?,
     onToggleFocus: (Long) -> Unit,
     onClearFocus: () -> Unit,
@@ -439,6 +466,8 @@ private fun ListSectionContent(
     onMarkDone: (Long) -> Unit,
     onExecuteCustomAction: (TaskWithSubSteps, CardQuickAction) -> Unit,
     onToggleSubStep: (SubStepEntity) -> Unit,
+    onActivateTempFocus: (Long, Int?) -> Unit,
+    onClearTempFocus: () -> Unit,
     onReopenTask: (Long) -> Unit,
     onDeleteTask: (Long) -> Unit
 ) {
@@ -486,9 +515,23 @@ private fun ListSectionContent(
     val nextTitle = nextUpcoming?.task?.title ?: "当前待办已清零"
     val nextTime = nextUpcoming?.let { TimeUtils.formatFriendly(it.task.remindAtMillis, settings.timezone) }.orEmpty()
 
-    // 焦点金属卡：当在「今日」且存在高优（>=90 或置顶）待办时，抽出第 1 条做成金属拉丝焦点卡，与下方精工细齿纸票形成错落层次！
-    val spotlightItem = remember(selectedTab, displayed) {
-        if (selectedTab == FocusTab.TODAY_AND_OVERDUE) {
+    // 优先检测是否处于「当前第一要务（临时专心置顶）」有效窗口内
+    val activeTempFocusItem = remember(allTodo, settings.tempFocusTaskId, settings.tempFocusUntilMillis, nowMillis) {
+        if (settings.hasActiveTempFocus(nowMillis)) {
+            allTodo.firstOrNull { it.task.id == settings.tempFocusTaskId }
+        } else null
+    }
+    val isTempFocusActive = activeTempFocusItem != null
+    val tempFocusRemainingMinutes = remember(settings.tempFocusUntilMillis, nowMillis, isTempFocusActive) {
+        if (!isTempFocusActive) 0
+        else (((settings.tempFocusUntilMillis - nowMillis) + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
+    }
+
+    // 焦点温润磨砂金属卡：激活第一要务时无条件独占顶部；否则在「今日」抽出首条高优/置顶项
+    val spotlightItem = remember(selectedTab, displayed, activeTempFocusItem) {
+        if (activeTempFocusItem != null && selectedTab != FocusTab.DONE_AND_ARCHIVED) {
+            activeTempFocusItem
+        } else if (selectedTab == FocusTab.TODAY_AND_OVERDUE) {
             displayed.firstOrNull { it.task.isPinned || it.task.weight >= 90 }
         } else null
     }
@@ -515,7 +558,10 @@ private fun ListSectionContent(
         }
     }
 
-    val hasFocus = focusedTaskId != null && displayed.any { it.task.id == focusedTaskId }
+    val hasManualFocus = focusedTaskId != null && (
+        spotlightItem?.task?.id == focusedTaskId || remainingTicketList.any { it.task.id == focusedTaskId }
+    )
+    val hasFocus = hasManualFocus
 
     LazyColumn(
         state = listState,
@@ -629,15 +675,18 @@ private fun ListSectionContent(
             }
         }
 
-        // 5. 金属拉丝焦点卡（纳入同一套互斥景深聚焦体系）
+        // 5. 温润喷砂磨砂金属焦点卡（第一要务无条件独占，纳入统一互斥景深聚焦体系）
         if (spotlightItem != null) {
             item(key = "spotlight_${spotlightItem.task.id}") {
                 val isSpotFocused = focusedTaskId == spotlightItem.task.id
+                val isSpotTempFocus = isTempFocusActive && activeTempFocusItem?.task?.id == spotlightItem.task.id
                 MetallicSpotlightTaskCard(
                     item = spotlightItem,
                     timezone = settings.timezone,
                     isFocused = isSpotFocused,
-                    isDimmed = hasFocus && !isSpotFocused,
+                    isDimmed = hasManualFocus && !isSpotFocused,
+                    isTempFocusMode = isSpotTempFocus,
+                    tempFocusRemainingMinutes = tempFocusRemainingMinutes,
                     slot2Action = settings.cardSlot2,
                     slot3Action = settings.cardSlot3,
                     onToggleFocus = { onToggleFocus(spotlightItem.task.id) },
@@ -652,13 +701,15 @@ private fun ListSectionContent(
                         onExecuteCustomAction(spotlightItem, action)
                     },
                     onToggleSubStep = onToggleSubStep,
+                    onChangeTempFocusMinutes = { min -> onActivateTempFocus(spotlightItem.task.id, min) },
+                    onClearTempFocus = onClearTempFocus,
                     modifier = Modifier.animateItem(placementSpec = spring(0.82f, 380f))
                 )
             }
         }
 
         // 6. 精工细齿无缝纸票列表
-        if (displayed.isEmpty()) {
+        if (displayed.isEmpty() && spotlightItem == null) {
             item(key = "empty_list") {
                 ObsidianCard(
                     modifier = Modifier
@@ -699,14 +750,20 @@ private fun ListSectionContent(
         } else {
             items(remainingTicketList, key = { it.task.id }) { item ->
                 val isItemFocused = focusedTaskId == item.task.id
+                val isItemDimmed = when {
+                    hasManualFocus -> !isItemFocused
+                    isTempFocusActive -> true
+                    else -> false
+                }
                 CustomizableTaskTicketCard(
                     item = item,
                     timezone = settings.timezone,
                     isFocused = isItemFocused,
-                    isDimmed = hasFocus && !isItemFocused,
+                    isDimmed = isItemDimmed,
                     slot2Action = settings.cardSlot2,
                     slot3Action = settings.cardSlot3,
                     onToggleFocus = { onToggleFocus(item.task.id) },
+                    onDoubleTapTempFocus = { onActivateTempFocus(item.task.id, null) },
                     onClick = { onOpenTaskDetail(item.task.id) },
                     onDone = { onMarkDone(item.task.id) },
                     onExecuteCustomAction = { action -> onExecuteCustomAction(item, action) },
@@ -736,6 +793,7 @@ private fun CalendarSectionContent(
     onMarkDone: (Long) -> Unit,
     onExecuteCustomAction: (TaskWithSubSteps, CardQuickAction) -> Unit,
     onToggleSubStep: (SubStepEntity) -> Unit,
+    onActivateTempFocus: (Long, Int?) -> Unit,
     onReopenTask: (Long) -> Unit,
     onDeleteTask: (Long) -> Unit
 ) {
@@ -947,6 +1005,7 @@ private fun CalendarSectionContent(
                     slot2Action = settings.cardSlot2,
                     slot3Action = settings.cardSlot3,
                     onToggleFocus = { onToggleFocus(item.task.id) },
+                    onDoubleTapTempFocus = { onActivateTempFocus(item.task.id, null) },
                     onClick = { onOpenTaskDetail(item.task.id) },
                     onDone = { onMarkDone(item.task.id) },
                     onExecuteCustomAction = { action -> onExecuteCustomAction(item, action) },
@@ -1072,8 +1131,9 @@ private fun QuickPickTimeDialog(
 @Composable
 private fun ManualTaskDialog(
     timezone: String,
+    defaultTempFocusMinutes: Int,
     onDismiss: () -> Unit,
-    onConfirm: (String, String, String, Int, String, String, String, String) -> Unit
+    onConfirm: (String, String, String, Int, String, String, String, String, Boolean) -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
     val defaultRemind = remember(timezone) {
@@ -1087,6 +1147,7 @@ private fun ManualTaskDialog(
     var dueTime by remember { mutableStateOf("") }
     var tagsText by remember { mutableStateOf("") }
     var recurrence by remember { mutableStateOf(RecurrenceRule.NONE) }
+    var setAsTopPriority by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1160,6 +1221,12 @@ private fun ManualTaskDialog(
                     maxLines = 4,
                     modifier = Modifier.fillMaxWidth()
                 )
+                BorderlessFilterItem(
+                    label = if (setAsTopPriority) "★ 设为当前第一要务（${defaultTempFocusMinutes}m后复催，其余暂静默）"
+                    else "设为当前第一要务（暂管此项）",
+                    selected = setAsTopPriority,
+                    onClick = { setAsTopPriority = !setAsTopPriority }
+                )
             }
         },
         confirmButton = {
@@ -1176,7 +1243,8 @@ private fun ManualTaskDialog(
                         remindTime.trim(),
                         dueTime.trim(),
                         tagsText.trim(),
-                        recurrence
+                        recurrence,
+                        setAsTopPriority
                     )
                 }
             ) { Text("创建", fontWeight = FontWeight.Bold) }

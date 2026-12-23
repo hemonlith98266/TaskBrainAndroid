@@ -34,6 +34,12 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 when (actionType) {
                     NotificationHelper.ACTION_DONE -> {
                         val result = app.taskRepository.markTaskDone(taskId, settings.timezone)
+                        if (settings.tempFocusTaskId == taskId) {
+                            app.settingsRepository.clearTempFocus()
+                            app.reminderScheduler.cancelTempFocus()
+                            val cleared = app.settingsRepository.getCurrentSettings()
+                            app.reminderScheduler.rescheduleAllTodo(app.database.taskDao().getAllTodoTasks(), cleared)
+                        }
                         if (result.wasUpdated && result.nextRemindMillis != null) {
                             app.notificationHelper.showRecurringDoneFeedback(
                                 completedTaskId = taskId,

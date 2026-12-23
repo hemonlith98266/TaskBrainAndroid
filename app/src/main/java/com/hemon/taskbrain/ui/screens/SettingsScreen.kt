@@ -125,6 +125,7 @@ fun SettingsScreen(
     onSetAutoSaveAfterAi: (Boolean) -> Unit,
     onUpdateTimezone: (String) -> Unit,
     onUpdateNagInterval: (Int) -> Unit,
+    onUpdateTempFocusDefaultMinutes: (Int) -> Unit,
     onSetQuietHoursForNag: (Boolean) -> Unit,
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit
@@ -565,6 +566,33 @@ fun SettingsScreen(
                                             style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                             color = if (selected) tokens.accentBlue else tokens.textPrimary,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Text("第一要务默认复催时长（双击临时置顶）", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(5, 10, 15, 20, 30).forEach { minutes ->
+                                val selected = settings.tempFocusDefaultMinutes == minutes
+                                Surface(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .bounceClick { onUpdateTempFocusDefaultMinutes(minutes) },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (selected) tokens.semanticWarning.copy(alpha = 0.18f) else tokens.surfaceSubtle,
+                                    border = BorderStroke(0.75.dp, if (selected) tokens.semanticWarning else tokens.rimBorder),
+                                    tonalElevation = 0.dp
+                                ) {
+                                    Box(modifier = Modifier.padding(vertical = 9.dp), contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = "${minutes}m",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) tokens.semanticWarning else tokens.textPrimary,
                                             maxLines = 1,
                                             softWrap = false
                                         )
