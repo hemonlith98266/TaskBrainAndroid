@@ -327,7 +327,8 @@ class MainActivity : ComponentActivity() {
                                     importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                                 },
                                 onCheckAppUpdate = viewModel::checkAppUpdate,
-                                onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate
+                                onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
+                                onUpdateGithubToken = viewModel::updateGithubToken
                             )
                         }
                     }

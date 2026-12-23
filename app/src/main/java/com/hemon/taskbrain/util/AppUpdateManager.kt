@@ -27,14 +27,15 @@ data class AppUpdateInfo(
     val remoteVersionCode: Int,
     val releaseNotes: String,
     val apkDownloadUrl: String,
+    val apkApiAssetUrl: String = "",
     val htmlUrl: String,
     val hasUpdate: Boolean
 )
 
 /**
  * GitHub 仓库版本检测与本机 APK 下载安装管理器
- * - 通过 GitHub Releases API 检测最新版本
- * - 支持直连 + 镜像加速双通道下载，带实时进度回调
+ * - 兼容公开仓库（零配置）与私有仓库（本机配置只读 GitHub Token）
+ * - 公开仓库支持直连 + 加速镜像双通道；私有仓库采用 Asset API 302 预签名流式下载
  * - 通过 FileProvider 调起系统安装器完成本机原地升级
  */
 object AppUpdateManager {
@@ -52,18 +53,35 @@ object AppUpdateManager {
         .followRedirects(true)
         .build()
 
-    /** 检测 GitHub 最新 Release 版本 */
-    suspend fun checkLatestRelease(): Result<AppUpdateInfo> = withContext(Dispatchers.IO) {
+    private val noRedirectClient = OkHttpClient.Builder()
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .build()
+
+    /** 检测 GitHub 最新 Release 版本（私有仓库需传 githubToken） */
+    suspend fun checkLatestRelease(githubToken: String = ""): Result<AppUpdateInfo> = withContext(Dispatchers.IO) {
         runCatching {
-            val req = Request.Builder()
+            val token = githubToken.trim()
+            val reqBuilder = Request.Builder()
                 .url(LATEST_RELEASE_API)
                 .header("Accept", "application/vnd.github+json")
                 .header("User-Agent", "DingDongJi/${BuildConfig.VERSION_NAME}")
-                .build()
+            if (token.isNotEmpty()) {
+                reqBuilder.header("Authorization", "Bearer $token")
+            }
 
-            client.newCall(req).execute().use { resp ->
+            client.newCall(reqBuilder.build()).execute().use { resp ->
                 if (resp.code == 404) {
-                    throw IllegalStateException("仓库尚未发布 Release 版本，请等待本次云端构建完成")
+                    val hint = if (token.isEmpty()) {
+                        "未找到 Release（404）：你的仓库是私有仓库，请在下方填入 GitHub 只读 Token，或将仓库改为 Public 公开"
+                    } else {
+                        "未找到 Release（404）：请确认 Token 拥有该仓库 Contents 只读权限，且 Releases 中已有发布版本"
+                    }
+                    throw IllegalStateException(hint)
+                }
+                if (resp.code == 401 || resp.code == 403) {
+                    throw IllegalStateException("GitHub 鉴权失败（HTTP ${resp.code}），请检查 Token 是否有效")
                 }
                 if (!resp.isSuccessful) {
                     throw IllegalStateException("检查更新失败（HTTP ${resp.code}）")
@@ -82,12 +100,13 @@ object AppUpdateManager {
                     name.endsWith(".apk", ignoreCase = true)
                 }?.jsonObject
                 val apkUrl = apkAsset?.get("browser_download_url")?.jsonPrimitive?.contentOrNull.orEmpty()
+                val apkApiUrl = apkAsset?.get("url")?.jsonPrimitive?.contentOrNull.orEmpty()
 
                 val remoteCode = parseRemoteVersionCode(versionName, notes)
                 val hasUpdate = if (remoteCode > 0) {
                     remoteCode > BuildConfig.VERSION_CODE
                 } else {
-                    versionName != BuildConfig.VERSION_NAME && apkUrl.isNotBlank()
+                    versionName != BuildConfig.VERSION_NAME && (apkUrl.isNotBlank() || apkApiUrl.isNotBlank())
                 }
 
                 AppUpdateInfo(
@@ -96,6 +115,7 @@ object AppUpdateManager {
                     remoteVersionCode = remoteCode,
                     releaseNotes = notes,
                     apkDownloadUrl = apkUrl,
+                    apkApiAssetUrl = apkApiUrl,
                     htmlUrl = htmlUrl,
                     hasUpdate = hasUpdate
                 )
@@ -103,19 +123,35 @@ object AppUpdateManager {
         }
     }
 
-    /** 流式下载 APK 到私有缓存目录（直连失败自动切加速镜像） */
+    /** 流式下载 APK 到私有缓存目录（私有仓库走 Asset API 预签名直链，公开仓库支持镜像兜底） */
     suspend fun downloadApk(
         context: Context,
-        downloadUrl: String,
+        info: AppUpdateInfo,
+        githubToken: String = "",
         onProgress: (Float) -> Unit
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
-            if (downloadUrl.isBlank()) throw IllegalStateException("该版本未附带 APK 安装包")
+            val token = githubToken.trim()
             val dir = File(context.cacheDir, "updates").apply { mkdirs() }
             val target = File(dir, "dingdongji_update.apk")
             if (target.exists()) target.delete()
 
-            val candidates = listOf(downloadUrl, MIRROR_PREFIX + downloadUrl)
+            // 私有仓库：先通过 Asset API 获取不带鉴权的 S3 预签名临时下载 URL
+            val candidates = mutableListOf<String>()
+            if (token.isNotEmpty() && info.apkApiAssetUrl.isNotBlank()) {
+                val signedUrl = resolvePrivateAssetSignedUrl(info.apkApiAssetUrl, token)
+                if (!signedUrl.isNullOrBlank()) {
+                    candidates.add(signedUrl)
+                }
+            }
+            if (info.apkDownloadUrl.isNotBlank()) {
+                candidates.add(info.apkDownloadUrl)
+                if (token.isEmpty()) {
+                    candidates.add(MIRROR_PREFIX + info.apkDownloadUrl)
+                }
+            }
+            if (candidates.isEmpty()) throw IllegalStateException("该版本未附带 APK 安装包")
+
             var lastError: Throwable? = null
             for (url in candidates) {
                 val ok = runCatching {
@@ -154,6 +190,20 @@ object AppUpdateManager {
             }
             throw (lastError ?: IllegalStateException("下载失败，请检查网络连接"))
         }
+    }
+
+    private fun resolvePrivateAssetSignedUrl(assetApiUrl: String, token: String): String? {
+        return runCatching {
+            val req = Request.Builder()
+                .url(assetApiUrl)
+                .header("Accept", "application/octet-stream")
+                .header("Authorization", "Bearer $token")
+                .header("User-Agent", "DingDongJi/${BuildConfig.VERSION_NAME}")
+                .build()
+            noRedirectClient.newCall(req).execute().use { resp ->
+                if (resp.code in 300..399) resp.header("Location") else null
+            }
+        }.getOrNull()
     }
 
     /** 调起系统安装器安装已下载的 APK；未开启未知来源权限时先跳转授权 */

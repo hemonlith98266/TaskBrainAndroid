@@ -230,7 +230,7 @@ fun ManualTaskSheet(
                             onValueChange = { title = it },
                             label = "锁屏短标题",
                             required = true,
-                            placeholder = "例如：给德国总部发月度对账单",
+                            placeholder = "例如：提交本月报销单",
                             textStyle = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.SemiBold,
                                 color = tokens.textPrimary

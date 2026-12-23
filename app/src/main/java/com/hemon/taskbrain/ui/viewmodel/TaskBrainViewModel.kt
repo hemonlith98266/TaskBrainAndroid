@@ -492,8 +492,9 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     fun checkAppUpdate() {
         if (_updateState.value.isChecking || _updateState.value.isDownloading) return
         viewModelScope.launch {
+            val token = settingsRepo.getCurrentSettings().githubToken
             _updateState.update { it.copy(isChecking = true, statusMessage = "正在连接 GitHub 检查最新版本...") }
-            AppUpdateManager.checkLatestRelease().fold(
+            AppUpdateManager.checkLatestRelease(token).fold(
                 onSuccess = { info ->
                     val msg = if (info.hasUpdate) {
                         "发现新版本 ${info.tagName}，点击下方按钮即可本机升级"
@@ -518,15 +519,24 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    /** 保存私有仓库只读 GitHub Token */
+    fun updateGithubToken(token: String) {
+        viewModelScope.launch {
+            settingsRepo.updateGithubToken(token)
+            emitToast(if (token.isBlank()) "已清空 GitHub Token" else "GitHub Token 已保存（仅存本机）")
+        }
+    }
+
     /** 下载最新 APK 并调起系统安装器完成本机更新 */
     fun downloadAndInstallUpdate() {
         val info = _updateState.value.info ?: return
         if (_updateState.value.isDownloading) return
         viewModelScope.launch {
+            val token = settingsRepo.getCurrentSettings().githubToken
             _updateState.update {
                 it.copy(isDownloading = true, downloadProgress = 0f, statusMessage = "正在下载 ${info.tagName} 安装包...")
             }
-            AppUpdateManager.downloadApk(app, info.apkDownloadUrl) { progress ->
+            AppUpdateManager.downloadApk(app, info, token) { progress ->
                 _updateState.update { it.copy(downloadProgress = progress) }
             }.fold(
                 onSuccess = { apkFile ->

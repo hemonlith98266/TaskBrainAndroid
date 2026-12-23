@@ -175,7 +175,8 @@ data class SettingsState(
     val tempFocusTaskId: Long? = null,
     val tempFocusUntilMillis: Long = 0L,
     val tempFocusDefaultMinutes: Int = 10,
-    val customTags: List<String> = DEFAULT_CUSTOM_TAGS
+    val customTags: List<String> = DEFAULT_CUSTOM_TAGS,
+    val githubToken: String = ""
 ) {
     companion object {
         val DEFAULT_CUSTOM_TAGS = listOf("工作", "生活", "财务", "学习")
@@ -224,6 +225,7 @@ class SettingsRepository(private val context: Context) {
         val TEMP_FOCUS_UNTIL_MILLIS = longPreferencesKey("temp_focus_until_millis")
         val TEMP_FOCUS_DEFAULT_MINUTES = intPreferencesKey("temp_focus_default_minutes")
         val CUSTOM_TAGS = stringPreferencesKey("custom_tags")
+        val GITHUB_TOKEN = stringPreferencesKey("github_token")
     }
 
     val settingsFlow: Flow<SettingsState> = context.settingsDataStore.data.map { prefs ->
@@ -250,7 +252,8 @@ class SettingsRepository(private val context: Context) {
             tempFocusDefaultMinutes = (prefs[Keys.TEMP_FOCUS_DEFAULT_MINUTES] ?: 10).coerceIn(5, 120),
             customTags = prefs[Keys.CUSTOM_TAGS]?.let { raw ->
                 raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
-            } ?: SettingsState.DEFAULT_CUSTOM_TAGS
+            } ?: SettingsState.DEFAULT_CUSTOM_TAGS,
+            githubToken = prefs[Keys.GITHUB_TOKEN] ?: ""
         )
     }
 
@@ -307,6 +310,11 @@ class SettingsRepository(private val context: Context) {
     /** 切换提醒音效模式（支持多种提示音与仅震动静音） */
     suspend fun setReminderSoundMode(mode: ReminderSoundMode) {
         context.settingsDataStore.edit { it[Keys.REMINDER_SOUND_MODE] = mode.id }
+    }
+
+    /** 保存私有仓库在线更新用的只读 GitHub Token（仅存本机） */
+    suspend fun updateGithubToken(token: String) {
+        context.settingsDataStore.edit { it[Keys.GITHUB_TOKEN] = token.trim() }
     }
 
     suspend fun setThemeMode(mode: ThemeMode) {

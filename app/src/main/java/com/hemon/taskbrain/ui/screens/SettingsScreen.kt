@@ -141,7 +141,8 @@ fun SettingsScreen(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onCheckAppUpdate: () -> Unit,
-    onDownloadAndInstallUpdate: () -> Unit
+    onDownloadAndInstallUpdate: () -> Unit,
+    onUpdateGithubToken: (String) -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
     val context = LocalContext.current
@@ -152,6 +153,7 @@ fun SettingsScreen(
     var model by remember(settings.providerId, settings.model) { mutableStateOf(settings.model) }
     var apiKey by remember(settings.apiKey) { mutableStateOf(settings.apiKey) }
     var showApiKey by remember { mutableStateOf(false) }
+    var githubTokenInput by remember(settings.githubToken) { mutableStateOf(settings.githubToken) }
     var timezoneInput by remember(settings.timezone) { mutableStateOf(settings.timezone) }
 
     // 正在配置的槽位（2 或 3，null 表示关闭弹窗）
@@ -881,8 +883,37 @@ fun SettingsScreen(
                             icon = Icons.Default.SystemUpdate,
                             tint = tokens.accentBlue,
                             title = "版本与在线更新",
-                            subtitle = "当前版本 v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) · 对接 GitHub 仓库"
+                            subtitle = "当前版本 v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) · 对接 GitHub Releases"
                         )
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            ObsidianTextField(
+                                value = githubTokenInput,
+                                onValueChange = { githubTokenInput = it },
+                                label = "GitHub Token（私有仓库必填，公开留空）",
+                                visualTransformation = PasswordVisualTransformation(),
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                modifier = Modifier.bounceClick { onUpdateGithubToken(githubTokenInput) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = tokens.accentBlue.copy(alpha = 0.16f),
+                                border = BorderStroke(0.75.dp, tokens.accentBlue.copy(alpha = 0.4f)),
+                                tonalElevation = 0.dp
+                            ) {
+                                Text(
+                                    text = "保存",
+                                    color = tokens.accentBlue,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 16.dp)
+                                )
+                            }
+                        }
 
                         updateState.statusMessage?.let { msg ->
                             val highlight = updateState.info?.hasUpdate == true
