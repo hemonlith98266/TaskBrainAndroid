@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.hemon.taskbrain.util.QuietHoursConfig
 import com.hemon.taskbrain.util.TimeUtils
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -168,6 +169,9 @@ data class SettingsState(
     val quietHoursForNag: Boolean = true,
     val quietStartMinutes: Int = 23 * 60,
     val quietEndMinutes: Int = 8 * 60 + 30,
+    val weekendQuietStartMinutes: Int = 0,
+    val weekendQuietEndMinutes: Int = 10 * 60,
+    val customHolidays: List<String> = emptyList(),
     val reminderSoundMode: ReminderSoundMode = ReminderSoundMode.MARIMBA,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val cardSlot2: CardQuickAction = CardQuickAction.SNOOZE_30M,
@@ -189,6 +193,22 @@ data class SettingsState(
 
     val quietEndLabel: String
         get() = formatMinutesOfDay(quietEndMinutes)
+
+    val weekendQuietStartLabel: String
+        get() = formatMinutesOfDay(weekendQuietStartMinutes)
+
+    val weekendQuietEndLabel: String
+        get() = formatMinutesOfDay(weekendQuietEndMinutes)
+
+    val quietHoursConfig: QuietHoursConfig
+        get() = QuietHoursConfig(
+            enabled = quietHoursForNag,
+            weekdayStartMinutes = quietStartMinutes,
+            weekdayEndMinutes = quietEndMinutes,
+            weekendStartMinutes = weekendQuietStartMinutes,
+            weekendEndMinutes = weekendQuietEndMinutes,
+            holidayDates = customHolidays.toSet()
+        )
 
     /** 当前是否处于有效的「第一要务临时专心」窗口内 */
     fun hasActiveTempFocus(nowMillis: Long = System.currentTimeMillis()): Boolean =
@@ -217,6 +237,9 @@ class SettingsRepository(private val context: Context) {
         val QUIET_HOURS_FOR_NAG = booleanPreferencesKey("quiet_hours_for_nag")
         val QUIET_START_MINUTES = intPreferencesKey("quiet_start_minutes")
         val QUIET_END_MINUTES = intPreferencesKey("quiet_end_minutes")
+        val WEEKEND_QUIET_START_MINUTES = intPreferencesKey("weekend_quiet_start_minutes")
+        val WEEKEND_QUIET_END_MINUTES = intPreferencesKey("weekend_quiet_end_minutes")
+        val CUSTOM_HOLIDAYS = stringPreferencesKey("custom_holidays")
         val REMINDER_SOUND_MODE = stringPreferencesKey("reminder_sound_mode")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val CARD_SLOT_2 = stringPreferencesKey("card_slot_2")
@@ -243,6 +266,14 @@ class SettingsRepository(private val context: Context) {
             quietHoursForNag = prefs[Keys.QUIET_HOURS_FOR_NAG] ?: true,
             quietStartMinutes = (prefs[Keys.QUIET_START_MINUTES] ?: (23 * 60)).coerceIn(0, 23 * 60 + 59),
             quietEndMinutes = (prefs[Keys.QUIET_END_MINUTES] ?: (8 * 60 + 30)).coerceIn(0, 23 * 60 + 59),
+            weekendQuietStartMinutes = (prefs[Keys.WEEKEND_QUIET_START_MINUTES] ?: 0).coerceIn(0, 23 * 60 + 59),
+            weekendQuietEndMinutes = (prefs[Keys.WEEKEND_QUIET_END_MINUTES] ?: (10 * 60)).coerceIn(0, 23 * 60 + 59),
+            customHolidays = prefs[Keys.CUSTOM_HOLIDAYS]?.split(",")
+                ?.map { it.trim() }
+                ?.filter { it.matches(Regex("""\d{4}-\d{2}-\d{2}""")) }
+                ?.distinct()
+                ?.sorted()
+                ?: emptyList(),
             reminderSoundMode = ReminderSoundMode.fromId(prefs[Keys.REMINDER_SOUND_MODE]),
             themeMode = ThemeMode.fromId(prefs[Keys.THEME_MODE]),
             cardSlot2 = CardQuickAction.fromId(prefs[Keys.CARD_SLOT_2], CardQuickAction.SNOOZE_30M),
@@ -299,11 +330,44 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { it[Keys.QUIET_HOURS_FOR_NAG] = enabled }
     }
 
-    /** 更新用户自定义的夜间免打扰起止时刻（以当天 00:00 起的分钟数存储） */
+    /** 更新用户自定义的工作日夜间免打扰起止时刻 */
     suspend fun updateQuietHoursWindow(startMinutes: Int, endMinutes: Int) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.QUIET_START_MINUTES] = startMinutes.coerceIn(0, 23 * 60 + 59)
             prefs[Keys.QUIET_END_MINUTES] = endMinutes.coerceIn(0, 23 * 60 + 59)
+        }
+    }
+
+    /** 更新用户自定义的周末/节假日夜间免打扰起止时刻 */
+    suspend fun updateWeekendQuietHoursWindow(startMinutes: Int, endMinutes: Int) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.WEEKEND_QUIET_START_MINUTES] = startMinutes.coerceIn(0, 23 * 60 + 59)
+            prefs[Keys.WEEKEND_QUIET_END_MINUTES] = endMinutes.coerceIn(0, 23 * 60 + 59)
+        }
+    }
+
+    /** 手动添加自定义节假日（YYYY-MM-DD） */
+    suspend fun addCustomHoliday(isoDate: String) {
+        val clean = isoDate.trim()
+        if (!clean.matches(Regex("""\d{4}-\d{2}-\d{2}"""))) return
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_HOLIDAYS]?.split(",")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                .orEmpty()
+            val updated = (current + clean).distinct().sorted().take(60)
+            prefs[Keys.CUSTOM_HOLIDAYS] = updated.joinToString(",")
+        }
+    }
+
+    /** 删除自定义节假日 */
+    suspend fun removeCustomHoliday(isoDate: String) {
+        context.settingsDataStore.edit { prefs ->
+            val current = prefs[Keys.CUSTOM_HOLIDAYS]?.split(",")
+                ?.map { it.trim() }
+                ?.filter { it.isNotEmpty() }
+                .orEmpty()
+            prefs[Keys.CUSTOM_HOLIDAYS] = current.filterNot { it == isoDate.trim() }.joinToString(",")
         }
     }
 

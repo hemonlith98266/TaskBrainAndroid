@@ -247,6 +247,10 @@ class MainActivity : ComponentActivity() {
                                 onToggleTag = viewModel::toggleTagFilter,
                                 onAddCustomTag = viewModel::addCustomTag,
                                 onRemoveCustomTag = { viewModel.removeCustomTag(it) },
+                                onToggleHoliday = { iso ->
+                                    if (iso in settings.customHolidays) viewModel.removeCustomHoliday(iso)
+                                    else viewModel.addCustomHoliday(iso)
+                                },
                                 onToggleSearch = viewModel::toggleSearchActive,
                                 onSearchQueryChange = viewModel::updateSearchQuery,
                                 onOpenSettings = { currentRoute = AppRoute.Settings },
@@ -259,6 +263,9 @@ class MainActivity : ComponentActivity() {
                                 onClearTempFocus = { viewModel.clearTempFocus() },
                                 onReopenTask = viewModel::reopenTask,
                                 onDeleteTask = viewModel::deleteTask,
+                                onDeleteTasks = viewModel::deleteTasks,
+                                onArchiveAllDone = viewModel::archiveAllDoneTasks,
+                                onClearDoneAndArchived = viewModel::clearDoneAndArchivedTasks,
                                 onArchiveOverdueLowPriority = viewModel::archiveOverdueLowPriority,
                                 onCreateManualTask = viewModel::createManualTask,
                                 onCaptureTextChange = viewModel::updateCaptureText,
@@ -318,6 +325,9 @@ class MainActivity : ComponentActivity() {
                                 onUpdateTempFocusDefaultMinutes = viewModel::updateTempFocusDefaultMinutes,
                                 onSetQuietHoursForNag = viewModel::setQuietHoursForNag,
                                 onUpdateQuietHoursWindow = viewModel::updateQuietHoursWindow,
+                                onUpdateWeekendQuietHoursWindow = viewModel::updateWeekendQuietHoursWindow,
+                                onAddCustomHoliday = viewModel::addCustomHoliday,
+                                onRemoveCustomHoliday = viewModel::removeCustomHoliday,
                                 onSetReminderSoundMode = viewModel::setReminderSoundMode,
                                 onPreviewReminderSound = viewModel::previewReminderSound,
                                 onExportBackup = {

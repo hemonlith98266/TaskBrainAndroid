@@ -24,6 +24,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Checklist
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Tag
@@ -68,6 +69,7 @@ fun TagManageSheet(
     onSelectTag: (String?) -> Unit,
     onAddCustomTag: (String) -> Unit,
     onRemoveTag: (String) -> Unit,
+    onEnterMultiSelect: () -> Unit,
     onOpenArchiveOverdue: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -272,6 +274,45 @@ fun TagManageSheet(
             }
 
             HorizontalDivider(thickness = 0.75.dp, color = tokens.rimBorder)
+
+            // 批量多选删除入口
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .bounceClick {
+                        onDismiss()
+                        onEnterMultiSelect()
+                    },
+                shape = RoundedCornerShape(16.dp),
+                color = tokens.surfaceCard,
+                border = BorderStroke(0.75.dp, tokens.rimBorder)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Checklist,
+                        contentDescription = null,
+                        tint = tokens.accentBlue,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "批量多选删除",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tokens.textPrimary
+                        )
+                        Text(
+                            text = "勾选多条备忘一键删除（也可在首页长按任意卡片进入）",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary
+                        )
+                    }
+                }
+            }
 
             // 顺手收纳「清理过期低优备忘」入口，释放主栏空间
             Surface(

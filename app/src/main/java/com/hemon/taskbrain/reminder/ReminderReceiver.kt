@@ -54,20 +54,9 @@ class ReminderReceiver : BroadcastReceiver() {
                     return@launch
                 }
 
-                // 夜间免打扰：落入用户设定的免打扰时段内，不亮屏、不弹通知、不响铃不震动，自动顺延至结束时刻准点补发
-                if (settings.quietHoursForNag && TimeUtils.isInQuietHours(
-                        millis = now,
-                        zoneIdStr = settings.timezone,
-                        quietStartMinutes = settings.quietStartMinutes,
-                        quietEndMinutes = settings.quietEndMinutes
-                    )
-                ) {
-                    val resumeAt = TimeUtils.nextQuietEndMillis(
-                        nowMillis = now,
-                        zoneIdStr = settings.timezone,
-                        quietStartMinutes = settings.quietStartMinutes,
-                        quietEndMinutes = settings.quietEndMinutes
-                    )
+                // 夜间免打扰：落入工作日或周末/节假日免打扰时段内，不亮屏、不弹通知、不响铃不震动，自动顺延至结束时刻准点补发
+                if (TimeUtils.isInQuietHours(now, settings.timezone, settings.quietHoursConfig)) {
+                    val resumeAt = TimeUtils.nextQuietEndMillis(now, settings.timezone, settings.quietHoursConfig)
                     app.reminderScheduler.scheduleTask(taskId, resumeAt)
                     return@launch
                 }
@@ -95,10 +84,8 @@ class ReminderReceiver : BroadcastReceiver() {
                 val nextNagMillis = TimeUtils.computeNextNagTime(
                     nowMillis = now,
                     intervalMinutes = settings.nagIntervalMinutes,
-                    quietHoursEnabled = settings.quietHoursForNag,
-                    zoneIdStr = settings.timezone,
-                    quietStartMinutes = settings.quietStartMinutes,
-                    quietEndMinutes = settings.quietEndMinutes
+                    quietConfig = settings.quietHoursConfig,
+                    zoneIdStr = settings.timezone
                 )
                 app.reminderScheduler.scheduleTask(taskId, nextNagMillis)
             } finally {

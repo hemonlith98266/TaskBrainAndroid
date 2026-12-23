@@ -14,6 +14,18 @@ import java.util.Locale
 import kotlin.math.abs
 
 /**
+ * 夜间免打扰配置（区分工作日与周末/手动节假日）
+ */
+data class QuietHoursConfig(
+    val enabled: Boolean = true,
+    val weekdayStartMinutes: Int = 23 * 60,
+    val weekdayEndMinutes: Int = 8 * 60 + 30,
+    val weekendStartMinutes: Int = 0,
+    val weekendEndMinutes: Int = 10 * 60,
+    val holidayDates: Set<String> = emptySet()
+)
+
+/**
  * 时区、周期锚点与提醒时间计算工具类
  * 默认时区为 Europe/Belgrade，自动适配冬夏令时。
  */
@@ -179,7 +191,8 @@ object TimeUtils {
         rule: String,
         anchorDay: Int?,
         nowMillis: Long,
-        zoneIdStr: String
+        zoneIdStr: String,
+        holidayDates: Set<String> = emptySet()
     ): Long {
         val zone = safeZoneId(zoneIdStr)
         val baseZdt = Instant.ofEpochMilli(baseOccurrenceMillis).atZone(zone)
@@ -190,7 +203,7 @@ object TimeUtils {
             RecurrenceRule.DAILY -> baseZdt.plusDays(1)
             RecurrenceRule.WEEKDAYS -> {
                 var d = baseZdt.toLocalDate().plusDays(1)
-                while (d.dayOfWeek == DayOfWeek.SATURDAY || d.dayOfWeek == DayOfWeek.SUNDAY) {
+                while (isRestDay(d, holidayDates)) {
                     d = d.plusDays(1)
                 }
                 ZonedDateTime.of(d, wallTime, zone)
@@ -212,7 +225,7 @@ object TimeUtils {
                 RecurrenceRule.DAILY -> candidate.plusDays(1)
                 RecurrenceRule.WEEKDAYS -> {
                     var d = candidate.toLocalDate().plusDays(1)
-                    while (d.dayOfWeek == DayOfWeek.SATURDAY || d.dayOfWeek == DayOfWeek.SUNDAY) {
+                    while (isRestDay(d, holidayDates)) {
                         d = d.plusDays(1)
                     }
                     ZonedDateTime.of(d, wallTime, zone)
@@ -229,96 +242,95 @@ object TimeUtils {
         return candidate.toInstant().toEpochMilli()
     }
 
-    /** 判断指定时间戳是否落在用户设定的夜间免打扰区间内 */
+    /** 判断某日是否为休息日（周六、周日或用户手动添加的节假日 YYYY-MM-DD） */
+    fun isRestDay(date: LocalDate, holidayDates: Set<String>): Boolean {
+        return date.dayOfWeek == DayOfWeek.SATURDAY ||
+            date.dayOfWeek == DayOfWeek.SUNDAY ||
+            date.toString() in holidayDates
+    }
+
+    /** 判断指定时间戳是否落在夜间免打扰区间内（自动区分工作日与周末/节假日） */
     fun isInQuietHours(
         millis: Long,
         zoneIdStr: String,
-        quietStartMinutes: Int,
-        quietEndMinutes: Int
+        config: QuietHoursConfig
     ): Boolean {
-        if (quietStartMinutes == quietEndMinutes) return false
+        if (!config.enabled) return false
         val zone = safeZoneId(zoneIdStr)
-        val localTime = Instant.ofEpochMilli(millis).atZone(zone).toLocalTime()
-        val s = quietStartMinutes.coerceIn(0, 23 * 60 + 59)
-        val e = quietEndMinutes.coerceIn(0, 23 * 60 + 59)
-        val quietStart = LocalTime.of(s / 60, s % 60)
-        val quietEnd = LocalTime.of(e / 60, e % 60)
-        return if (quietStart.isAfter(quietEnd)) {
-            !localTime.isBefore(quietStart) || localTime.isBefore(quietEnd)
+        val zdt = Instant.ofEpochMilli(millis).atZone(zone)
+        val today = zdt.toLocalDate()
+        val time = zdt.toLocalTime()
+
+        val todayRest = isRestDay(today, config.holidayDates)
+        val todayStartMin = (if (todayRest) config.weekendStartMinutes else config.weekdayStartMinutes).coerceIn(0, 23 * 60 + 59)
+        val todayEndMin = (if (todayRest) config.weekendEndMinutes else config.weekdayEndMinutes).coerceIn(0, 23 * 60 + 59)
+        if (todayStartMin == todayEndMin) return false
+
+        val todayStart = LocalTime.of(todayStartMin / 60, todayStartMin % 60)
+        val todayEnd = LocalTime.of(todayEndMin / 60, todayEndMin % 60)
+
+        // 1) 同日区间（如 00:00 – 10:00）
+        if (!todayStart.isAfter(todayEnd)) {
+            if (!time.isBefore(todayStart) && time.isBefore(todayEnd)) return true
         } else {
-            !localTime.isBefore(quietStart) && localTime.isBefore(quietEnd)
+            // 2) 跨午夜区间的晚间段（如 >= 23:00）
+            if (!time.isBefore(todayStart)) return true
+            // 3) 跨午夜区间的清晨段（< 今天对应的结束时间）
+            if (time.isBefore(todayEnd)) return true
         }
+
+        // 4) 兼容前一天跨午夜进入今天清晨（如周五 23:00 开始 -> 周六 00:00..10:00）
+        val yesterday = today.minusDays(1)
+        val yRest = isRestDay(yesterday, config.holidayDates)
+        val yStartMin = (if (yRest) config.weekendStartMinutes else config.weekdayStartMinutes).coerceIn(0, 23 * 60 + 59)
+        val yEndMin = (if (yRest) config.weekendEndMinutes else config.weekdayEndMinutes).coerceIn(0, 23 * 60 + 59)
+        if (yStartMin > yEndMin && time.isBefore(todayEnd)) {
+            return true
+        }
+        return false
     }
 
-    /** 计算下一次夜间免打扰结束的精确时间戳 */
+    /** 计算下一次夜间免打扰结束的精确时间戳（按唤醒当天的工作日/周末节假日规则决定几点恢复） */
     fun nextQuietEndMillis(
         nowMillis: Long,
         zoneIdStr: String,
-        quietStartMinutes: Int,
-        quietEndMinutes: Int
+        config: QuietHoursConfig
     ): Long {
         val zone = safeZoneId(zoneIdStr)
-        val nowZdt = Instant.ofEpochMilli(nowMillis).atZone(zone)
-        val s = quietStartMinutes.coerceIn(0, 23 * 60 + 59)
-        val e = quietEndMinutes.coerceIn(0, 23 * 60 + 59)
-        val quietStart = LocalTime.of(s / 60, s % 60)
-        val quietEnd = LocalTime.of(e / 60, e % 60)
-        val targetDate = if (quietStart.isAfter(quietEnd) && !nowZdt.toLocalTime().isBefore(quietStart)) {
-            nowZdt.toLocalDate().plusDays(1)
+        val zdt = Instant.ofEpochMilli(nowMillis).atZone(zone)
+        val today = zdt.toLocalDate()
+        val time = zdt.toLocalTime()
+
+        val todayRest = isRestDay(today, config.holidayDates)
+        val todayEndMin = (if (todayRest) config.weekendEndMinutes else config.weekdayEndMinutes).coerceIn(0, 23 * 60 + 59)
+        val todayEnd = LocalTime.of(todayEndMin / 60, todayEndMin % 60)
+
+        return if (time.isBefore(todayEnd)) {
+            ZonedDateTime.of(today, todayEnd, zone).toInstant().toEpochMilli()
         } else {
-            nowZdt.toLocalDate()
+            val tomorrow = today.plusDays(1)
+            val tomorrowRest = isRestDay(tomorrow, config.holidayDates)
+            val tomorrowEndMin = (if (tomorrowRest) config.weekendEndMinutes else config.weekdayEndMinutes).coerceIn(0, 23 * 60 + 59)
+            val tomorrowEnd = LocalTime.of(tomorrowEndMin / 60, tomorrowEndMin % 60)
+            ZonedDateTime.of(tomorrow, tomorrowEnd, zone).toInstant().toEpochMilli()
         }
-        return ZonedDateTime.of(targetDate, quietEnd, zone).toInstant().toEpochMilli()
     }
 
     /**
-     * 计算自动复催的下一次触发时间：
-     * 开启夜间免打扰时，若目标时间落在用户设定的 [quietStartMinutes, quietEndMinutes) 区间内，
-     * 自动顺延至该免打扰时段结束时刻（quietEnd）准点恢复提醒（支持跨午夜与同日区间）。
+     * 计算自动复催的下一次触发时间（支持区分工作日与周末/节假日免打扰）
      */
     fun computeNextNagTime(
         nowMillis: Long,
         intervalMinutes: Int,
-        quietHoursEnabled: Boolean,
-        zoneIdStr: String,
-        quietStartMinutes: Int = 23 * 60,
-        quietEndMinutes: Int = 8 * 60 + 30
+        quietConfig: QuietHoursConfig,
+        zoneIdStr: String
     ): Long {
         val rawNextMillis = nowMillis + intervalMinutes.coerceAtLeast(1) * 60_000L
-        if (!quietHoursEnabled || quietStartMinutes == quietEndMinutes) return rawNextMillis
-
-        val zone = safeZoneId(zoneIdStr)
-        val candidate = Instant.ofEpochMilli(rawNextMillis).atZone(zone)
-        val localTime = candidate.toLocalTime()
-        val s = quietStartMinutes.coerceIn(0, 23 * 60 + 59)
-        val e = quietEndMinutes.coerceIn(0, 23 * 60 + 59)
-        val quietStart = LocalTime.of(s / 60, s % 60)
-        val quietEnd = LocalTime.of(e / 60, e % 60)
-
-        return if (quietStart.isAfter(quietEnd)) {
-            // 跨午夜免打扰（如 23:00 – 08:30）
-            when {
-                !localTime.isBefore(quietStart) -> {
-                    ZonedDateTime.of(candidate.toLocalDate().plusDays(1), quietEnd, zone)
-                        .toInstant()
-                        .toEpochMilli()
-                }
-                localTime.isBefore(quietEnd) -> {
-                    ZonedDateTime.of(candidate.toLocalDate(), quietEnd, zone)
-                        .toInstant()
-                        .toEpochMilli()
-                }
-                else -> rawNextMillis
-            }
+        if (!quietConfig.enabled) return rawNextMillis
+        return if (isInQuietHours(rawNextMillis, zoneIdStr, quietConfig)) {
+            nextQuietEndMillis(rawNextMillis, zoneIdStr, quietConfig)
         } else {
-            // 同日免打扰（如 01:00 – 08:00）
-            if (!localTime.isBefore(quietStart) && localTime.isBefore(quietEnd)) {
-                ZonedDateTime.of(candidate.toLocalDate(), quietEnd, zone)
-                    .toInstant()
-                    .toEpochMilli()
-            } else {
-                rawNextMillis
-            }
+            rawNextMillis
         }
     }
 

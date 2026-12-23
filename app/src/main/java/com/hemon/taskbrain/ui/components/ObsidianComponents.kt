@@ -634,6 +634,7 @@ fun MetallicSpotlightTaskCard(
     onToggleSubStep: (SubStepEntity) -> Unit,
     onChangeTempFocusMinutes: (Int) -> Unit,
     onClearTempFocus: () -> Unit,
+    onLongClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalTaskBrainTokens.current
@@ -693,101 +694,184 @@ fun MetallicSpotlightTaskCard(
     }
 
     val cardInteraction = remember { MutableInteractionSource() }
+    val density = LocalDensity.current
+    val scope = rememberCoroutineScope()
+    val swipeOffsetX = remember(task.id) { Animatable(0f) }
+    val swipeThresholdPx = with(density) { 104.dp.toPx() }
+    var isSwipingDone by remember(task.id) { mutableStateOf(false) }
+    var lastTapTimeMillis by remember(task.id) { mutableStateOf(0L) }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
             .zIndex(if (isFocused) 2f else 0f)
-            .graphicsLayer {
-                scaleX = focusScale
-                scaleY = focusScale
-                alpha = focusAlpha
-            }
-            .combinedClickable(
-                interactionSource = cardInteraction,
-                indication = null,
-                onClick = {
-                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    onToggleFocus()
-                },
-                onDoubleClick = if (isTempFocusMode) {
-                    {
-                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                        onClearTempFocus()
-                    }
-                } else null
-            )
-            .shadow(
-                elevation = if (isFocused || isTempFocusMode) 14.dp else if (tokens.isDark) 10.dp else 11.dp,
-                shape = RoundedCornerShape(22.dp),
-                ambientColor = tokens.shadowAmbient,
-                spotColor = tokens.shadowContact
-            )
-            .clip(RoundedCornerShape(22.dp))
-            .border(
-                width = 0.75.dp,
-                brush = Brush.verticalGradient(
-                    listOf(
-                        Color(0xFFFDF8F0).copy(alpha = if (isTempFocusMode) 0.28f else 0.20f),
-                        Color.White.copy(alpha = 0.05f),
-                        Color.Black.copy(alpha = 0.14f)
-                    )
-                ),
-                shape = RoundedCornerShape(22.dp)
-            )
-            .drawWithCache {
-                val bg = Brush.linearGradient(
-                    colors = baseGradient,
-                    start = Offset(0f, 0f),
-                    end = Offset(size.width * 0.85f, size.height)
-                )
-                // 宽幅温润绸缎漫射光晕（模拟喷砂阳极氧化铝/钛金属的丝绒漫反射）
-                val warmDiffuseGlow = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.0f to (if (isTempFocusMode) Color(0xFFFFEFE0) else Color(0xFFF7FAFF)).copy(alpha = 0.14f),
-                        0.52f to Color.White.copy(alpha = 0.04f),
-                        1.0f to Color.Transparent
-                    ),
-                    center = Offset(size.width * 0.22f, size.height * 0.14f),
-                    radius = size.width * 0.92f
-                )
-                val bottomVignette = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.0f to Color.Black.copy(alpha = 0.15f),
-                        1.0f to Color.Transparent
-                    ),
-                    center = Offset(size.width * 0.88f, size.height * 1.05f),
-                    radius = size.width * 0.75f
-                )
-                val topArc = Brush.horizontalGradient(
-                    listOf(
-                        Color.Transparent,
-                        Color(0xFFFFF8EE).copy(alpha = if (isFocused || isTempFocusMode) 0.34f else 0.24f),
-                        Color.Transparent
-                    )
-                )
-                onDrawBehind {
-                    drawRect(brush = bg)
-                    drawRect(brush = warmDiffuseGlow)
-                    drawRect(brush = bottomVignette)
-                    // 极细腻喷砂微颗粒肌理
-                    beadGrains.forEach { g ->
-                        val col = if (g[3] > 0.5f) Color(0xFFFFFBF5).copy(alpha = g[4]) else Color.Black.copy(alpha = g[4] * 0.85f)
-                        drawCircle(
-                            color = col,
-                            radius = g[2].dp.toPx(),
-                            center = Offset(g[0] * size.width, g[1] * size.height)
+    ) {
+        if (swipeOffsetX.value > 12f) {
+            Row(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(
+                        tokens.semanticGreen.copy(
+                            alpha = (swipeOffsetX.value / swipeThresholdPx).coerceIn(0.14f, 0.30f)
                         )
-                    }
-                    drawLine(
-                        brush = topArc,
-                        start = Offset(24.dp.toPx(), 0.75.dp.toPx()),
-                        end = Offset(size.width - 24.dp.toPx(), 0.75.dp.toPx()),
-                        strokeWidth = 0.85.dp.toPx()
+                    )
+                    .padding(start = 22.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(Icons.Default.Check, null, tint = tokens.semanticGreen, modifier = Modifier.size(18.dp))
+                Text(
+                    text = if (swipeOffsetX.value >= swipeThresholdPx) "松手完成" else "右滑完成",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = tokens.semanticGreen
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    translationX = swipeOffsetX.value
+                    rotationZ = (swipeOffsetX.value / 130f).coerceIn(0f, 3.2f)
+                    scaleX = focusScale
+                    scaleY = focusScale
+                    alpha = focusAlpha
+                }
+                .pointerInput(task.id, isSwipingDone) {
+                    detectHorizontalDragGestures(
+                        onDragEnd = {
+                            if (!isSwipingDone && swipeOffsetX.value >= swipeThresholdPx) {
+                                isSwipingDone = true
+                                val fb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                    HapticFeedbackConstants.CONFIRM
+                                } else {
+                                    HapticFeedbackConstants.LONG_PRESS
+                                }
+                                view.performHapticFeedback(fb)
+                                scope.launch {
+                                    swipeOffsetX.animateTo(560f, tween(200))
+                                    onDone()
+                                }
+                            } else {
+                                scope.launch {
+                                    swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 460f))
+                                }
+                            }
+                        },
+                        onDragCancel = {
+                            scope.launch {
+                                swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 460f))
+                            }
+                        },
+                        onHorizontalDrag = { _, dragAmount ->
+                            if (!isSwipingDone) {
+                                val next = (swipeOffsetX.value + dragAmount).coerceIn(0f, swipeThresholdPx * 1.45f)
+                                scope.launch { swipeOffsetX.snapTo(next) }
+                            }
+                        }
                     )
                 }
-            }
-            .padding(horizontal = 18.dp, vertical = 16.dp)
-    ) {
+                .combinedClickable(
+                    interactionSource = cardInteraction,
+                    indication = null,
+                    onClick = {
+                        // 0ms 瞬时响应，彻底消除系统 onDoubleClick 导致的 300ms 展开/收起延迟
+                        val nowTap = System.currentTimeMillis()
+                        if (isTempFocusMode && nowTap - lastTapTimeMillis <= 260L) {
+                            lastTapTimeMillis = 0L
+                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            if (isFocused) onToggleFocus()
+                            onClearTempFocus()
+                        } else {
+                            lastTapTimeMillis = nowTap
+                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            onToggleFocus()
+                        }
+                    },
+                    onDoubleClick = null,
+                    onLongClick = onLongClick?.let { cb ->
+                        {
+                            lastTapTimeMillis = 0L
+                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            cb()
+                        }
+                    }
+                )
+                .shadow(
+                    elevation = if (isFocused || isTempFocusMode) 14.dp else if (tokens.isDark) 10.dp else 11.dp,
+                    shape = RoundedCornerShape(22.dp),
+                    ambientColor = tokens.shadowAmbient,
+                    spotColor = tokens.shadowContact
+                )
+                .clip(RoundedCornerShape(22.dp))
+                .border(
+                    width = 0.75.dp,
+                    brush = Brush.verticalGradient(
+                        listOf(
+                            Color(0xFFFDF8F0).copy(alpha = if (isTempFocusMode) 0.28f else 0.20f),
+                            Color.White.copy(alpha = 0.05f),
+                            Color.Black.copy(alpha = 0.14f)
+                        )
+                    ),
+                    shape = RoundedCornerShape(22.dp)
+                )
+                .drawWithCache {
+                    val bg = Brush.linearGradient(
+                        colors = baseGradient,
+                        start = Offset(0f, 0f),
+                        end = Offset(size.width * 0.85f, size.height)
+                    )
+                    // 宽幅温润绸缎漫射光晕（模拟喷砂阳极氧化铝/钛金属的丝绒漫反射）
+                    val warmDiffuseGlow = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.0f to (if (isTempFocusMode) Color(0xFFFFEFE0) else Color(0xFFF7FAFF)).copy(alpha = 0.14f),
+                            0.52f to Color.White.copy(alpha = 0.04f),
+                            1.0f to Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.22f, size.height * 0.14f),
+                        radius = size.width * 0.92f
+                    )
+                    val bottomVignette = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.0f to Color.Black.copy(alpha = 0.15f),
+                            1.0f to Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.88f, size.height * 1.05f),
+                        radius = size.width * 0.75f
+                    )
+                    val topArc = Brush.horizontalGradient(
+                        listOf(
+                            Color.Transparent,
+                            Color(0xFFFFF8EE).copy(alpha = if (isFocused || isTempFocusMode) 0.34f else 0.24f),
+                            Color.Transparent
+                        )
+                    )
+                    onDrawBehind {
+                        drawRect(brush = bg)
+                        drawRect(brush = warmDiffuseGlow)
+                        drawRect(brush = bottomVignette)
+                        // 极细腻喷砂微颗粒肌理
+                        beadGrains.forEach { g ->
+                            val col = if (g[3] > 0.5f) Color(0xFFFFFBF5).copy(alpha = g[4]) else Color.Black.copy(alpha = g[4] * 0.85f)
+                            drawCircle(
+                                color = col,
+                                radius = g[2].dp.toPx(),
+                                center = Offset(g[0] * size.width, g[1] * size.height)
+                            )
+                        }
+                        drawLine(
+                            brush = topArc,
+                            start = Offset(24.dp.toPx(), 0.75.dp.toPx()),
+                            end = Offset(size.width - 24.dp.toPx(), 0.75.dp.toPx()),
+                            strokeWidth = 0.85.dp.toPx()
+                        )
+                    }
+                }
+                .padding(horizontal = 18.dp, vertical = 16.dp)
+        ) {
         Column(modifier = Modifier.fillMaxWidth()) {
             // 上半部主信息区独立使用 spacedBy，避免外层 spacedBy 在 AnimatedVisibility 收起尾帧产生 10dp 瞬移卡顿
             Column(
@@ -1036,6 +1120,7 @@ fun MetallicSpotlightTaskCard(
                 }
             }
         }
+        }
     }
 }
 
@@ -1155,6 +1240,7 @@ fun CustomizableTaskTicketCard(
     onToggleSubStep: (SubStepEntity) -> Unit,
     onReopen: () -> Unit,
     onDelete: () -> Unit,
+    onLongPress: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalTaskBrainTokens.current
@@ -1385,21 +1471,30 @@ fun CustomizableTaskTicketCard(
                         }
                     }
                     .pointerInput(task.id, isCompleting, isTodo) {
+                        var lastTapMs = 0L
                         detectTapGestures(
                             onTap = {
                                 if (!isCompleting) {
-                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    onToggleFocus()
-                                }
-                            },
-                            onDoubleTap = {
-                                if (!isCompleting) {
-                                    if (isTodo) {
+                                    // 0ms 瞬时展开/收起，彻底消除 Compose 内置 onDoubleTap 的 300ms 死等延迟
+                                    val nowTap = System.currentTimeMillis()
+                                    if (isTodo && nowTap - lastTapMs <= 260L) {
+                                        lastTapMs = 0L
                                         view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                                         onDoubleTapTempFocus()
                                     } else {
+                                        lastTapMs = nowTap
                                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                         onToggleFocus()
+                                    }
+                                }
+                            },
+                            onDoubleTap = null,
+                            onLongPress = onLongPress?.let { cb ->
+                                {
+                                    if (!isCompleting) {
+                                        lastTapMs = 0L
+                                        view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                        cb()
                                     }
                                 }
                             }

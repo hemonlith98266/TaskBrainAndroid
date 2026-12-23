@@ -72,7 +72,9 @@ class AiClient {
                 preferredTags = settings.customTags,
                 quietHoursEnabled = settings.quietHoursForNag,
                 quietStartLabel = settings.quietStartLabel,
-                quietEndLabel = settings.quietEndLabel
+                quietEndLabel = settings.quietEndLabel,
+                weekendQuietStartLabel = settings.weekendQuietStartLabel,
+                weekendQuietEndLabel = settings.weekendQuietEndLabel
             )
             val userContextText = AiPromptBuilder.buildUserContextText(
                 nowFormatted = nowFormatted,

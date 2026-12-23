@@ -1,5 +1,6 @@
 package com.hemon.taskbrain.ui.screens
 
+import android.app.DatePickerDialog
 import android.app.TimePickerDialog
 import android.content.Context
 import android.content.Intent
@@ -33,8 +34,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.CloudUpload
@@ -136,6 +139,9 @@ fun SettingsScreen(
     onUpdateTempFocusDefaultMinutes: (Int) -> Unit,
     onSetQuietHoursForNag: (Boolean) -> Unit,
     onUpdateQuietHoursWindow: (Int, Int) -> Unit,
+    onUpdateWeekendQuietHoursWindow: (Int, Int) -> Unit,
+    onAddCustomHoliday: (String) -> Unit,
+    onRemoveCustomHoliday: (String) -> Unit,
     onSetReminderSoundMode: (ReminderSoundMode) -> Unit,
     onPreviewReminderSound: (ReminderSoundMode) -> Unit,
     onExportBackup: () -> Unit,
@@ -256,12 +262,18 @@ fun SettingsScreen(
                 // ==================== 分组 2：票据卡片自定义（所见即所得预览 + 3 套预设） ====================
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        CardGroupHeader(
-                            icon = Icons.Default.Tune,
-                            tint = tokens.accentBlue,
-                            title = "任务卡片快捷按钮",
-                            subtitle = "点击下方虚线按钮，可自由替换卡片上的常用操作"
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .bounceClick { pickingSlotIndex = 2 }
+                        ) {
+                            CardGroupHeader(
+                                icon = Icons.Default.Tune,
+                                tint = tokens.accentBlue,
+                                title = "任务卡片快捷按钮",
+                                subtitle = "点此处或下方虚线按钮，自由替换卡片上的常用操作"
+                            )
+                        }
 
                         // 所见即所得实时预览票据卡
                         Surface(
@@ -684,116 +696,137 @@ fun SettingsScreen(
 
                         ObsidianSwitchRow(
                             title = "夜间免打扰（不亮屏不通知）",
-                            subtitle = "${settings.quietStartLabel}–${settings.quietEndLabel} 期间不亮屏不弹通知，自动顺延至 ${settings.quietEndLabel} 准点提醒",
+                            subtitle = "工作日 ${settings.quietStartLabel}–${settings.quietEndLabel} · 周末/节假日 ${settings.weekendQuietStartLabel}–${settings.weekendQuietEndLabel}",
                             checked = settings.quietHoursForNag,
                             onCheckedChange = onSetQuietHoursForNag
                         )
 
                         if (settings.quietHoursForNag) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                // 1. 工作日免打扰
+                                Text("工作日（周一至周五）", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = tokens.textSecondary)
+                                QuietTimePairRow(
+                                    startLabel = settings.quietStartLabel,
+                                    endLabel = settings.quietEndLabel,
+                                    onPickStart = {
+                                        TimePickerDialog(
+                                            context,
+                                            { _, hour, minute ->
+                                                onUpdateQuietHoursWindow(hour * 60 + minute, settings.quietEndMinutes)
+                                            },
+                                            settings.quietStartMinutes / 60,
+                                            settings.quietStartMinutes % 60,
+                                            true
+                                        ).show()
+                                    },
+                                    onPickEnd = {
+                                        TimePickerDialog(
+                                            context,
+                                            { _, hour, minute ->
+                                                onUpdateQuietHoursWindow(settings.quietStartMinutes, hour * 60 + minute)
+                                            },
+                                            settings.quietEndMinutes / 60,
+                                            settings.quietEndMinutes % 60,
+                                            true
+                                        ).show()
+                                    }
+                                )
+
+                                // 2. 周末与节假日免打扰
+                                Text("周末与自定义节假日", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = tokens.textSecondary)
+                                QuietTimePairRow(
+                                    startLabel = settings.weekendQuietStartLabel,
+                                    endLabel = settings.weekendQuietEndLabel,
+                                    onPickStart = {
+                                        TimePickerDialog(
+                                            context,
+                                            { _, hour, minute ->
+                                                onUpdateWeekendQuietHoursWindow(hour * 60 + minute, settings.weekendQuietEndMinutes)
+                                            },
+                                            settings.weekendQuietStartMinutes / 60,
+                                            settings.weekendQuietStartMinutes % 60,
+                                            true
+                                        ).show()
+                                    },
+                                    onPickEnd = {
+                                        TimePickerDialog(
+                                            context,
+                                            { _, hour, minute ->
+                                                onUpdateWeekendQuietHoursWindow(settings.weekendQuietStartMinutes, hour * 60 + minute)
+                                            },
+                                            settings.weekendQuietEndMinutes / 60,
+                                            settings.weekendQuietEndMinutes % 60,
+                                            true
+                                        ).show()
+                                    }
+                                )
+
+                                // 3. 手动增选节假日（按周末免打扰生效）
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Surface(
+                                    Text(
+                                        text = "自定义节假日（${settings.customHolidays.size} 天）",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tokens.textSecondary
+                                    )
+                                    Row(
                                         modifier = Modifier
-                                            .weight(1f)
                                             .bounceClick {
-                                                TimePickerDialog(
+                                                val nowDate = java.time.LocalDate.now()
+                                                DatePickerDialog(
                                                     context,
-                                                    { _, hour, minute ->
-                                                        onUpdateQuietHoursWindow(hour * 60 + minute, settings.quietEndMinutes)
+                                                    { _, y, m, d ->
+                                                        val iso = "%04d-%02d-%02d".format(y, m + 1, d)
+                                                        onAddCustomHoliday(iso)
                                                     },
-                                                    settings.quietStartMinutes / 60,
-                                                    settings.quietStartMinutes % 60,
-                                                    true
+                                                    nowDate.year,
+                                                    nowDate.monthValue - 1,
+                                                    nowDate.dayOfMonth
                                                 ).show()
-                                            },
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = tokens.surfaceSubtle.copy(alpha = 0.78f),
-                                        border = BorderStroke(0.75.dp, tokens.rimBorderStrong),
-                                        tonalElevation = 0.dp
+                                            }
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(tokens.accentBlue.copy(alpha = 0.14f))
+                                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                                     ) {
-                                        Column(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally
-                                        ) {
-                                            Text("开始免打扰", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
-                                            Text(
-                                                text = settings.quietStartLabel,
-                                                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                                                fontWeight = FontWeight.Bold,
-                                                color = tokens.textPrimary
-                                            )
-                                        }
-                                    }
-
-                                    Text("至", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
-
-                                    Surface(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .bounceClick {
-                                                TimePickerDialog(
-                                                    context,
-                                                    { _, hour, minute ->
-                                                        onUpdateQuietHoursWindow(settings.quietStartMinutes, hour * 60 + minute)
-                                                    },
-                                                    settings.quietEndMinutes / 60,
-                                                    settings.quietEndMinutes % 60,
-                                                    true
-                                                ).show()
-                                            },
-                                        shape = RoundedCornerShape(14.dp),
-                                        color = tokens.surfaceSubtle.copy(alpha = 0.78f),
-                                        border = BorderStroke(0.75.dp, tokens.rimBorderStrong),
-                                        tonalElevation = 0.dp
-                                    ) {
-                                        Column(
-                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
-                                            horizontalAlignment = Alignment.CenterHorizontally
-                                        ) {
-                                            Text("结束并恢复", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
-                                            Text(
-                                                text = settings.quietEndLabel,
-                                                style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
-                                                fontWeight = FontWeight.Bold,
-                                                color = tokens.textPrimary
-                                            )
-                                        }
+                                        Icon(Icons.Default.Add, null, tint = tokens.accentBlue, modifier = Modifier.size(13.dp))
+                                        Text("添加节假日", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = tokens.accentBlue)
                                     }
                                 }
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    val presets = listOf(
-                                        Triple("22:30–07:30", 22 * 60 + 30, 7 * 60 + 30),
-                                        Triple("23:00–08:30", 23 * 60, 8 * 60 + 30),
-                                        Triple("00:00–09:00", 0, 9 * 60)
-                                    )
-                                    presets.forEach { (label, sMin, eMin) ->
-                                        val active = settings.quietStartMinutes == sMin && settings.quietEndMinutes == eMin
-                                        Surface(
-                                            modifier = Modifier
-                                                .weight(1f)
-                                                .bounceClick { onUpdateQuietHoursWindow(sMin, eMin) },
-                                            shape = RoundedCornerShape(999.dp),
-                                            color = if (active) tokens.accentBlue.copy(alpha = 0.16f) else tokens.surfaceSubtle,
-                                            border = BorderStroke(0.65.dp, if (active) tokens.accentBlue else tokens.rimBorder),
-                                            tonalElevation = 0.dp
-                                        ) {
-                                            Box(modifier = Modifier.padding(vertical = 7.dp), contentAlignment = Alignment.Center) {
-                                                Text(
-                                                    text = label,
-                                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                                    color = if (active) tokens.accentBlue else tokens.textSecondary,
-                                                    maxLines = 1,
-                                                    softWrap = false
-                                                )
+                                if (settings.customHolidays.isNotEmpty()) {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        items(settings.customHolidays) { dateStr ->
+                                            Surface(
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = tokens.surfaceSubtle,
+                                                border = BorderStroke(0.65.dp, tokens.rimBorderStrong),
+                                                tonalElevation = 0.dp
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                ) {
+                                                    Text(
+                                                        text = dateStr,
+                                                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                        color = tokens.textPrimary
+                                                    )
+                                                    Icon(
+                                                        imageVector = Icons.Default.Close,
+                                                        contentDescription = "移除节假日",
+                                                        tint = tokens.textSecondary,
+                                                        modifier = Modifier
+                                                            .size(14.dp)
+                                                            .bounceClick { onRemoveCustomHoliday(dateStr) }
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -1040,11 +1073,38 @@ fun SettingsScreen(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "选择第 $slotIdx 个快捷按钮的功能",
+                    text = "自定义任务卡片快捷按钮",
                     style = MaterialTheme.typography.titleMedium,
-                    color = tokens.textPrimary,
-                    modifier = Modifier.padding(bottom = 4.dp)
+                    color = tokens.textPrimary
                 )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(2 to "第 2 个按钮", 3 to "第 3 个按钮").forEach { (idx, label) ->
+                        val active = slotIdx == idx
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .bounceClick { pickingSlotIndex = idx },
+                            shape = RoundedCornerShape(999.dp),
+                            color = if (active) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.22f else 0.14f) else tokens.surfaceSubtle,
+                            border = BorderStroke(0.75.dp, if (active) tokens.accentBlue else tokens.rimBorder),
+                            tonalElevation = 0.dp
+                        ) {
+                            Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (active) tokens.accentBlue else tokens.textSecondary
+                                )
+                            }
+                        }
+                    }
+                }
                 CardQuickAction.entries.forEach { action ->
                     val selected = action == currentAction
                     Surface(
@@ -1084,6 +1144,67 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(modifier = Modifier.height(14.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuietTimePairRow(
+    startLabel: String,
+    endLabel: String,
+    onPickStart: () -> Unit,
+    onPickEnd: () -> Unit
+) {
+    val tokens = LocalTaskBrainTokens.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .bounceClick(onClick = onPickStart),
+            shape = RoundedCornerShape(14.dp),
+            color = tokens.surfaceSubtle.copy(alpha = 0.78f),
+            border = BorderStroke(0.75.dp, tokens.rimBorderStrong),
+            tonalElevation = 0.dp
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text("开始免打扰", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                Text(
+                    text = startLabel,
+                    style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.Bold,
+                    color = tokens.textPrimary
+                )
+            }
+        }
+        Text("至", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
+        Surface(
+            modifier = Modifier
+                .weight(1f)
+                .bounceClick(onClick = onPickEnd),
+            shape = RoundedCornerShape(14.dp),
+            color = tokens.surfaceSubtle.copy(alpha = 0.78f),
+            border = BorderStroke(0.75.dp, tokens.rimBorderStrong),
+            tonalElevation = 0.dp
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text("结束并恢复", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                Text(
+                    text = endLabel,
+                    style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                    fontWeight = FontWeight.Bold,
+                    color = tokens.textPrimary
+                )
             }
         }
     }

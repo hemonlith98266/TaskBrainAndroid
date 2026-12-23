@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.media.Ringtone
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
@@ -32,6 +33,9 @@ import com.hemon.taskbrain.util.TimeUtils
  * - channel_info（IMPORTANCE_LOW）：无声无震动，仅用于周期任务完成后的 4 秒撤销反馈
  */
 class NotificationHelper(private val context: Context) {
+
+    private var previewPlayer: MediaPlayer? = null
+    private var previewRingtone: Ringtone? = null
 
     companion object {
         private const val LEGACY_CHANNEL_URGENT = "channel_urgent"
@@ -124,8 +128,9 @@ class NotificationHelper(private val context: Context) {
         manager.createNotificationChannel(infoChannel)
     }
 
-    /** 设置页试听当前选中的提醒音效（仅震动模式则触发震动反馈） */
+    /** 设置页试听当前选中的提醒音效（强引用防 GC + AssetFileDescriptor 直读 + 媒体通道确保清晰发声） */
     fun previewSound(mode: ReminderSoundMode) {
+        stopPreview()
         if (mode == ReminderSoundMode.VIBRATE_ONLY) {
             runCatching {
                 val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -138,26 +143,71 @@ class NotificationHelper(private val context: Context) {
             }
             return
         }
-        val uri = soundUriFor(mode, isUrgent = false) ?: return
+
+        if (mode == ReminderSoundMode.SYSTEM) {
+            runCatching {
+                val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
+                    ?: return
+                val ringtone = RingtoneManager.getRingtone(context, uri) ?: return
+                ringtone.audioAttributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                previewRingtone = ringtone
+                ringtone.play()
+            }
+            return
+        }
+
+        val rawResId = when (mode) {
+            ReminderSoundMode.MARIMBA -> R.raw.dingdong_normal
+            ReminderSoundMode.CHIME -> R.raw.tone_chime
+            ReminderSoundMode.DROP -> R.raw.tone_drop
+            else -> return
+        }
+
         runCatching {
-            val mp = MediaPlayer().apply {
-                setAudioAttributes(
+            val afd = context.resources.openRawResourceFd(rawResId) ?: return
+            val mp = MediaPlayer()
+            try {
+                mp.setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_NOTIFICATION)
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
                         .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                         .build()
                 )
-                setDataSource(context, uri)
-                setOnCompletionListener { it.release() }
-                setOnErrorListener { player, _, _ ->
-                    player.release()
+                mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                afd.close()
+                mp.setOnCompletionListener { player ->
+                    if (previewPlayer === player) previewPlayer = null
+                    runCatching { player.release() }
+                }
+                mp.setOnErrorListener { player, _, _ ->
+                    if (previewPlayer === player) previewPlayer = null
+                    runCatching { player.release() }
                     true
                 }
-                prepare()
-                start()
+                mp.prepare()
+                previewPlayer = mp
+                mp.start()
+            } catch (t: Throwable) {
+                runCatching { afd.close() }
+                runCatching { mp.release() }
             }
-            mp.isLooping = false
         }
+    }
+
+    private fun stopPreview() {
+        previewPlayer?.let { p ->
+            runCatching { if (p.isPlaying) p.stop() }
+            runCatching { p.release() }
+        }
+        previewPlayer = null
+        previewRingtone?.let { r ->
+            runCatching { if (r.isPlaying) r.stop() }
+        }
+        previewRingtone = null
     }
 
     /** 提醒到达时唤醒熄屏点亮屏幕（4 秒后自动释放，不额外耗电） */

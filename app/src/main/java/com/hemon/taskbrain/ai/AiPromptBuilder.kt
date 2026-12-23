@@ -12,13 +12,15 @@ object AiPromptBuilder {
 
     private val compactJson = Json { encodeDefaults = true }
 
-    /** 构建支持批量拆解、短序号查重、周期、受控标签库与动态夜间免打扰时段的 System Prompt */
+    /** 构建支持批量拆解、短序号查重、周期、受控标签库与工作日/周末节假日免打扰时段的 System Prompt */
     fun buildSystemPrompt(
         timezone: String,
         preferredTags: List<String> = listOf("工作", "生活", "财务", "学习"),
         quietHoursEnabled: Boolean = true,
         quietStartLabel: String = "23:00",
-        quietEndLabel: String = "08:30"
+        quietEndLabel: String = "08:30",
+        weekendQuietStartLabel: String = "00:00",
+        weekendQuietEndLabel: String = "10:00"
     ): String {
         val tagConstraint = if (preferredTags.isNotEmpty()) {
             val joined = preferredTags.joinToString("、")
@@ -27,7 +29,7 @@ object AiPromptBuilder {
             "仅在高度明确时给 1 个简短大类标签（不含 #），避免造出零碎的一次性标签。"
         }
         val quietRuleLine = if (quietHoursEnabled) {
-            "仅规则 B 触发夜间免打扰：若推算落在用户设定的 `$quietStartLabel - $quietEndLabel`，顺延至下一个 `$quietEndLabel`。"
+            "仅规则 B 触发夜间免打扰：工作日免打扰 `$quietStartLabel - $quietEndLabel`，周末/节假日免打扰 `$weekendQuietStartLabel - $weekendQuietEndLabel`，落入则顺延至对应结束时刻。"
         } else {
             "用户已关闭夜间免打扰，规则 B 按权重直接推算，不额外顺延。"
         }

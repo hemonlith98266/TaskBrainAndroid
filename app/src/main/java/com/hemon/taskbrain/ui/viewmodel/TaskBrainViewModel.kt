@@ -391,9 +391,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                         snapshotMap = snapshotMap,
                         forceFirstAsTopPriority = state.setAsTopPriority,
                         timezone = currentSettings.timezone,
-                        quietHoursEnabled = currentSettings.quietHoursForNag,
-                        quietStartMinutes = currentSettings.quietStartMinutes,
-                        quietEndMinutes = currentSettings.quietEndMinutes
+                        quietConfig = currentSettings.quietHoursConfig
                     )
                     lastSnapshotMap = snapshotMap
 
@@ -694,13 +692,13 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                 val remaining = tasks.value.firstOrNull { it.task.id == taskId }
                     ?.subSteps?.count { !it.isDone && it.id != currentSubStep.id } ?: 0
                 if (remaining == 0) {
-                    val done = taskRepo.markTaskDone(taskId, tz)
+                    val done = taskRepo.markTaskDone(taskId, tz, settingsRepo.getCurrentSettings().customHolidays.toSet())
                     clearTempFocusIfMatching(taskId)
                     _activeGuideTaskId.value = null
                     emitDoneToast(done.taskTitle, done.nextRemindMillis, tz)
                 }
             } else {
-                val done = taskRepo.markTaskDone(taskId, tz)
+                val done = taskRepo.markTaskDone(taskId, tz, settingsRepo.getCurrentSettings().customHolidays.toSet())
                 clearTempFocusIfMatching(taskId)
                 _activeGuideTaskId.value = null
                 emitDoneToast(done.taskTitle, done.nextRemindMillis, tz)
@@ -949,8 +947,9 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun markDone(taskId: Long) {
         viewModelScope.launch {
-            val tz = settingsRepo.getCurrentSettings().timezone
-            val res = taskRepo.markTaskDone(taskId, tz)
+            val cur = settingsRepo.getCurrentSettings()
+            val tz = cur.timezone
+            val res = taskRepo.markTaskDone(taskId, tz, cur.customHolidays.toSet())
             clearTempFocusIfMatching(taskId)
             if (res.wasUpdated) {
                 emitDoneToast(res.taskTitle, res.nextRemindMillis, tz)
@@ -980,6 +979,32 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
             taskRepo.deleteTask(taskId)
             clearTempFocusIfMatching(taskId)
             emitToast("已删除备忘")
+        }
+    }
+
+    /** 批量删除多条选中的备忘并同步取消闹钟与专注状态 */
+    fun deleteTasks(taskIds: Collection<Long>) {
+        if (taskIds.isEmpty()) return
+        viewModelScope.launch {
+            val count = taskRepo.deleteTasks(taskIds)
+            taskIds.forEach { clearTempFocusIfMatching(it) }
+            emitToast("已删除 $count 条备忘")
+        }
+    }
+
+    /** 一键将全部已完成任务归档 */
+    fun archiveAllDoneTasks() {
+        viewModelScope.launch {
+            val count = taskRepo.archiveAllDoneTasks()
+            emitToast(if (count > 0) "已将 $count 条已完成备忘归档" else "当前没有待归档的已完成备忘")
+        }
+    }
+
+    /** 一键清空全部已完成与已归档记录 */
+    fun clearDoneAndArchivedTasks() {
+        viewModelScope.launch {
+            val count = taskRepo.clearDoneAndArchivedTasks()
+            emitToast(if (count > 0) "已清空 $count 条已完成/归档记录" else "已完列表已为空")
         }
     }
 
@@ -1060,13 +1085,43 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    /** 更新夜间免打扰时段并同步重算闹钟 */
+    /** 更新工作日夜间免打扰时段并同步重算闹钟 */
     fun updateQuietHoursWindow(startMinutes: Int, endMinutes: Int) {
         viewModelScope.launch {
             settingsRepo.updateQuietHoursWindow(startMinutes, endMinutes)
             val updated = settingsRepo.getCurrentSettings()
             app.reminderScheduler.rescheduleAllTodo(taskRepo.getAllTodoTasks(), updated)
-            emitToast("夜间免打扰已更新为 ${updated.quietStartLabel}–${updated.quietEndLabel}")
+            emitToast("工作日免打扰已更新为 ${updated.quietStartLabel}–${updated.quietEndLabel}")
+        }
+    }
+
+    /** 更新周末/节假日夜间免打扰时段并同步重算闹钟 */
+    fun updateWeekendQuietHoursWindow(startMinutes: Int, endMinutes: Int) {
+        viewModelScope.launch {
+            settingsRepo.updateWeekendQuietHoursWindow(startMinutes, endMinutes)
+            val updated = settingsRepo.getCurrentSettings()
+            app.reminderScheduler.rescheduleAllTodo(taskRepo.getAllTodoTasks(), updated)
+            emitToast("周末/节假日免打扰已更新为 ${updated.weekendQuietStartLabel}–${updated.weekendQuietEndLabel}")
+        }
+    }
+
+    /** 手动添加自定义节假日（自动按周末免打扰时段处理） */
+    fun addCustomHoliday(isoDate: String) {
+        viewModelScope.launch {
+            settingsRepo.addCustomHoliday(isoDate)
+            val updated = settingsRepo.getCurrentSettings()
+            app.reminderScheduler.rescheduleAllTodo(taskRepo.getAllTodoTasks(), updated)
+            emitToast("已添加节假日 $isoDate（按周末免打扰生效）")
+        }
+    }
+
+    /** 移除自定义节假日 */
+    fun removeCustomHoliday(isoDate: String) {
+        viewModelScope.launch {
+            settingsRepo.removeCustomHoliday(isoDate)
+            val updated = settingsRepo.getCurrentSettings()
+            app.reminderScheduler.rescheduleAllTodo(taskRepo.getAllTodoTasks(), updated)
+            emitToast("已移除节假日 $isoDate")
         }
     }
 

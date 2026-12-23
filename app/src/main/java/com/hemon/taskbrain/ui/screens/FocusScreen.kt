@@ -1,8 +1,10 @@
 package com.hemon.taskbrain.ui.screens
 
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -10,6 +12,7 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -23,6 +26,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -36,9 +40,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapVert
@@ -64,6 +70,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.hemon.taskbrain.data.local.SubStepEntity
 import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
@@ -120,6 +127,7 @@ fun FocusScreen(
     onToggleTag: (String?) -> Unit,
     onAddCustomTag: (String) -> Unit,
     onRemoveCustomTag: (String) -> Unit,
+    onToggleHoliday: (String) -> Unit,
     onToggleSearch: (Boolean) -> Unit,
     onSearchQueryChange: (String) -> Unit,
     onOpenSettings: () -> Unit,
@@ -132,6 +140,9 @@ fun FocusScreen(
     onClearTempFocus: () -> Unit,
     onReopenTask: (Long) -> Unit,
     onDeleteTask: (Long) -> Unit,
+    onDeleteTasks: (Collection<Long>) -> Unit,
+    onArchiveAllDone: () -> Unit,
+    onClearDoneAndArchived: () -> Unit,
     onArchiveOverdueLowPriority: () -> Unit,
     onCreateManualTask: (String, String, String, Int, String, String, String, String, Boolean) -> Unit,
     onCaptureTextChange: (String) -> Unit,
@@ -184,6 +195,44 @@ fun FocusScreen(
     var showArchiveConfirm by remember { mutableStateOf(false) }
     var showManualDialog by remember { mutableStateOf(false) }
     var showTagSheet by remember { mutableStateOf(false) }
+    var isSelectionMode by remember { mutableStateOf(false) }
+    var selectedTaskIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
+    var showBatchDeleteConfirm by remember { mutableStateOf(false) }
+    var showClearDoneConfirm by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = isSelectionMode) {
+        isSelectionMode = false
+        selectedTaskIds = emptySet()
+    }
+
+    val currentVisibleIds = remember(allTasks, selectedTab, selectedTag, searchQuery, endOfToday) {
+        val q = searchQuery.trim().lowercase()
+        val base = allTasks.filter { item ->
+            val t = item.task
+            val tagOk = selectedTag == null || t.tagList.any { it.equals(selectedTag, ignoreCase = true) }
+            val queryOk = q.isEmpty() ||
+                t.title.lowercase().contains(q) ||
+                t.nextAction.lowercase().contains(q) ||
+                t.notes.lowercase().contains(q) ||
+                t.tags.lowercase().contains(q)
+            tagOk && queryOk
+        }
+        when (selectedTab) {
+            FocusTab.TODAY_AND_OVERDUE -> base.filter { it.task.status == TaskStatus.TODO && it.task.remindAtMillis < endOfToday }
+            FocusTab.ALL_TODO -> base.filter { it.task.status == TaskStatus.TODO }
+            FocusTab.DONE_AND_ARCHIVED -> base.filter { it.task.status != TaskStatus.TODO }
+        }.map { it.task.id }.toSet()
+    }
+
+    fun toggleSelectTask(id: Long) {
+        selectedTaskIds = if (id in selectedTaskIds) selectedTaskIds - id else selectedTaskIds + id
+    }
+
+    fun enterMultiSelect(initialId: Long? = null) {
+        focusedTaskId = null
+        isSelectionMode = true
+        selectedTaskIds = if (initialId != null) setOf(initialId) else emptySet()
+    }
 
     // 切换视图、筛选、搜索或任务消失时自动退出聚焦
     LaunchedEffect(topSection, selectedTab, selectedTag, searchActive, selectedDate) {
@@ -297,6 +346,12 @@ fun FocusScreen(
                                 searchQuery = searchQuery,
                                 nowMillis = now,
                                 focusedTaskId = focusedTaskId,
+                                isSelectionMode = isSelectionMode,
+                                selectedTaskIds = selectedTaskIds,
+                                onToggleSelectTask = ::toggleSelectTask,
+                                onEnterMultiSelect = ::enterMultiSelect,
+                                onArchiveAllDone = onArchiveAllDone,
+                                onOpenClearDoneConfirm = { showClearDoneConfirm = true },
                                 onToggleFocus = { id ->
                                     focusedTaskId = if (focusedTaskId == id) null else id
                                 },
@@ -334,6 +389,7 @@ fun FocusScreen(
                                 visibleMonth = visibleMonth,
                                 selectedDate = selectedDate,
                                 focusedTaskId = focusedTaskId,
+                                onToggleHoliday = onToggleHoliday,
                                 onToggleFocus = { id ->
                                     focusedTaskId = if (focusedTaskId == id) null else id
                                 },
@@ -365,32 +421,107 @@ fun FocusScreen(
                 }
             }
 
-            // 3. 底部唯一常驻 5 层菲涅尔液态水晶极速输入岛
-            val placeholder = if (topSection == TopSection.CALENDAR) {
-                "为 ${selectedDate.monthValue}月${selectedDate.dayOfMonth}日 记一条备忘..."
+            // 3. 多选模式下切换为液态水晶批量删除条，否则显示常驻极速输入岛
+            if (isSelectionMode) {
+                val allSelected = currentVisibleIds.isNotEmpty() && selectedTaskIds.containsAll(currentVisibleIds)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .liquidGlassSurface(cornerRadius = 28.dp, tokens = tokens, elevation = 14.dp)
+                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .bounceClick {
+                                selectedTaskIds = if (allSelected) emptySet() else currentVisibleIds
+                            }
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(tokens.surfaceSubtle)
+                            .padding(horizontal = 12.dp, vertical = 7.dp)
+                    ) {
+                        Text(
+                            text = if (allSelected) "全不选" else "全选",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tokens.textPrimary
+                        )
+                    }
+                    Text(
+                        text = "已选 ${selectedTaskIds.size} 项",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        color = tokens.textSecondary,
+                        modifier = Modifier.weight(1f)
+                    )
+                    TextButton(
+                        onClick = {
+                            isSelectionMode = false
+                            selectedTaskIds = emptySet()
+                        }
+                    ) {
+                        Text("取消", color = tokens.textSecondary)
+                    }
+                    Box(
+                        modifier = Modifier
+                            .bounceClick(enabled = selectedTaskIds.isNotEmpty()) {
+                                showBatchDeleteConfirm = true
+                            }
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                if (selectedTaskIds.isNotEmpty()) tokens.semanticUrgent
+                                else tokens.surfaceSubtle
+                            )
+                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "批量删除",
+                                tint = if (selectedTaskIds.isNotEmpty()) Color.White else tokens.textMuted,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "删除(${selectedTaskIds.size})",
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                fontWeight = FontWeight.Bold,
+                                color = if (selectedTaskIds.isNotEmpty()) Color.White else tokens.textMuted
+                            )
+                        }
+                    }
+                }
             } else {
-                "记一条备忘，支持语音、贴图或文档..."
+                val placeholder = if (topSection == TopSection.CALENDAR) {
+                    "为 ${selectedDate.monthValue}月${selectedDate.dayOfMonth}日 记一条备忘..."
+                } else {
+                    "记一条备忘，支持语音、贴图或文档..."
+                }
+                PermanentQuickCaptureBar(
+                    inputText = captureBarState.inputText,
+                    imageUris = captureBarState.imageUris,
+                    attachedDocs = captureBarState.attachedDocs,
+                    isParsingDocs = captureBarState.isParsingDocs,
+                    isAnalyzing = captureBarState.isAnalyzing,
+                    setAsTopPriority = captureBarState.setAsTopPriority,
+                    defaultTempFocusMinutes = settings.tempFocusDefaultMinutes,
+                    placeholder = placeholder,
+                    onTextChange = onCaptureTextChange,
+                    onToggleTopPriority = onToggleCaptureTopPriority,
+                    onRequestVoice = onRequestVoice,
+                    onRequestCamera = onRequestCamera,
+                    onRequestGallery = onRequestGallery,
+                    onRequestDocument = onRequestDocument,
+                    onRemoveImage = onRemoveCaptureImage,
+                    onRemoveDocument = onRemoveCaptureDocument,
+                    onSubmit = onSubmitCapture,
+                    onCancelAnalyze = onCancelAnalyze
+                )
             }
-            PermanentQuickCaptureBar(
-                inputText = captureBarState.inputText,
-                imageUris = captureBarState.imageUris,
-                attachedDocs = captureBarState.attachedDocs,
-                isParsingDocs = captureBarState.isParsingDocs,
-                isAnalyzing = captureBarState.isAnalyzing,
-                setAsTopPriority = captureBarState.setAsTopPriority,
-                defaultTempFocusMinutes = settings.tempFocusDefaultMinutes,
-                placeholder = placeholder,
-                onTextChange = onCaptureTextChange,
-                onToggleTopPriority = onToggleCaptureTopPriority,
-                onRequestVoice = onRequestVoice,
-                onRequestCamera = onRequestCamera,
-                onRequestGallery = onRequestGallery,
-                onRequestDocument = onRequestDocument,
-                onRemoveImage = onRemoveCaptureImage,
-                onRemoveDocument = onRemoveCaptureDocument,
-                onSubmit = onSubmitCapture,
-                onCancelAnalyze = onCancelAnalyze
-            )
         }
     }
 
@@ -426,6 +557,49 @@ fun FocusScreen(
         )
     }
 
+    if (showClearDoneConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClearDoneConfirm = false },
+            containerColor = tokens.surfaceCardElevated,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("清空全部已完与归档记录？", color = tokens.textPrimary, fontWeight = FontWeight.Bold) },
+            text = { Text("将永久删除「已完」列表中的全部已完成与已归档记录，且无法恢复。", color = tokens.textSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    showClearDoneConfirm = false
+                    onClearDoneAndArchived()
+                }) { Text("确认清空", color = tokens.semanticUrgent, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearDoneConfirm = false }) { Text("取消", color = tokens.textSecondary) }
+            }
+        )
+    }
+
+    if (showBatchDeleteConfirm) {
+        val count = selectedTaskIds.size
+        AlertDialog(
+            onDismissRequest = { showBatchDeleteConfirm = false },
+            containerColor = tokens.surfaceCardElevated,
+            shape = RoundedCornerShape(24.dp),
+            title = { Text("确认删除 $count 条备忘？", color = tokens.textPrimary, fontWeight = FontWeight.Bold) },
+            text = { Text("删除后将同步取消对应提醒闹钟，且无法恢复。", color = tokens.textSecondary) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val toDelete = selectedTaskIds.toList()
+                    showBatchDeleteConfirm = false
+                    isSelectionMode = false
+                    selectedTaskIds = emptySet()
+                    if (focusedTaskId in toDelete) focusedTaskId = null
+                    onDeleteTasks(toDelete)
+                }) { Text("确认删除", color = tokens.semanticUrgent, fontWeight = FontWeight.Bold) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBatchDeleteConfirm = false }) { Text("取消", color = tokens.textSecondary) }
+            }
+        )
+    }
+
     if (showTagSheet) {
         TagManageSheet(
             customTags = settings.customTags,
@@ -434,6 +608,7 @@ fun FocusScreen(
             onSelectTag = onToggleTag,
             onAddCustomTag = onAddCustomTag,
             onRemoveTag = onRemoveCustomTag,
+            onEnterMultiSelect = { enterMultiSelect(null) },
             onOpenArchiveOverdue = { showArchiveConfirm = true },
             onDismiss = { showTagSheet = false }
         )
@@ -467,6 +642,12 @@ private fun ListSectionContent(
     searchQuery: String,
     nowMillis: Long,
     focusedTaskId: Long?,
+    isSelectionMode: Boolean,
+    selectedTaskIds: Set<Long>,
+    onToggleSelectTask: (Long) -> Unit,
+    onEnterMultiSelect: (Long?) -> Unit,
+    onArchiveAllDone: () -> Unit,
+    onOpenClearDoneConfirm: () -> Unit,
     onToggleFocus: (Long) -> Unit,
     onClearFocus: () -> Unit,
     onSelectTab: (FocusTab) -> Unit,
@@ -706,36 +887,116 @@ private fun ListSectionContent(
             }
         }
 
+        // 4.5 已完 Tab 专属管理条：一键归档已完成 / 多选删除 / 清空全部
+        if (selectedTab == FocusTab.DONE_AND_ARCHIVED && displayed.isNotEmpty() && !isSelectionMode) {
+            item(key = "done_manage_bar") {
+                val doneCount = displayed.count { it.task.status == TaskStatus.DONE }
+                val archivedCount = displayed.count { it.task.status == TaskStatus.ARCHIVED }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(tokens.surfaceCard.copy(alpha = if (tokens.isDark) 0.72f else 0.92f))
+                        .border(0.75.dp, tokens.rimBorder, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "已完成 $doneCount · 归档 $archivedCount",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = tokens.textSecondary
+                    )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (doneCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .bounceClick(onClick = onArchiveAllDone)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(tokens.surfaceSubtle)
+                                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = "归档已完",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.accentBlue
+                                )
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .bounceClick { onEnterMultiSelect(null) }
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(tokens.surfaceSubtle)
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "多选",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.textPrimary
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .bounceClick(onClick = onOpenClearDoneConfirm)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(tokens.semanticUrgent.copy(alpha = if (tokens.isDark) 0.20f else 0.12f))
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        ) {
+                            Text(
+                                text = "清空",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.semanticUrgent
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // 5. 温润喷砂磨砂金属焦点卡（第一要务无条件独占，纳入统一互斥景深聚焦体系）
         if (spotlightItem != null) {
             item(key = "spotlight_${spotlightItem.task.id}") {
-                val isSpotFocused = focusedTaskId == spotlightItem.task.id
+                val isSpotFocused = !isSelectionMode && focusedTaskId == spotlightItem.task.id
                 val isSpotTempFocus = isTempFocusActive && activeTempFocusItem?.task?.id == spotlightItem.task.id
-                MetallicSpotlightTaskCard(
-                    item = spotlightItem,
-                    timezone = settings.timezone,
-                    isFocused = isSpotFocused,
-                    isDimmed = hasManualFocus && !isSpotFocused,
-                    isTempFocusMode = isSpotTempFocus,
-                    tempFocusRemainingMinutes = tempFocusRemainingMinutes,
-                    slot2Action = settings.cardSlot2,
-                    slot3Action = settings.cardSlot3,
-                    onToggleFocus = { onToggleFocus(spotlightItem.task.id) },
-                    onOpenDetail = {
-                        onClearFocus()
-                        onOpenTaskDetail(spotlightItem.task.id)
-                    },
-                    onQuickGuide = { onExecuteCustomAction(spotlightItem, CardQuickAction.AI_MICRO_STEP) },
-                    onDone = { onMarkDone(spotlightItem.task.id) },
-                    onExecuteCustomAction = { action ->
-                        onClearFocus()
-                        onExecuteCustomAction(spotlightItem, action)
-                    },
-                    onToggleSubStep = onToggleSubStep,
-                    onChangeTempFocusMinutes = { min -> onActivateTempFocus(spotlightItem.task.id, min) },
-                    onClearTempFocus = onClearTempFocus,
-                    modifier = Modifier.animateItem(placementSpec = spring(0.82f, 380f))
-                )
+                SelectableTaskWrapper(
+                    isSelectionMode = isSelectionMode,
+                    isSelected = spotlightItem.task.id in selectedTaskIds,
+                    onToggleSelect = { onToggleSelectTask(spotlightItem.task.id) },
+                    modifier = Modifier.animateItem(placementSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 650f))
+                ) {
+                    MetallicSpotlightTaskCard(
+                        item = spotlightItem,
+                        timezone = settings.timezone,
+                        isFocused = isSpotFocused,
+                        isDimmed = !isSelectionMode && hasManualFocus && !isSpotFocused,
+                        isTempFocusMode = isSpotTempFocus,
+                        tempFocusRemainingMinutes = tempFocusRemainingMinutes,
+                        slot2Action = settings.cardSlot2,
+                        slot3Action = settings.cardSlot3,
+                        onToggleFocus = { onToggleFocus(spotlightItem.task.id) },
+                        onOpenDetail = {
+                            onClearFocus()
+                            onOpenTaskDetail(spotlightItem.task.id)
+                        },
+                        onQuickGuide = { onExecuteCustomAction(spotlightItem, CardQuickAction.AI_MICRO_STEP) },
+                        onDone = { onMarkDone(spotlightItem.task.id) },
+                        onExecuteCustomAction = { action ->
+                            onClearFocus()
+                            onExecuteCustomAction(spotlightItem, action)
+                        },
+                        onToggleSubStep = onToggleSubStep,
+                        onChangeTempFocusMinutes = { min -> onActivateTempFocus(spotlightItem.task.id, min) },
+                        onClearTempFocus = onClearTempFocus,
+                        onLongClick = { onEnterMultiSelect(spotlightItem.task.id) }
+                    )
+                }
             }
         }
 
@@ -780,29 +1041,36 @@ private fun ListSectionContent(
             }
         } else {
             items(remainingTicketList, key = { it.task.id }) { item ->
-                val isItemFocused = focusedTaskId == item.task.id
-                val isItemDimmed = when {
+                val isItemFocused = !isSelectionMode && focusedTaskId == item.task.id
+                val isItemDimmed = if (isSelectionMode) false else when {
                     hasManualFocus -> !isItemFocused
                     isTempFocusActive -> true
                     else -> false
                 }
-                CustomizableTaskTicketCard(
-                    item = item,
-                    timezone = settings.timezone,
-                    isFocused = isItemFocused,
-                    isDimmed = isItemDimmed,
-                    slot2Action = settings.cardSlot2,
-                    slot3Action = settings.cardSlot3,
-                    onToggleFocus = { onToggleFocus(item.task.id) },
-                    onDoubleTapTempFocus = { onActivateTempFocus(item.task.id, null) },
-                    onClick = { onOpenTaskDetail(item.task.id) },
-                    onDone = { onMarkDone(item.task.id) },
-                    onExecuteCustomAction = { action -> onExecuteCustomAction(item, action) },
-                    onToggleSubStep = onToggleSubStep,
-                    onReopen = { onReopenTask(item.task.id) },
-                    onDelete = { onDeleteTask(item.task.id) },
-                    modifier = Modifier.animateItem(placementSpec = spring(0.82f, 380f))
-                )
+                SelectableTaskWrapper(
+                    isSelectionMode = isSelectionMode,
+                    isSelected = item.task.id in selectedTaskIds,
+                    onToggleSelect = { onToggleSelectTask(item.task.id) },
+                    modifier = Modifier.animateItem(placementSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 650f))
+                ) {
+                    CustomizableTaskTicketCard(
+                        item = item,
+                        timezone = settings.timezone,
+                        isFocused = isItemFocused,
+                        isDimmed = isItemDimmed,
+                        slot2Action = settings.cardSlot2,
+                        slot3Action = settings.cardSlot3,
+                        onToggleFocus = { onToggleFocus(item.task.id) },
+                        onDoubleTapTempFocus = { onActivateTempFocus(item.task.id, null) },
+                        onClick = { onOpenTaskDetail(item.task.id) },
+                        onDone = { onMarkDone(item.task.id) },
+                        onExecuteCustomAction = { action -> onExecuteCustomAction(item, action) },
+                        onToggleSubStep = onToggleSubStep,
+                        onReopen = { onReopenTask(item.task.id) },
+                        onDelete = { onDeleteTask(item.task.id) },
+                        onLongPress = { onEnterMultiSelect(item.task.id) }
+                    )
+                }
             }
         }
     }
@@ -820,6 +1088,7 @@ private fun CalendarSectionContent(
     onClearFocus: () -> Unit,
     onChangeMonth: (YearMonth) -> Unit,
     onSelectDate: (LocalDate) -> Unit,
+    onToggleHoliday: (String) -> Unit,
     onOpenTaskDetail: (Long) -> Unit,
     onMarkDone: (Long) -> Unit,
     onExecuteCustomAction: (TaskWithSubSteps, CardQuickAction) -> Unit,
@@ -947,6 +1216,7 @@ private fun CalendarSectionContent(
                                     val dayTodos = todoByDate[date].orEmpty()
                                     val isToday = date == todayDate
                                     val isSelected = date == selectedDate
+                                    val isCustomHoliday = date.toString() in settings.customHolidays
                                     val maxWeight = dayTodos.maxOfOrNull { it.task.weight } ?: 0
 
                                     Box(
@@ -959,12 +1229,24 @@ private fun CalendarSectionContent(
                                                     isSelected && !tokens.isDark -> Color(0xFF181C24)
                                                     isSelected && tokens.isDark -> tokens.accentBlue.copy(alpha = 0.24f)
                                                     isToday -> tokens.stampColor.copy(alpha = if (tokens.isDark) 0.16f else 0.10f)
+                                                    isCustomHoliday -> tokens.semanticWarning.copy(alpha = if (tokens.isDark) 0.16f else 0.12f)
                                                     else -> tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.40f else 0.65f)
                                                 }
                                             )
                                             .clickable { onSelectDate(date) },
                                         contentAlignment = Alignment.Center
                                     ) {
+                                        if (isCustomHoliday) {
+                                            Text(
+                                                text = "休",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isSelected && !tokens.isDark) Color(0xFFFFD8A8) else tokens.semanticWarning,
+                                                modifier = Modifier
+                                                    .align(Alignment.TopEnd)
+                                                    .padding(top = 2.dp, end = 3.dp)
+                                            )
+                                        }
                                         Column(
                                             horizontalAlignment = Alignment.CenterHorizontally,
                                             verticalArrangement = Arrangement.Center
@@ -1005,12 +1287,38 @@ private fun CalendarSectionContent(
         }
 
         item(key = "calendar_day_header") {
-            Text(
-                text = "${selectedDate.monthValue}月${selectedDate.dayOfMonth}日 · ${selectedDayTasks.size} 项安排",
-                style = MaterialTheme.typography.titleMedium,
-                color = tokens.textPrimary,
-                modifier = Modifier.padding(top = 2.dp, start = 2.dp)
-            )
+            val selectedIso = selectedDate.toString()
+            val isSelectedHoliday = selectedIso in settings.customHolidays
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 2.dp, start = 2.dp, end = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "${selectedDate.monthValue}月${selectedDate.dayOfMonth}日 · ${selectedDayTasks.size} 项安排",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = tokens.textPrimary
+                )
+                Box(
+                    modifier = Modifier
+                        .bounceClick { onToggleHoliday(selectedIso) }
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (isSelectedHoliday) tokens.semanticWarning.copy(alpha = if (tokens.isDark) 0.22f else 0.14f)
+                            else tokens.surfaceSubtle
+                        )
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = if (isSelectedHoliday) "已设节假日 ×" else "设为节假日",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = if (isSelectedHoliday) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isSelectedHoliday) tokens.semanticWarning else tokens.textSecondary
+                    )
+                }
+            }
         }
 
         if (selectedDayTasks.isEmpty()) {
@@ -1043,7 +1351,7 @@ private fun CalendarSectionContent(
                     onToggleSubStep = onToggleSubStep,
                     onReopen = { onReopenTask(item.task.id) },
                     onDelete = { onDeleteTask(item.task.id) },
-                    modifier = Modifier.animateItem(placementSpec = spring(0.82f, 380f))
+                    modifier = Modifier.animateItem(placementSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 650f))
                 )
             }
         }
@@ -1054,6 +1362,62 @@ private fun CalendarSectionContent(
  * 彻底去硬框的轻量筛选文字项：
  * 选中态呈现 Apple 原生微凸白瓷/水滴小底（绝不用刺眼实心荧光蓝），未选中态完全无底无框！
  */
+@Composable
+private fun SelectableTaskWrapper(
+    isSelectionMode: Boolean,
+    isSelected: Boolean,
+    onToggleSelect: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    val tokens = LocalTaskBrainTokens.current
+    Row(
+        modifier = modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (isSelectionMode) 10.dp else 0.dp)
+    ) {
+        if (isSelectionMode) {
+            Box(
+                modifier = Modifier
+                    .size(24.dp)
+                    .bounceClick(onClick = onToggleSelect)
+                    .clip(CircleShape)
+                    .background(if (isSelected) tokens.accentBlue else Color.Transparent)
+                    .border(
+                        width = if (isSelected) 0.dp else 1.5.dp,
+                        color = if (isSelected) Color.Transparent else tokens.textMuted,
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                if (isSelected) {
+                    Icon(
+                        imageVector = Icons.Default.Check,
+                        contentDescription = "已选中",
+                        tint = tokens.onAccent,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+        }
+        Box(modifier = Modifier.weight(1f)) {
+            content()
+            // 多选模式下拦截整张卡片点击，单击直接切换选中态
+            if (isSelectionMode) {
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = onToggleSelect
+                        )
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun BorderlessFilterItem(
     label: String,

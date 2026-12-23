@@ -14,6 +14,7 @@ import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
 import com.hemon.taskbrain.reminder.NotificationHelper
 import com.hemon.taskbrain.reminder.ReminderScheduler
+import com.hemon.taskbrain.util.QuietHoursConfig
 import com.hemon.taskbrain.util.TimeUtils
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
@@ -141,9 +142,7 @@ class TaskRepository(
         snapshotMap: Map<String, TodoSnapshotRef>,
         forceFirstAsTopPriority: Boolean = false,
         timezone: String = TimeUtils.DEFAULT_TIMEZONE,
-        quietHoursEnabled: Boolean = true,
-        quietStartMinutes: Int = 23 * 60,
-        quietEndMinutes: Int = 8 * 60 + 30
+        quietConfig: QuietHoursConfig = QuietHoursConfig()
     ): List<BatchPreviewItem> {
         val existingTodos = dao.getAllTodoTasks()
         val seenCreateNorms = mutableSetOf<String>()
@@ -168,9 +167,7 @@ class TaskRepository(
         val creates = staggerBatchDraftTimes(
             drafts = rawCreates,
             timezone = timezone,
-            quietHoursEnabled = quietHoursEnabled,
-            quietStartMinutes = quietStartMinutes,
-            quietEndMinutes = quietEndMinutes
+            quietConfig = quietConfig
         )
 
         val items = mutableListOf<BatchPreviewItem>()
@@ -467,7 +464,11 @@ class TaskRepository(
      * - 用条件 UPDATE WHERE id=? AND status='TODO' 防止双击重复生成下一期
      * - 周期任务自动生成下一期 TODO（重置子步骤、snoozeCount、nagCount、lifetimeNagCount）
      */
-    suspend fun markTaskDone(taskId: Long, timezone: String): DoneResult {
+    suspend fun markTaskDone(
+        taskId: Long,
+        timezone: String,
+        holidayDates: Set<String> = emptySet()
+    ): DoneResult {
         var result = DoneResult(wasUpdated = false)
         database.withTransaction {
             val existing = dao.getTaskById(taskId) ?: return@withTransaction
@@ -485,7 +486,8 @@ class TaskRepository(
                     rule = rule,
                     anchorDay = existing.recurrenceAnchorDay,
                     nowMillis = now,
-                    zoneIdStr = timezone
+                    zoneIdStr = timezone,
+                    holidayDates = holidayDates
                 )
                 val nextTask = existing.copy(
                     id = 0L,
@@ -591,6 +593,38 @@ class TaskRepository(
         scheduler.cancelTask(taskId)
         notificationHelper.cancelNotification(taskId)
         dao.deleteTaskById(taskId)
+    }
+
+    /** 批量删除多条任务并同步取消对应闹钟与通知 */
+    suspend fun deleteTasks(taskIds: Collection<Long>): Int {
+        val unique = taskIds.distinct()
+        unique.forEach { id ->
+            scheduler.cancelTask(id)
+            notificationHelper.cancelNotification(id)
+            dao.deleteTaskById(id)
+        }
+        return unique.size
+    }
+
+    /** 将所有「已完成」任务一键批量归档 */
+    suspend fun archiveAllDoneTasks(): Int {
+        val now = System.currentTimeMillis()
+        val doneItems = dao.getAllTasksWithSubSteps().filter { it.task.status == TaskStatus.DONE }
+        doneItems.forEach { item ->
+            dao.updateTask(item.task.copy(status = TaskStatus.ARCHIVED, updatedAtMillis = now))
+        }
+        return doneItems.size
+    }
+
+    /** 清空全部「已完成 + 已归档」任务 */
+    suspend fun clearDoneAndArchivedTasks(): Int {
+        val targets = dao.getAllTasksWithSubSteps().filter { it.task.status != TaskStatus.TODO }
+        targets.forEach { item ->
+            scheduler.cancelTask(item.task.id)
+            notificationHelper.cancelNotification(item.task.id)
+            dao.deleteTaskById(item.task.id)
+        }
+        return targets.size
     }
 
     /** 顺延指定分钟数（不修改 occurrenceAtMillis，防周期漂移） */
@@ -956,9 +990,7 @@ class TaskRepository(
     private fun staggerBatchDraftTimes(
         drafts: List<AiTaskDraft>,
         timezone: String,
-        quietHoursEnabled: Boolean,
-        quietStartMinutes: Int,
-        quietEndMinutes: Int
+        quietConfig: QuietHoursConfig
     ): List<AiTaskDraft> {
         if (drafts.size <= 1) return drafts
 
@@ -989,9 +1021,7 @@ class TaskRepository(
                 millis = parsed,
                 zoneIdStr = timezone,
                 zone = zone,
-                quietHoursEnabled = quietHoursEnabled,
-                quietStartMinutes = quietStartMinutes,
-                quietEndMinutes = quietEndMinutes
+                quietConfig = quietConfig
             )
 
             // 若与同批任意已排定任务间隔小于 30 分钟，则向后顺延错峰
@@ -1002,9 +1032,7 @@ class TaskRepository(
                     millis = candidate + stepMinutes * 60_000L,
                     zoneIdStr = timezone,
                     zone = zone,
-                    quietHoursEnabled = quietHoursEnabled,
-                    quietStartMinutes = quietStartMinutes,
-                    quietEndMinutes = quietEndMinutes
+                    quietConfig = quietConfig
                 )
             }
 
@@ -1014,19 +1042,17 @@ class TaskRepository(
         return result
     }
 
-    /** 自动避开午休（12:00–13:30）与用户设定的夜间免打扰时段 */
+    /** 自动避开午休（12:00–13:30）与用户设定的工作日/周末节假日免打扰时段 */
     private fun alignToActiveWorkSlot(
         millis: Long,
         zoneIdStr: String,
         zone: java.time.ZoneId,
-        quietHoursEnabled: Boolean,
-        quietStartMinutes: Int,
-        quietEndMinutes: Int
+        quietConfig: QuietHoursConfig
     ): Long {
         var cur = millis
         repeat(3) {
-            if (quietHoursEnabled && TimeUtils.isInQuietHours(cur, zoneIdStr, quietStartMinutes, quietEndMinutes)) {
-                cur = TimeUtils.nextQuietEndMillis(cur, zoneIdStr, quietStartMinutes, quietEndMinutes)
+            if (TimeUtils.isInQuietHours(cur, zoneIdStr, quietConfig)) {
+                cur = TimeUtils.nextQuietEndMillis(cur, zoneIdStr, quietConfig)
             }
             val zdt = java.time.Instant.ofEpochMilli(cur).atZone(zone)
             val minuteOfDay = zdt.hour * 60 + zdt.minute

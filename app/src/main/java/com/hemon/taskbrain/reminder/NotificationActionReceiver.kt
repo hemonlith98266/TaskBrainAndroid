@@ -33,7 +33,11 @@ class NotificationActionReceiver : BroadcastReceiver() {
                 val settings = app.settingsRepository.getCurrentSettings()
                 when (actionType) {
                     NotificationHelper.ACTION_DONE -> {
-                        val result = app.taskRepository.markTaskDone(taskId, settings.timezone)
+                        val result = app.taskRepository.markTaskDone(
+                            taskId = taskId,
+                            timezone = settings.timezone,
+                            holidayDates = settings.customHolidays.toSet()
+                        )
                         if (settings.tempFocusTaskId == taskId) {
                             app.settingsRepository.clearTempFocus()
                             app.reminderScheduler.cancelTempFocus()
