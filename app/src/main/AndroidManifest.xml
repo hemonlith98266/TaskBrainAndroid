@@ -74,6 +74,11 @@
             android:name=".reminder.NotificationActionReceiver"
             android:exported="false" />
 
+        <!-- PackageInstaller 原生轻量应用内更新回调接收器 -->
+        <receiver
+            android:name=".util.UpdateInstallReceiver"
+            android:exported="false" />
+
         <!-- 开机/改时间/跨时区/精准闹钟权限变更自动重建闹钟 -->
         <receiver
             android:name=".reminder.BootReceiver"
