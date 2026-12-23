@@ -1222,8 +1222,7 @@ private fun ManualTaskDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 BorderlessFilterItem(
-                    label = if (setAsTopPriority) "★ 设为当前第一要务（${defaultTempFocusMinutes}m后复催，其余暂静默）"
-                    else "设为当前第一要务（暂管此项）",
+                    label = if (setAsTopPriority) "此刻 · ${defaultTempFocusMinutes}m" else "此刻专注",
                     selected = setAsTopPriority,
                     onClick = { setAsTopPriority = !setAsTopPriority }
                 )

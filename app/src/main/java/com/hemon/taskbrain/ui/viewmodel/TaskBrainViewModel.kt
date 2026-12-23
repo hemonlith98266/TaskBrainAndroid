@@ -609,7 +609,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
             _selectedTab.value = FocusTab.TODAY_AND_OVERDUE
             val title = todos.firstOrNull { it.id == taskId }?.title.orEmpty()
             val label = if (title.isNotBlank()) "「$title」" else "该任务"
-            emitToast("已设为当前第一要务：$label · ${durationMin}分钟后复催，其余提醒暂静默")
+            emitToast("此刻 $label · ${durationMin}m 后提醒")
         }
     }
 
@@ -619,14 +619,14 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
             app.reminderScheduler.cancelTempFocus()
             val cleared = settingsRepo.getCurrentSettings()
             app.reminderScheduler.rescheduleAllTodo(taskRepo.getAllTodoTasks(), cleared)
-            if (showToast) emitToast("已退出第一要务，其余任务提醒已恢复")
+            if (showToast) emitToast("已恢复全部提醒")
         }
     }
 
     fun updateTempFocusDefaultMinutes(minutes: Int) {
         viewModelScope.launch {
             settingsRepo.updateTempFocusDefaultMinutes(minutes)
-            emitToast("第一要务默认复催已设为 $minutes 分钟")
+            emitToast("此刻专注已设为 $minutes 分钟")
         }
     }
 

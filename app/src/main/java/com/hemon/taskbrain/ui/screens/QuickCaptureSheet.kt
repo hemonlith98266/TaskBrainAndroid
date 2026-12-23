@@ -312,12 +312,12 @@ private fun BatchPreviewTicketRow(
                         )
                     ) {
                         Text(
-                            text = if (item.setAsTopPriority) "★ 第一要务" else "设为首务",
+                            text = if (item.setAsTopPriority) "此刻" else "专注",
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = if (item.setAsTopPriority) FontWeight.Bold else FontWeight.Medium,
                             color = if (item.setAsTopPriority) tokens.semanticWarning else tokens.textSecondary,
                             maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                         )
                     }
                     Spacer(modifier = Modifier.width(6.dp))

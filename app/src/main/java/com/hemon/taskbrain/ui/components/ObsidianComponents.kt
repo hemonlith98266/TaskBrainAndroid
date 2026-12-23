@@ -790,25 +790,29 @@ fun MetallicSpotlightTaskCard(
                                 .background(Color(0xFFF6C68E))
                         )
                         Text(
-                            text = "当前第一要务 · 剩 ${tempFocusRemainingMinutes.coerceAtLeast(1)}m 复催 · 其余静默",
-                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            text = "此刻 · ${tempFocusRemainingMinutes.coerceAtLeast(1)}m",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFeatureSettings = "tnum",
+                                letterSpacing = 0.4.sp
+                            ),
                             color = Color(0xFFFFE9CF),
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = FontWeight.SemiBold,
                             maxLines = 1
                         )
                     }
                     Box(
                         modifier = Modifier
+                            .size(22.dp)
                             .bounceClick(onClick = onClearTempFocus)
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(Color.White.copy(alpha = 0.14f))
-                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.12f)),
+                        contentAlignment = Alignment.Center
                     ) {
-                        Text(
-                            text = "退出",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = Color.White.copy(alpha = 0.88f),
-                            fontWeight = FontWeight.Medium
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "结束专注",
+                            tint = Color.White.copy(alpha = 0.78f),
+                            modifier = Modifier.size(13.dp)
                         )
                     }
                 }
@@ -914,11 +918,6 @@ fun MetallicSpotlightTaskCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = "复催",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.68f)
-                            )
                             listOf(5, 10, 20, 30).forEach { min ->
                                 Box(
                                     modifier = Modifier
@@ -927,8 +926,8 @@ fun MetallicSpotlightTaskCard(
                                             onChangeTempFocusMinutes(min)
                                         }
                                         .clip(RoundedCornerShape(999.dp))
-                                        .background(Color.White.copy(alpha = 0.14f))
-                                        .padding(horizontal = 9.dp, vertical = 4.dp)
+                                        .background(Color.White.copy(alpha = 0.13f))
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
                                 ) {
                                     Text(
                                         text = "${min}m",
@@ -1748,51 +1747,6 @@ fun PermanentQuickCaptureBar(
             .animateContentSize(animationSpec = spring(dampingRatio = 0.84f, stiffness = 440f)),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // 平时完全隐身保持底栏纯净；有输入内容时才轻浮一枚「设为当前第一要务」克制开关
-        AnimatedVisibility(
-            visible = canSend,
-            enter = expandVertically(spring(0.84f, 440f)) + fadeIn(tween(140)),
-            exit = shrinkVertically(spring(0.86f, 460f)) + fadeOut(tween(110))
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.Start
-            ) {
-                Row(
-                    modifier = Modifier
-                        .bounceClick(onClick = onToggleTopPriority)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(
-                            if (setAsTopPriority) tokens.semanticWarning.copy(alpha = if (tokens.isDark) 0.22f else 0.14f)
-                            else tokens.glassBg
-                        )
-                        .border(
-                            width = 0.75.dp,
-                            color = if (setAsTopPriority) tokens.semanticWarning.copy(alpha = 0.72f) else tokens.rimBorderStrong,
-                            shape = RoundedCornerShape(999.dp)
-                        )
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(6.dp)
-                            .clip(CircleShape)
-                            .background(if (setAsTopPriority) tokens.semanticWarning else tokens.textMuted)
-                    )
-                    Text(
-                        text = if (setAsTopPriority) "★ 将设为当前第一要务（${defaultTempFocusMinutes}m后复催，其余暂静默）"
-                        else "设为当前第一要务（暂管此项）",
-                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = if (setAsTopPriority) FontWeight.SemiBold else FontWeight.Medium,
-                        color = if (setAsTopPriority) tokens.semanticWarning else tokens.textSecondary,
-                        maxLines = 1
-                    )
-                }
-            }
-        }
-
         if (imageUris.isNotEmpty()) {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1842,19 +1796,53 @@ fun PermanentQuickCaptureBar(
                         fontSize = 14.5.sp,
                         lineHeight = 20.sp
                     ),
-                    cursorBrush = SolidColor(tokens.accentBlue),
+                    cursorBrush = SolidColor(if (setAsTopPriority) tokens.semanticWarning else tokens.accentBlue),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
 
-            IconButton(onClick = onRequestVoice, enabled = !isAnalyzing, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Default.Mic, "语音速记", tint = tokens.textSecondary, modifier = Modifier.size(20.dp))
-            }
-            IconButton(onClick = onRequestCamera, enabled = !isAnalyzing, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Default.CameraAlt, "拍照", tint = tokens.textSecondary, modifier = Modifier.size(19.dp))
-            }
-            IconButton(onClick = onRequestGallery, enabled = !isAnalyzing, modifier = Modifier.size(36.dp)) {
-                Icon(Icons.Default.PhotoLibrary, "相册", tint = tokens.textSecondary, modifier = Modifier.size(19.dp))
+            if (canSend) {
+                // 输入态内嵌极简「此刻」轻胶囊（零外挂长条，点亮化为温润暖金）
+                Row(
+                    modifier = Modifier
+                        .bounceClick(onClick = onToggleTopPriority)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            if (setAsTopPriority) tokens.semanticWarning.copy(alpha = if (tokens.isDark) 0.22f else 0.14f)
+                            else tokens.surfaceSubtle.copy(alpha = 0.72f)
+                        )
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    if (setAsTopPriority) {
+                        Box(
+                            modifier = Modifier
+                                .size(5.dp)
+                                .clip(CircleShape)
+                                .background(tokens.semanticWarning)
+                        )
+                    }
+                    Text(
+                        text = if (setAsTopPriority) "此刻 · ${defaultTempFocusMinutes}m" else "此刻",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = if (setAsTopPriority) FontWeight.SemiBold else FontWeight.Medium,
+                        color = if (setAsTopPriority) tokens.semanticWarning else tokens.textSecondary,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+            } else {
+                IconButton(onClick = onRequestVoice, enabled = !isAnalyzing, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Default.Mic, "语音速记", tint = tokens.textSecondary, modifier = Modifier.size(20.dp))
+                }
+                IconButton(onClick = onRequestCamera, enabled = !isAnalyzing, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Default.CameraAlt, "拍照", tint = tokens.textSecondary, modifier = Modifier.size(19.dp))
+                }
+                IconButton(onClick = onRequestGallery, enabled = !isAnalyzing, modifier = Modifier.size(36.dp)) {
+                    Icon(Icons.Default.PhotoLibrary, "相册", tint = tokens.textSecondary, modifier = Modifier.size(19.dp))
+                }
             }
 
             Box(
@@ -1866,9 +1854,12 @@ fun PermanentQuickCaptureBar(
                     .clip(CircleShape)
                     .drawBehind {
                         if (canSend || isAnalyzing) {
-                            drawCircle(
-                                brush = Brush.linearGradient(listOf(tokens.accentBlue, tokens.semanticIndigo))
-                            )
+                            val sendColors = if (setAsTopPriority) {
+                                listOf(Color(0xFFD8883C), Color(0xFFB86724))
+                            } else {
+                                listOf(tokens.accentBlue, tokens.semanticIndigo)
+                            }
+                            drawCircle(brush = Brush.linearGradient(sendColors))
                             drawCircle(
                                 brush = Brush.radialGradient(
                                     colors = listOf(Color.White.copy(alpha = 0.35f), Color.Transparent),

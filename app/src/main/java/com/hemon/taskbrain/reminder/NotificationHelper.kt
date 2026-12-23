@@ -109,15 +109,15 @@ class NotificationHelper(private val context: Context) {
 
         val channelId = if (task.weight >= 90 || isTempFocusCheckIn) CHANNEL_URGENT else CHANNEL_NORMAL
         val prefix = when {
-            isTempFocusCheckIn -> "🎯 第一要务复核 "
+            isTempFocusCheckIn -> "此刻 · "
             task.nagCount > 0 -> "⚠️第${task.nagCount}次催办 "
             else -> ""
         }
         val contentTitle = "$prefix${task.title}"
 
         val firstLine = if (isTempFocusCheckIn) {
-            if (task.nextAction.isNotBlank()) "▶ ${task.nextAction}（其他任务提醒已恢复）"
-            else "▶ 短时专心已到点，检查进展（其他任务提醒已恢复）"
+            if (task.nextAction.isNotBlank()) "▶ ${task.nextAction}"
+            else "▶ 时间到了，看看进展"
         } else if (task.nextAction.isNotBlank()) {
             "▶ ${task.nextAction}"
         } else {

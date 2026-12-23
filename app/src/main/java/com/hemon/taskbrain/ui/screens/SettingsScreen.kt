@@ -574,7 +574,7 @@ fun SettingsScreen(
                             }
                         }
 
-                        Text("第一要务默认复催时长（双击临时置顶）", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
+                        Text("此刻专注默认时长", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf(5, 10, 15, 20, 30).forEach { minutes ->
                                 val selected = settings.tempFocusDefaultMinutes == minutes
