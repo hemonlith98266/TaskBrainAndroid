@@ -11,8 +11,11 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.Font
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import com.hemon.taskbrain.R
 import com.hemon.taskbrain.data.settings.ThemeMode
 
 /**
@@ -315,47 +318,74 @@ private val FullLightColorScheme = lightColorScheme(
     onErrorContainer = Color(0xFF8C1D18)
 )
 
+/**
+ * 华为官方免费商用鸿蒙黑体（HarmonyOS Sans SC）
+ * 覆盖常规/中等/粗体三档字重，Compose 自动按字重就近匹配 SemiBold / ExtraBold / Black
+ */
+val HarmonyOsSansFontFamily = FontFamily(
+    Font(R.font.harmonyos_sans_sc_regular, FontWeight.Normal),
+    Font(R.font.harmonyos_sans_sc_medium, FontWeight.Medium),
+    Font(R.font.harmonyos_sans_sc_bold, FontWeight.Bold)
+)
+
+private val BaseTypography = Typography()
+
 private val TaskBrainTypography = Typography(
+    displayLarge = BaseTypography.displayLarge.copy(fontFamily = HarmonyOsSansFontFamily),
+    displayMedium = BaseTypography.displayMedium.copy(fontFamily = HarmonyOsSansFontFamily),
+    displaySmall = BaseTypography.displaySmall.copy(fontFamily = HarmonyOsSansFontFamily),
     headlineLarge = TextStyle(
+        fontFamily = HarmonyOsSansFontFamily,
         fontSize = 32.sp,
         lineHeight = 38.sp,
-        fontWeight = FontWeight.Black,
-        letterSpacing = (-0.6).sp
+        fontWeight = FontWeight.Bold,
+        letterSpacing = (-0.5).sp
     ),
     headlineMedium = TextStyle(
+        fontFamily = HarmonyOsSansFontFamily,
         fontSize = 26.sp,
         lineHeight = 32.sp,
         fontWeight = FontWeight.Bold,
-        letterSpacing = (-0.4).sp
+        letterSpacing = (-0.3).sp
     ),
+    headlineSmall = BaseTypography.headlineSmall.copy(fontFamily = HarmonyOsSansFontFamily),
     titleLarge = TextStyle(
+        fontFamily = HarmonyOsSansFontFamily,
         fontSize = 20.sp,
         lineHeight = 26.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = (-0.2).sp
     ),
     titleMedium = TextStyle(
+        fontFamily = HarmonyOsSansFontFamily,
         fontSize = 16.sp,
         lineHeight = 22.sp,
-        fontWeight = FontWeight.SemiBold,
+        fontWeight = FontWeight.Medium,
         letterSpacing = (-0.1).sp
     ),
+    titleSmall = BaseTypography.titleSmall.copy(fontFamily = HarmonyOsSansFontFamily),
+    bodyLarge = BaseTypography.bodyLarge.copy(fontFamily = HarmonyOsSansFontFamily),
     bodyMedium = TextStyle(
+        fontFamily = HarmonyOsSansFontFamily,
         fontSize = 14.sp,
         lineHeight = 20.sp,
         fontWeight = FontWeight.Normal
     ),
     bodySmall = TextStyle(
+        fontFamily = HarmonyOsSansFontFamily,
         fontSize = 12.5.sp,
         lineHeight = 17.sp,
         fontWeight = FontWeight.Normal
     ),
+    labelLarge = BaseTypography.labelLarge.copy(fontFamily = HarmonyOsSansFontFamily),
     labelMedium = TextStyle(
+        fontFamily = HarmonyOsSansFontFamily,
         fontSize = 12.5.sp,
         lineHeight = 16.sp,
         fontWeight = FontWeight.Medium
     ),
     labelSmall = TextStyle(
+        fontFamily = HarmonyOsSansFontFamily,
         fontSize = 11.sp,
         lineHeight = 14.sp,
         fontWeight = FontWeight.Medium

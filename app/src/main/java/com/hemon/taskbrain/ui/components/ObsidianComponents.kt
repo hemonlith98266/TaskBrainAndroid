@@ -50,18 +50,14 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.EventNote
-import androidx.compose.material.icons.filled.LocalFireDepartment
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Restore
-import androidx.compose.material.icons.filled.TaskAlt
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -103,7 +99,6 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
-import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -684,21 +679,17 @@ fun MetallicSpotlightTaskCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.weight(1f)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(30.dp)
-                            .clip(CircleShape)
-                            .background(Color.White.copy(alpha = 0.18f)),
-                        contentAlignment = Alignment.Center
-                    ) {
+                    if (task.isPinned) {
                         Icon(
-                            imageVector = if (task.isPinned) Icons.Default.PushPin else Icons.Default.LocalFireDepartment,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(16.dp)
+                            imageVector = Icons.Default.PushPin,
+                            contentDescription = "置顶",
+                            tint = Color.White.copy(alpha = 0.85f),
+                            modifier = Modifier.size(13.dp)
                         )
                     }
                     Text(
@@ -763,9 +754,9 @@ fun MetallicSpotlightTaskCard(
 
 /**
  * 1:1 复刻「存根」03_钱包-流水列表 精工细齿无缝纸票任务卡：
- * - 最左侧 42dp 精工渐变超椭圆语义图标锚点 + 2 行精炼排版（高度紧致 ~80dp！）
- * - 69% 处用 18 齿极细无缝微齿（齿深仅 2.2dp，无傻大缺口、无黑粗缝！）自然咬合
- * - 右侧 31% 低饱和深沉着色副券 + **纯粹高对比质感白大数字（浅色黑曜墨色）** + 微小语义色点
+ * - 纯粹 2 行无冗余图标排版（左侧 18dp 留白与焦点卡/顶部电影票严格垂直对齐）
+ * - 69.5% 处用 18 齿极细无缝微齿（齿深仅 2.2dp，无傻大缺口、无黑粗缝！）自然咬合
+ * - 右侧 30.5% 低饱和深沉着色副券 + **纯粹高对比质感白大数字（浅色黑曜墨色）** + 微小语义色点
  * - 催办红章跨骑压在左票身文字尾部；右滑沿细齿撕票完成；轻点原地弹簧展开自定义 3 槽位 + 详情！
  */
 @Composable
@@ -794,14 +785,6 @@ fun CustomizableTaskTicketCard(
         TaskStatus.DONE -> tokens.stubDoneStart to tokens.stubDoneEnd
         TaskStatus.ARCHIVED -> tokens.stubArchivedStart to tokens.stubArchivedEnd
         else -> tokens.stubGradientForWeight(task.weight)
-    }
-
-    // 精工语义图标与图标色调
-    val iconSpec: Pair<ImageVector, Color> = when {
-        task.status == TaskStatus.DONE -> Icons.Default.TaskAlt to tokens.semanticGreen
-        task.weight >= 90 -> Icons.Default.LocalFireDepartment to tokens.semanticUrgent
-        task.weight >= 70 -> Icons.Default.Bolt to tokens.semanticWarning
-        else -> Icons.Default.EventNote to tokens.accentBlue
     }
 
     var isExpanded by remember(task.id) { mutableStateOf(false) }
@@ -992,55 +975,41 @@ fun CustomizableTaskTicketCard(
                         .height(IntrinsicSize.Min),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // 左侧主体区（69.5%）：精工 42dp 渐变超椭圆图标 + 2 行优雅排版
-                    Row(
+                    // 左侧主体区（69.5%）：纯粹 2 行杂志级排版，无冗余装饰图标
+                    Column(
                         modifier = Modifier
                             .weight(0.695f)
-                            .padding(start = 14.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            .padding(start = 18.dp, end = 12.dp, top = 15.dp, bottom = 15.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        ObsidianIconSquircle(
-                            icon = iconSpec.first,
-                            tint = iconSpec.second,
-                            size = 42.dp,
-                            iconSize = 20.dp,
-                            solidStyle = true
-                        )
-
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                if (task.isPinned && isTodo) {
-                                    Icon(
-                                        imageVector = Icons.Default.PushPin,
-                                        contentDescription = "置顶",
-                                        tint = tokens.accentBlue,
-                                        modifier = Modifier.size(12.dp)
-                                    )
-                                }
-                                Text(
-                                    text = task.title,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
-                                    color = tokens.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                            if (task.isPinned && isTodo) {
+                                Icon(
+                                    imageVector = Icons.Default.PushPin,
+                                    contentDescription = "置顶",
+                                    tint = tokens.accentBlue,
+                                    modifier = Modifier.size(12.dp)
                                 )
                             }
-
                             Text(
-                                text = if (isOverdue) "已逾期 · $metaLine" else metaLine,
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                color = if (isOverdue) tokens.semanticUrgent else tokens.textSecondary,
+                                text = task.title,
+                                style = MaterialTheme.typography.titleMedium.copy(fontSize = 16.sp),
+                                color = tokens.textPrimary,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+
+                        Text(
+                            text = if (isOverdue) "已逾期 · $metaLine" else metaLine,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = if (isOverdue) tokens.semanticUrgent else tokens.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
 
                     // 右侧副券（30.5%）：深沉低饱和底色 + 纯粹质感白大数字（浅色黑曜墨色）！
@@ -1373,7 +1342,7 @@ fun PermanentQuickCaptureBar(
                     enabled = !isAnalyzing,
                     minLines = 1,
                     maxLines = 4,
-                    textStyle = TextStyle(
+                    textStyle = MaterialTheme.typography.bodyMedium.copy(
                         color = tokens.textPrimary,
                         fontSize = 14.5.sp,
                         lineHeight = 20.sp
