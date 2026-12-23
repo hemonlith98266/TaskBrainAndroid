@@ -62,20 +62,29 @@ object AppUpdateManager {
         .followRedirects(false)
         .build()
 
-    /** 检测 GitHub 最新 Release 版本（私有仓库需传 githubToken） */
+    /** 检测 GitHub 最新 Release 版本（私有仓库需传 githubToken；Token 失效时自动回退公开仓匿名查询） */
     suspend fun checkLatestRelease(githubToken: String = ""): Result<AppUpdateInfo> = withContext(Dispatchers.IO) {
         runCatching {
             val token = githubToken.trim()
-            val reqBuilder = Request.Builder()
-                .url(LATEST_RELEASE_API)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "DingDongJi/${BuildConfig.VERSION_NAME}")
-            if (token.isNotEmpty()) {
-                reqBuilder.header("Authorization", "Bearer $token")
+            fun buildRequest(useToken: String): Request {
+                val rb = Request.Builder()
+                    .url(LATEST_RELEASE_API)
+                    .header("Accept", "application/vnd.github+json")
+                    .header("User-Agent", "DingDongJi/${BuildConfig.VERSION_NAME}")
+                if (useToken.isNotEmpty()) {
+                    rb.header("Authorization", "Bearer $useToken")
+                }
+                return rb.build()
             }
 
-            client.newCall(reqBuilder.build()).execute().use { resp ->
-                if (resp.code == 404) {
+            var resp = client.newCall(buildRequest(token)).execute()
+            if (token.isNotEmpty() && (resp.code == 401 || resp.code == 403)) {
+                resp.close()
+                resp = client.newCall(buildRequest("")).execute()
+            }
+
+            resp.use { r ->
+                if (r.code == 404) {
                     val hint = if (token.isEmpty()) {
                         "未找到 Release（404）：你的仓库是私有仓库，请在下方填入 GitHub 只读 Token，或将仓库改为 Public 公开"
                     } else {
@@ -83,13 +92,13 @@ object AppUpdateManager {
                     }
                     throw IllegalStateException(hint)
                 }
-                if (resp.code == 401 || resp.code == 403) {
-                    throw IllegalStateException("GitHub 鉴权失败（HTTP ${resp.code}），请检查 Token 是否有效")
+                if (r.code == 401 || r.code == 403) {
+                    throw IllegalStateException("GitHub 鉴权失败（HTTP ${r.code}），请检查 Token 是否有效")
                 }
-                if (!resp.isSuccessful) {
-                    throw IllegalStateException("检查更新失败（HTTP ${resp.code}）")
+                if (!r.isSuccessful) {
+                    throw IllegalStateException("检查更新失败（HTTP ${r.code}）")
                 }
-                val bodyStr = resp.body?.string().orEmpty()
+                val bodyStr = r.body?.string().orEmpty()
                 val obj = json.parseToJsonElement(bodyStr).jsonObject
                 val tag = obj["tag_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
                 val versionName = tag.removePrefix("v").ifBlank { "未知版本" }
@@ -209,9 +218,30 @@ object AppUpdateManager {
         }.getOrNull()
     }
 
+    const val EXTRA_APK_PATH = "extra_apk_path"
+
+    /** 使用系统标准 ACTION_VIEW 调起安装包（作为 PackageInstaller 受限时的兜底方案） */
+    fun launchFallbackInstaller(context: Context, apkFile: File): Boolean {
+        if (!apkFile.exists()) return false
+        return runCatching {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                apkFile
+            )
+            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(installIntent)
+            true
+        }.getOrDefault(false)
+    }
+
     /**
-     * 使用 Android 官方 PackageInstaller.Session 发起轻量原生更新（告别老式全屏转圈安装器）；
-     * 未开启未知来源权限时先跳转授权；异常时自动回退至 ACTION_VIEW 独立任务栈。
+     * 使用 Android 官方 PackageInstaller.Session 发起轻量原生更新；
+     * 使用 USER_ACTION_REQUIRED 避免国产 ROM 拒绝静默自更新；失败时自动回退至 ACTION_VIEW。
      */
     suspend fun installApk(context: Context, apkFile: File): Boolean = withContext(Dispatchers.IO) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !context.packageManager.canRequestPackageInstalls()) {
@@ -232,7 +262,7 @@ object AppUpdateManager {
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
                 setAppPackageName(context.packageName)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_NOT_REQUIRED)
+                    setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
                 }
             }
             val sessionId = installer.createSession(params)
@@ -243,7 +273,9 @@ object AppUpdateManager {
                     }
                     session.fsync(out)
                 }
-                val callbackIntent = Intent(context, UpdateInstallReceiver::class.java)
+                val callbackIntent = Intent(context, UpdateInstallReceiver::class.java).apply {
+                    putExtra(EXTRA_APK_PATH, apkFile.absolutePath)
+                }
                 val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
                 } else {
@@ -256,18 +288,8 @@ object AppUpdateManager {
         }.getOrDefault(false)
 
         if (!sessionOk) {
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                apkFile
-            )
-            val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
             withContext(Dispatchers.Main) {
-                context.startActivity(installIntent)
+                launchFallbackInstaller(context, apkFile)
             }
         }
         true

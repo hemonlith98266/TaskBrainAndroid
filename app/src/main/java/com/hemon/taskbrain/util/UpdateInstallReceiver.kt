@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.PackageInstaller
 import android.widget.Toast
 import androidx.core.content.IntentCompat
+import java.io.File
 
 /**
  * 接收 Android PackageInstaller Session 安装回调：
@@ -30,13 +31,33 @@ class UpdateInstallReceiver : BroadcastReceiver() {
             PackageInstaller.STATUS_FAILURE_ABORTED -> {
                 // 用户主动取消安装，无需报错
             }
-            else -> {
-                val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
+            PackageInstaller.STATUS_FAILURE_CONFLICT -> {
                 Toast.makeText(
                     context,
-                    if (msg.isNotBlank()) "安装未完成：$msg" else "安装未完成，请重试",
+                    "签名冲突无法覆盖安装：请先在设置里导出备份，卸载旧版后再安装",
                     Toast.LENGTH_LONG
                 ).show()
+            }
+            else -> {
+                val msg = intent.getStringExtra(PackageInstaller.EXTRA_STATUS_MESSAGE).orEmpty()
+                val apkPath = intent.getStringExtra(AppUpdateManager.EXTRA_APK_PATH).orEmpty()
+                val isSignatureError = msg.contains("INCOMPATIBLE", ignoreCase = true) ||
+                    msg.contains("SIGNATURE", ignoreCase = true)
+                if (isSignatureError) {
+                    Toast.makeText(
+                        context,
+                        "签名不一致无法覆盖安装：请先在设置里导出备份，卸载旧版后再安装",
+                        Toast.LENGTH_LONG
+                    ).show()
+                } else if (apkPath.isNotBlank() && AppUpdateManager.launchFallbackInstaller(context, File(apkPath))) {
+                    // 国产 ROM 限制 PackageInstaller 时自动无缝切回标准安装器
+                } else {
+                    Toast.makeText(
+                        context,
+                        if (msg.isNotBlank()) "安装未完成：$msg" else "安装未完成，请重试",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             }
         }
     }
