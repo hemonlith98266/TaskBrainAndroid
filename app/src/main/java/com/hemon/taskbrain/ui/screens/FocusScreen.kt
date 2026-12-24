@@ -13,6 +13,7 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.updateTransition
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
@@ -77,6 +78,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -86,6 +88,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -109,11 +112,13 @@ import androidx.compose.runtime.rememberUpdatedState
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.zIndex
 import com.hemon.taskbrain.ui.theme.LocalAuroraAccentState
 import com.hemon.taskbrain.ui.theme.sampleAuroraHuePalette
@@ -139,6 +144,7 @@ import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
 import com.hemon.taskbrain.ui.components.liquidGlassSurface
 import com.hemon.taskbrain.ui.components.rememberReduceMotion
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
+import com.hemon.taskbrain.ui.viewmodel.CalendarIndex
 import com.hemon.taskbrain.ui.viewmodel.CaptureBarUiState
 import com.hemon.taskbrain.ui.viewmodel.FocusTab
 import com.hemon.taskbrain.ui.viewmodel.TaskSortMode
@@ -174,7 +180,9 @@ fun FocusScreen(
     onSelectTopSection: (TopSection) -> Unit,
     onSelectTab: (FocusTab) -> Unit,
     onToggleSort: () -> Unit,
-    onToggleTag: (String?) -> Unit,
+    onSelectTag: (String?) -> Unit,
+    calendarIndex: CalendarIndex,
+    legacyTags: List<String>,
     onAddCustomTag: (String) -> Unit,
     onRemoveCustomTag: (String) -> Unit,
     onToggleHoliday: (String) -> Unit,
@@ -220,7 +228,8 @@ fun FocusScreen(
         }
     }
     val now = liveNowMillis
-    val endOfToday = remember(settings.timezone, allTasks.size) {
+    val todayDate = remember(settings.timezone, now) { TimeUtils.toLocalDate(now, settings.timezone) }
+    val endOfToday = remember(settings.timezone, todayDate) {
         TimeUtils.endOfTodayMillis(settings.timezone, now)
     }
 
@@ -235,12 +244,7 @@ fun FocusScreen(
     val urgentCount = remember(allTodo) { allTodo.count { it.task.weight >= 90 } }
     val showRescueCapsule = allTodo.size >= 5 || overdueCount >= 2
 
-    val allTags = remember(allTasks) {
-        allTasks.flatMap { it.task.tagList }.distinct().take(12)
-    }
-
-    val todayDate = remember(settings.timezone) { TimeUtils.toLocalDate(now, settings.timezone) }
-    val dateSubtitle = remember(settings.timezone) {
+    val dateSubtitle = remember(settings.timezone, todayDate) {
         val zone = TimeUtils.safeZoneId(settings.timezone)
         Instant.ofEpochMilli(now).atZone(zone)
             .format(DateTimeFormatter.ofPattern("EEEE · M月d日", Locale.CHINA))
@@ -258,28 +262,48 @@ fun FocusScreen(
     var showClearDoneConfirm by remember { mutableStateOf(false) }
     var showArchiveVault by remember { mutableStateOf(false) }
 
+    // 日历视图在首屏列表稳定后空闲预热一次，之后常驻保活：切换零冷挂载
+    var calendarPreloaded by remember { mutableStateOf(topSection == TopSection.CALENDAR) }
+    LaunchedEffect(Unit) {
+        if (!calendarPreloaded) {
+            delay(180)
+            calendarPreloaded = true
+        }
+    }
+    LaunchedEffect(topSection) {
+        if (topSection == TopSection.CALENDAR && !calendarPreloaded) {
+            calendarPreloaded = true
+        }
+    }
+
     BackHandler(enabled = isSelectionMode) {
         isSelectionMode = false
         selectedTaskIds = emptySet()
     }
 
-    val currentVisibleIds = remember(allTasks, selectedTab, selectedTag, searchQuery, endOfToday) {
-        val q = searchQuery.trim().lowercase()
-        val base = allTasks.filter { item ->
-            val t = item.task
-            val tagOk = selectedTag == null || t.tagList.any { it.equals(selectedTag, ignoreCase = true) }
-            val queryOk = q.isEmpty() ||
-                t.title.lowercase().contains(q) ||
-                t.nextAction.lowercase().contains(q) ||
-                t.notes.lowercase().contains(q) ||
-                t.tags.lowercase().contains(q)
-            tagOk && queryOk
+    // 多选全选用集合仅在多选态计算；普通浏览态切换标签筛选不重复扫描全表
+    val currentVisibleIds = remember(allTasks, selectedTab, selectedTag, searchQuery, endOfToday, isSelectionMode) {
+        if (!isSelectionMode) {
+            emptySet()
+        } else {
+            val q = searchQuery.trim().lowercase()
+            val selectedTagLower = selectedTag?.trim()?.lowercase()
+            val base = allTasks.filter { item ->
+                val t = item.task
+                val tagOk = selectedTagLower == null || selectedTagLower in t.lowercaseTagSet
+                val queryOk = q.isEmpty() ||
+                    t.title.lowercase().contains(q) ||
+                    t.nextAction.lowercase().contains(q) ||
+                    t.notes.lowercase().contains(q) ||
+                    t.tags.lowercase().contains(q)
+                tagOk && queryOk
+            }
+            when (selectedTab) {
+                FocusTab.TODAY_AND_OVERDUE -> base.filter { it.task.status == TaskStatus.TODO && it.task.remindAtMillis < endOfToday }
+                FocusTab.ALL_TODO -> base.filter { it.task.status == TaskStatus.TODO }
+                FocusTab.DONE_AND_ARCHIVED -> base.filter { it.task.status == TaskStatus.DONE }
+            }.map { it.task.id }.toSet()
         }
-        when (selectedTab) {
-            FocusTab.TODAY_AND_OVERDUE -> base.filter { it.task.status == TaskStatus.TODO && it.task.remindAtMillis < endOfToday }
-            FocusTab.ALL_TODO -> base.filter { it.task.status == TaskStatus.TODO }
-            FocusTab.DONE_AND_ARCHIVED -> base.filter { it.task.status == TaskStatus.DONE }
-        }.map { it.task.id }.toSet()
     }
 
     fun toggleSelectTask(id: Long) {
@@ -442,121 +466,145 @@ fun FocusScreen(
                 )
             }
 
-            // 2. 滚动内容舞台
-            Box(modifier = Modifier.weight(1f)) {
-                AnimatedContent(
-                    targetState = topSection,
-                    transitionSpec = {
-                        if (reduceMotion) {
-                            fadeIn(tween(120)) togetherWith fadeOut(tween(90))
-                        } else {
-                            val dir = if (targetState.ordinal > initialState.ordinal) 1 else -1
-                            (fadeIn(tween(TaskBrainMotion.TAB_ENTER_MS, easing = TaskBrainMotion.EaseOut)) +
-                                slideInHorizontally(tween(TaskBrainMotion.TAB_ENTER_MS, easing = TaskBrainMotion.EaseOut)) { it * dir / 14 }) togetherWith
-                                (fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut)) +
-                                    slideOutHorizontally(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut)) { -it * dir / 14 })
-                        }
-                    },
-                    label = "topSectionSwitch"
-                ) { section ->
-                    when (section) {
-                        TopSection.LIST -> {
-                            ListSectionContent(
-                                allTasks = allTasks,
-                                allTodo = allTodo,
-                                doneOnlyCount = doneOnlyCount,
-                                urgentCount = urgentCount,
-                                dateSubtitle = dateSubtitle,
-                                showRescueCapsule = showRescueCapsule,
-                                allTags = allTags,
-                                settings = settings,
-                                endOfToday = endOfToday,
-                                selectedTab = selectedTab,
-                                sortMode = sortMode,
-                                selectedTag = selectedTag,
-                                searchQuery = searchQuery,
-                                nowMillis = now,
-                                focusedTaskId = focusedTaskId,
-                                isSelectionMode = isSelectionMode,
-                                selectedTaskIds = selectedTaskIds,
-                                onToggleSelectTask = ::toggleSelectTask,
-                                onEnterMultiSelect = ::enterMultiSelect,
-                                onExitMultiSelect = {
-                                    isSelectionMode = false
-                                    selectedTaskIds = emptySet()
-                                },
-                                archivedCount = archivedOnly.size,
-                                onOpenArchiveVault = { showArchiveVault = true },
-                                onArchiveAllDone = onArchiveAllDone,
-                                onOpenClearDoneConfirm = { showClearDoneConfirm = true },
-                                onToggleFocus = { id ->
-                                    focusedTaskId = if (focusedTaskId == id) null else id
-                                },
-                                onClearFocus = { focusedTaskId = null },
-                                onSelectTab = onSelectTab,
-                                onToggleSort = onToggleSort,
-                                onOpenTagSheet = { showTagSheet = true },
-                                onOpenRescueMode = onOpenRescueMode,
-                                onOpenManualAdd = { showManualDialog = true },
-                                onOpenTaskDetail = onOpenTaskDetail,
-                                onMarkDone = { id ->
-                                    if (focusedTaskId == id) focusedTaskId = null
-                                    onMarkDone(id)
-                                },
-                                onExecuteCustomAction = onExecuteCustomAction,
-                                onToggleSubStep = onToggleSubStep,
-                                onActivateTempFocus = { id, mins ->
-                                    focusedTaskId = null
-                                    onActivateTempFocus(id, mins)
-                                },
-                                onClearTempFocus = onClearTempFocus,
-                                onReopenTask = onReopenTask,
-                                onDeleteTask = { id ->
-                                    if (focusedTaskId == id) focusedTaskId = null
-                                    onDeleteTask(id)
-                                },
-                                onReorderTask = onReorderTask
-                            )
-                        }
+            // 2. 滚动内容舞台：清单与日历常驻保活 + 纯 GPU 层交叉淡入/微位移，切换不再销毁或冷挂载整棵列表树
+            val calendarFractionState = updateTransition(
+                targetState = topSection,
+                label = "topSectionStageTransition"
+            ).animateFloat(
+                transitionSpec = {
+                    tween(
+                        durationMillis = if (reduceMotion) 100 else TaskBrainMotion.TAB_ENTER_MS,
+                        easing = TaskBrainMotion.EaseOut
+                    )
+                },
+                label = "calendarSectionFraction"
+            ) { section -> if (section == TopSection.CALENDAR) 1f else 0f }
+            val stageSlidePx = with(LocalDensity.current) { 20.dp.toPx() }
 
-                        TopSection.CALENDAR -> {
-                            CalendarSectionContent(
-                                allTasks = allTasks,
-                                settings = settings,
-                                todayDate = todayDate,
-                                visibleMonth = visibleMonth,
-                                selectedDate = selectedDate,
-                                focusedTaskId = focusedTaskId,
-                                onToggleHoliday = onToggleHoliday,
-                                onToggleFocus = { id ->
-                                    focusedTaskId = if (focusedTaskId == id) null else id
-                                },
-                                onClearFocus = { focusedTaskId = null },
-                                onChangeMonth = { visibleMonth = it },
-                                onSelectDate = {
-                                    selectedDate = it
-                                    visibleMonth = YearMonth.from(it)
-                                },
-                                onOpenTaskDetail = onOpenTaskDetail,
-                                onMarkDone = { id ->
-                                    if (focusedTaskId == id) focusedTaskId = null
-                                    onMarkDone(id)
-                                },
-                                onExecuteCustomAction = onExecuteCustomAction,
-                                onToggleSubStep = onToggleSubStep,
-                                onActivateTempFocus = { id, mins ->
-                                    focusedTaskId = null
-                                    onActivateTempFocus(id, mins)
-                                },
-                                onReopenTask = onReopenTask,
-                                onDeleteTask = { id ->
-                                    if (focusedTaskId == id) focusedTaskId = null
-                                    onDeleteTask(id)
+            Box(modifier = Modifier.weight(1f)) {
+                if (calendarPreloaded) {
+                    val calActive = topSection == TopSection.CALENDAR
+                    CalendarSectionContent(
+                        calendarIndex = calendarIndex,
+                        settings = settings,
+                        todayDate = todayDate,
+                        visibleMonth = visibleMonth,
+                        selectedDate = selectedDate,
+                        focusedTaskId = focusedTaskId,
+                        isActive = calActive,
+                        onToggleHoliday = onToggleHoliday,
+                        onToggleFocus = { id ->
+                            if (calActive) focusedTaskId = if (focusedTaskId == id) null else id
+                        },
+                        onClearFocus = { focusedTaskId = null },
+                        onChangeMonth = { visibleMonth = it },
+                        onSelectDate = {
+                            selectedDate = it
+                            visibleMonth = YearMonth.from(it)
+                        },
+                        onOpenTaskDetail = onOpenTaskDetail,
+                        onMarkDone = { id ->
+                            if (focusedTaskId == id) focusedTaskId = null
+                            onMarkDone(id)
+                        },
+                        onExecuteCustomAction = onExecuteCustomAction,
+                        onToggleSubStep = onToggleSubStep,
+                        onActivateTempFocus = { id, mins ->
+                            focusedTaskId = null
+                            onActivateTempFocus(id, mins)
+                        },
+                        onReopenTask = onReopenTask,
+                        onDeleteTask = { id ->
+                            if (focusedTaskId == id) focusedTaskId = null
+                            onDeleteTask(id)
+                        },
+                        modifier = remember(calActive, stageSlidePx) {
+                            Modifier
+                                .zIndex(if (calActive) 1f else 0f)
+                                .graphicsLayer {
+                                    val p = calendarFractionState.value
+                                    alpha = p
+                                    translationX = (1f - p) * stageSlidePx
                                 }
-                            )
+                                .drawWithContent {
+                                    if (calendarFractionState.value > 0.001f) drawContent()
+                                }
+                                .blockInactiveSection(!calActive)
+                                .then(if (calActive) Modifier else Modifier.clearAndSetSemantics {})
                         }
-                    }
+                    )
                 }
+
+                val listActive = topSection == TopSection.LIST
+                ListSectionContent(
+                    allTasks = allTasks,
+                    allTodo = allTodo,
+                    doneOnlyCount = doneOnlyCount,
+                    urgentCount = urgentCount,
+                    dateSubtitle = dateSubtitle,
+                    showRescueCapsule = showRescueCapsule,
+                    settings = settings,
+                    endOfToday = endOfToday,
+                    selectedTab = selectedTab,
+                    sortMode = sortMode,
+                    selectedTag = selectedTag,
+                    searchQuery = searchQuery,
+                    nowMillis = now,
+                    focusedTaskId = focusedTaskId,
+                    isSelectionMode = isSelectionMode,
+                    selectedTaskIds = selectedTaskIds,
+                    onToggleSelectTask = ::toggleSelectTask,
+                    onEnterMultiSelect = ::enterMultiSelect,
+                    onExitMultiSelect = {
+                        isSelectionMode = false
+                        selectedTaskIds = emptySet()
+                    },
+                    archivedCount = archivedOnly.size,
+                    onOpenArchiveVault = { showArchiveVault = true },
+                    onArchiveAllDone = onArchiveAllDone,
+                    onOpenClearDoneConfirm = { showClearDoneConfirm = true },
+                    onToggleFocus = { id ->
+                        if (listActive) focusedTaskId = if (focusedTaskId == id) null else id
+                    },
+                    onClearFocus = { focusedTaskId = null },
+                    onSelectTab = onSelectTab,
+                    onToggleSort = onToggleSort,
+                    onOpenTagSheet = { showTagSheet = true },
+                    onOpenRescueMode = onOpenRescueMode,
+                    onOpenManualAdd = { showManualDialog = true },
+                    onOpenTaskDetail = onOpenTaskDetail,
+                    onMarkDone = { id ->
+                        if (focusedTaskId == id) focusedTaskId = null
+                        onMarkDone(id)
+                    },
+                    onExecuteCustomAction = onExecuteCustomAction,
+                    onToggleSubStep = onToggleSubStep,
+                    onActivateTempFocus = { id, mins ->
+                        focusedTaskId = null
+                        onActivateTempFocus(id, mins)
+                    },
+                    onClearTempFocus = onClearTempFocus,
+                    onReopenTask = onReopenTask,
+                    onDeleteTask = { id ->
+                        if (focusedTaskId == id) focusedTaskId = null
+                        onDeleteTask(id)
+                    },
+                    onReorderTask = onReorderTask,
+                    modifier = remember(listActive, stageSlidePx) {
+                        Modifier
+                            .zIndex(if (listActive) 1f else 0f)
+                            .graphicsLayer {
+                                val p = calendarFractionState.value
+                                alpha = 1f - p
+                                translationX = -p * stageSlidePx
+                            }
+                            .drawWithContent {
+                                if (1f - calendarFractionState.value > 0.001f) drawContent()
+                            }
+                            .blockInactiveSection(!listActive)
+                            .then(if (listActive) Modifier else Modifier.clearAndSetSemantics {})
+                    }
+                )
             }
 
             // 3. 多选模式下切换为两行紧凑液态水晶批量操作条（杜绝单行挤压竖排折行）
@@ -752,6 +800,20 @@ fun FocusScreen(
                 )
             }
         }
+
+        // 常驻在当前窗口内渲染（不开新 Dialog Window），标签筛选在退场结束后执行
+        TagManageSheet(
+            visible = showTagSheet,
+            customTags = settings.customTags,
+            legacyTags = legacyTags,
+            selectedTag = selectedTag,
+            onSelectTag = onSelectTag,
+            onAddCustomTag = onAddCustomTag,
+            onRemoveTag = onRemoveCustomTag,
+            onEnterMultiSelect = { enterMultiSelect(null) },
+            onOpenArchiveOverdue = { showArchiveConfirm = true },
+            onDismiss = { showTagSheet = false }
+        )
     }
 
     if (showArchiveConfirm) {
@@ -842,20 +904,6 @@ fun FocusScreen(
         )
     }
 
-    if (showTagSheet) {
-        TagManageSheet(
-            customTags = settings.customTags,
-            allTaskTags = allTags,
-            selectedTag = selectedTag,
-            onSelectTag = onToggleTag,
-            onAddCustomTag = onAddCustomTag,
-            onRemoveTag = onRemoveCustomTag,
-            onEnterMultiSelect = { enterMultiSelect(null) },
-            onOpenArchiveOverdue = { showArchiveConfirm = true },
-            onDismiss = { showTagSheet = false }
-        )
-    }
-
     pickTimeTarget?.let { target ->
         QuickPickTimeDialog(
             taskTitle = target.task.title,
@@ -876,7 +924,6 @@ private fun ListSectionContent(
     urgentCount: Int,
     dateSubtitle: String,
     showRescueCapsule: Boolean,
-    allTags: List<String>,
     settings: SettingsState,
     endOfToday: Long,
     selectedTab: FocusTab,
@@ -909,11 +956,14 @@ private fun ListSectionContent(
     onClearTempFocus: () -> Unit,
     onReopenTask: (Long) -> Unit,
     onDeleteTask: (Long) -> Unit,
-    onReorderTask: (Long, Long?, Long?) -> Unit
+    onReorderTask: (Long, Long?, Long?) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val tokens = LocalTaskBrainTokens.current
-    val listState = rememberLazyListState()
-    val query = searchQuery.trim().lowercase()
+    val query = remember(searchQuery) { searchQuery.trim().lowercase() }
+    val selectedTagLower = remember(selectedTag) {
+        selectedTag?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+    }
     var draggingTaskId by remember { mutableStateOf<Long?>(null) }
     var dragOriginIndex by remember { mutableIntStateOf(-1) }
     var dragHoverIndex by remember { mutableIntStateOf(-1) }
@@ -931,10 +981,10 @@ private fun ListSectionContent(
         }
     }
 
-    val baseFiltered = remember(allTasks, selectedTag, query) {
+    val baseFiltered = remember(allTasks, selectedTagLower, query) {
         allTasks.filter { item ->
             val t = item.task
-            val tagOk = selectedTag == null || t.tagList.any { it.equals(selectedTag, ignoreCase = true) }
+            val tagOk = selectedTagLower == null || selectedTagLower in t.lowercaseTagSet
             val queryOk = query.isEmpty() ||
                 t.title.lowercase().contains(query) ||
                 t.nextAction.lowercase().contains(query) ||
@@ -945,26 +995,21 @@ private fun ListSectionContent(
         }
     }
 
-    val todayAndOverdue = remember(baseFiltered, endOfToday, sortMode) {
-        baseFiltered
-            .filter { it.task.status == TaskStatus.TODO && it.task.remindAtMillis < endOfToday }
-            .sortedWith(taskComparator(sortMode))
-    }
-    val allTodoFiltered = remember(baseFiltered, sortMode) {
-        baseFiltered
-            .filter { it.task.status == TaskStatus.TODO }
-            .sortedWith(taskComparator(sortMode))
-    }
-    val doneOnly = remember(baseFiltered) {
-        baseFiltered
-            .filter { it.task.status == TaskStatus.DONE }
-            .sortedByDescending { it.task.completedAtMillis ?: it.task.updatedAtMillis }
-    }
-
-    val displayed = when (selectedTab) {
-        FocusTab.TODAY_AND_OVERDUE -> todayAndOverdue
-        FocusTab.ALL_TODO -> allTodoFiltered
-        FocusTab.DONE_AND_ARCHIVED -> doneOnly
+    // 底部三态胶囊只需计数：单遍统计不排序、不为非激活 Tab 分配排序列表
+    val tabCounts = remember(baseFiltered, endOfToday) {
+        var todayCount = 0
+        var todoCount = 0
+        var doneCount = 0
+        for (item in baseFiltered) {
+            when (item.task.status) {
+                TaskStatus.TODO -> {
+                    todoCount++
+                    if (item.task.remindAtMillis < endOfToday) todayCount++
+                }
+                TaskStatus.DONE -> doneCount++
+            }
+        }
+        listOf(todayCount, todoCount, doneCount)
     }
 
     // 优先检测是否处于「当前第一要务（临时专心置顶）」有效窗口内
@@ -979,39 +1024,6 @@ private fun ListSectionContent(
         else (((settings.tempFocusUntilMillis - nowMillis) + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
     }
 
-    // 焦点温润磨砂金属卡：激活第一要务时无条件独占顶部；否则在「今日」抽出首条高优/置顶项
-    val spotlightItem = remember(selectedTab, displayed, activeTempFocusItem) {
-        if (activeTempFocusItem != null && selectedTab != FocusTab.DONE_AND_ARCHIVED) {
-            activeTempFocusItem
-        } else if (selectedTab == FocusTab.TODAY_AND_OVERDUE) {
-            displayed.firstOrNull { it.task.isPinned || it.task.weight >= 90 }
-        } else null
-    }
-    val remainingTicketList = remember(displayed, spotlightItem) {
-        if (spotlightItem != null) displayed.filterNot { it.task.id == spotlightItem.task.id } else displayed
-    }
-
-    // 仅当聚焦卡片展开后贴近底栏会被遮挡时才轻滚避让，消除与弹簧展开抢帧
-    LaunchedEffect(focusedTaskId) {
-        val targetId = focusedTaskId ?: return@LaunchedEffect
-        delay(220)
-        val layoutInfo = listState.layoutInfo
-        val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull {
-            it.key == targetId || it.key == "spotlight_$targetId"
-        } ?: return@LaunchedEffect
-        val overflowBottom = (itemInfo.offset + itemInfo.size) - (layoutInfo.viewportEndOffset - 24)
-        if (overflowBottom > 0) {
-            listState.animateScrollBy(
-                value = overflowBottom.toFloat(),
-                animationSpec = tween(durationMillis = 190)
-            )
-        }
-    }
-
-    val hasManualFocus = focusedTaskId != null && (
-        spotlightItem?.task?.id == focusedTaskId || remainingTicketList.any { it.task.id == focusedTaskId }
-    )
-    val hasFocus = hasManualFocus
     val listView = LocalView.current
     val listDensity = LocalDensity.current
     val tabSwipeThresholdPx = remember(listDensity) { with(listDensity) { 52.dp.toPx() } }
@@ -1051,9 +1063,8 @@ private fun ListSectionContent(
 
     var stackByTagInAll by remember { mutableStateOf(false) }
     var expandedStackTags by remember { mutableStateOf<Set<String>>(emptySet()) }
-    val tabCounts = listOf(todayAndOverdue.size, allTodoFiltered.size, doneOnly.size)
 
-    Column(modifier = Modifier.fillMaxSize()) {
+    Column(modifier = modifier.fillMaxSize()) {
         // 精简顶部工具区（救场胶囊 + 排序/堆叠/标签/新增）；「今日/全部/已完」下沉至底部拇指区
         Column(
             modifier = Modifier
@@ -1181,10 +1192,19 @@ private fun ListSectionContent(
             modifier = Modifier.weight(1f),
             label = "focusTabSwitch"
         ) { animatedTab ->
-            val tabDisplayed = when (animatedTab) {
-                FocusTab.TODAY_AND_OVERDUE -> todayAndOverdue
-                FocusTab.ALL_TODO -> allTodoFiltered
-                FocusTab.DONE_AND_ARCHIVED -> doneOnly
+            // 仅对当前组合中的 Tab 做一次筛选与排序，避免切标签筛选时同时排序三份列表
+            val tabDisplayed = remember(baseFiltered, animatedTab, endOfToday, sortMode) {
+                when (animatedTab) {
+                    FocusTab.TODAY_AND_OVERDUE -> baseFiltered
+                        .filter { it.task.status == TaskStatus.TODO && it.task.remindAtMillis < endOfToday }
+                        .sortedWith(taskComparator(sortMode))
+                    FocusTab.ALL_TODO -> baseFiltered
+                        .filter { it.task.status == TaskStatus.TODO }
+                        .sortedWith(taskComparator(sortMode))
+                    FocusTab.DONE_AND_ARCHIVED -> baseFiltered
+                        .filter { it.task.status == TaskStatus.DONE }
+                        .sortedByDescending { it.task.completedAtMillis ?: it.task.updatedAtMillis }
+                }
             }
             val tabSpotlightItem = if (activeTempFocusItem != null && animatedTab != FocusTab.DONE_AND_ARCHIVED) {
                 activeTempFocusItem
@@ -1842,14 +1862,27 @@ private fun TagTaskStackCard(
     }
 }
 
+@Immutable
+private data class CalendarDayCell(
+    val date: LocalDate,
+    val dayText: String,
+    val hasTodo: Boolean,
+    val todoMaxWeight: Int,
+    val isCustomHoliday: Boolean,
+    val isToday: Boolean
+)
+
+private val CalendarWeekdayLabels = listOf("一", "二", "三", "四", "五", "六", "日")
+
 @Composable
 private fun CalendarSectionContent(
-    allTasks: List<TaskWithSubSteps>,
+    calendarIndex: CalendarIndex,
     settings: SettingsState,
     todayDate: LocalDate,
     visibleMonth: YearMonth,
     selectedDate: LocalDate,
     focusedTaskId: Long?,
+    isActive: Boolean,
     onToggleFocus: (Long) -> Unit,
     onClearFocus: () -> Unit,
     onChangeMonth: (YearMonth) -> Unit,
@@ -1861,39 +1894,53 @@ private fun CalendarSectionContent(
     onToggleSubStep: (SubStepEntity) -> Unit,
     onActivateTempFocus: (Long, Int?) -> Unit,
     onReopenTask: (Long) -> Unit,
-    onDeleteTask: (Long) -> Unit
+    onDeleteTask: (Long) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val tokens = LocalTaskBrainTokens.current
     val listState = rememberLazyListState()
-    val todoByDate = remember(allTasks, settings.timezone) {
-        allTasks
-            .filter { it.task.status == TaskStatus.TODO }
-            .groupBy { TimeUtils.toLocalDate(it.task.remindAtMillis, settings.timezone) }
-    }
+    val customHolidaySet = remember(settings.customHolidays) { settings.customHolidays.toHashSet() }
 
-    val selectedDayTasks = remember(allTasks, selectedDate, settings.timezone) {
-        allTasks
-            .filter { item ->
-                val remindDate = TimeUtils.toLocalDate(item.task.remindAtMillis, settings.timezone)
-                val dueDate = item.task.dueAtMillis?.let { TimeUtils.toLocalDate(it, settings.timezone) }
-                remindDate == selectedDate || dueDate == selectedDate
-            }
-            .sortedWith(
-                compareBy<TaskWithSubSteps> { it.task.status != TaskStatus.TODO }
-                    .thenByDescending { it.task.weight }
-                    .thenBy { it.task.remindAtMillis }
+    // 月份格子模型一次性构建：组合阶段零 LocalDate 创建、零 maxOfOrNull、零字符串转 ISO
+    val calendarWeeks: List<List<CalendarDayCell?>> = remember(
+        visibleMonth,
+        todayDate,
+        calendarIndex.todoMaxWeightByDate,
+        customHolidaySet
+    ) {
+        val leadingBlanks = (visibleMonth.atDay(1).dayOfWeek.value - 1).coerceIn(0, 6)
+        val daysInMonth = visibleMonth.lengthOfMonth()
+        val cells = ArrayList<CalendarDayCell?>(42)
+        repeat(leadingBlanks) { cells.add(null) }
+        for (dayNum in 1..daysInMonth) {
+            val date = visibleMonth.atDay(dayNum)
+            val maxTodoWeight = calendarIndex.todoMaxWeightByDate[date]
+            cells.add(
+                CalendarDayCell(
+                    date = date,
+                    dayText = dayNum.toString(),
+                    hasTodo = maxTodoWeight != null,
+                    todoMaxWeight = maxTodoWeight ?: 0,
+                    isCustomHoliday = date.toString() in customHolidaySet,
+                    isToday = date == todayDate
+                )
             )
+        }
+        while (cells.size % 7 != 0) cells.add(null)
+        cells.chunked(7)
     }
 
-    val firstOfMonth = visibleMonth.atDay(1)
-    val leadingBlanks = (firstOfMonth.dayOfWeek.value - 1).coerceIn(0, 6)
-    val daysInMonth = visibleMonth.lengthOfMonth()
-    val totalCells = ((leadingBlanks + daysInMonth + 6) / 7) * 7
+    // O(1) 查表读取已排好序的当日任务，点击日期不再全表过滤排序
+    val selectedDayTasks = remember(calendarIndex, selectedDate) {
+        calendarIndex.tasksByDate[selectedDate].orEmpty()
+    }
+
     val monthTitle = remember(visibleMonth) {
         visibleMonth.format(DateTimeFormatter.ofPattern("yyyy年M月", Locale.CHINA))
     }
 
-    LaunchedEffect(focusedTaskId) {
+    LaunchedEffect(isActive, focusedTaskId) {
+        if (!isActive) return@LaunchedEffect
         val targetId = focusedTaskId ?: return@LaunchedEffect
         delay(175)
         val layoutInfo = listState.layoutInfo
@@ -1910,10 +1957,16 @@ private fun CalendarSectionContent(
     val hasFocus = focusedTaskId != null && selectedDayTasks.any { it.task.id == focusedTaskId }
     val calView = LocalView.current
     var calSwipeAccum by remember { mutableFloatStateOf(0f) }
+    val selectedIso = remember(selectedDate) { selectedDate.toString() }
+    val isSelectedHoliday = selectedIso in customHolidaySet
+    val weekdayLabelStyle = MaterialTheme.typography.labelSmall
+    val activeCalTempFocusId = remember(settings.tempFocusTaskId, settings.tempFocusUntilMillis) {
+        if (settings.hasActiveTempFocus(System.currentTimeMillis())) settings.tempFocusTaskId else null
+    }
 
     LazyColumn(
         state = listState,
-        modifier = Modifier
+        modifier = modifier
             .fillMaxSize()
             .pointerInput(visibleMonth) {
                 detectHorizontalDragGestures(
@@ -1969,10 +2022,10 @@ private fun CalendarSectionContent(
                 Spacer(modifier = Modifier.height(10.dp))
 
                 Row(modifier = Modifier.fillMaxWidth()) {
-                    listOf("一", "二", "三", "四", "五", "六", "日").forEach { w ->
+                    CalendarWeekdayLabels.forEach { w ->
                         Text(
                             text = w,
-                            style = MaterialTheme.typography.labelSmall,
+                            style = weekdayLabelStyle,
                             color = tokens.textMuted,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.weight(1f)
@@ -1983,79 +2036,19 @@ private fun CalendarSectionContent(
                 Spacer(modifier = Modifier.height(8.dp))
 
                 Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    for (rowStart in 0 until totalCells step 7) {
+                    calendarWeeks.forEach { week ->
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            for (col in 0 until 7) {
-                                val cellIndex = rowStart + col
-                                val dayNum = cellIndex - leadingBlanks + 1
-                                if (dayNum in 1..daysInMonth) {
-                                    val date = visibleMonth.atDay(dayNum)
-                                    val dayTodos = todoByDate[date].orEmpty()
-                                    val isToday = date == todayDate
-                                    val isSelected = date == selectedDate
-                                    val isCustomHoliday = date.toString() in settings.customHolidays
-                                    val maxWeight = dayTodos.maxOfOrNull { it.task.weight } ?: 0
-
-                                    Box(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .aspectRatio(1f)
-                                            .clip(RoundedCornerShape(12.dp))
-                                            .background(
-                                                when {
-                                                    isSelected && !tokens.isDark -> Color(0xFF181C24)
-                                                    isSelected && tokens.isDark -> tokens.accentBlue.copy(alpha = 0.24f)
-                                                    isToday -> tokens.stampColor.copy(alpha = if (tokens.isDark) 0.16f else 0.10f)
-                                                    isCustomHoliday -> tokens.semanticWarning.copy(alpha = if (tokens.isDark) 0.16f else 0.12f)
-                                                    else -> tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.40f else 0.65f)
-                                                }
-                                            )
-                                            .clickable { onSelectDate(date) },
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        if (isCustomHoliday) {
-                                            Text(
-                                                text = "休",
-                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp),
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (isSelected && !tokens.isDark) Color(0xFFFFD8A8) else tokens.semanticWarning,
-                                                modifier = Modifier
-                                                    .align(Alignment.TopEnd)
-                                                    .padding(top = 2.dp, end = 3.dp)
-                                            )
-                                        }
-                                        Column(
-                                            horizontalAlignment = Alignment.CenterHorizontally,
-                                            verticalArrangement = Arrangement.Center
-                                        ) {
-                                            Text(
-                                                text = "$dayNum",
-                                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                                fontWeight = if (isToday || isSelected) FontWeight.Bold else FontWeight.Medium,
-                                                color = when {
-                                                    isSelected && !tokens.isDark -> Color.White
-                                                    isSelected && tokens.isDark -> tokens.accentBlue
-                                                    isToday -> tokens.stampColor
-                                                    else -> tokens.textPrimary
-                                                }
-                                            )
-                                            if (dayTodos.isNotEmpty()) {
-                                                Spacer(modifier = Modifier.height(2.dp))
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(5.dp)
-                                                        .clip(CircleShape)
-                                                        .background(
-                                                            if (isSelected && !tokens.isDark) Color.White
-                                                            else tokens.weightAccent(maxWeight)
-                                                        )
-                                                )
-                                            }
-                                        }
-                                    }
+                            week.forEach { cell ->
+                                if (cell != null) {
+                                    CalendarDayCellItem(
+                                        cell = cell,
+                                        isSelected = cell.date == selectedDate,
+                                        onSelectDate = onSelectDate,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                 } else {
                                     Spacer(modifier = Modifier.weight(1f).aspectRatio(1f))
                                 }
@@ -2067,8 +2060,6 @@ private fun CalendarSectionContent(
         }
 
         item(key = "calendar_day_header") {
-            val selectedIso = selectedDate.toString()
-            val isSelectedHoliday = selectedIso in settings.customHolidays
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2114,8 +2105,7 @@ private fun CalendarSectionContent(
                 }
             }
         } else {
-            val activeCalTempFocusId = if (settings.hasActiveTempFocus(System.currentTimeMillis())) settings.tempFocusTaskId else null
-            items(selectedDayTasks, key = { it.task.id }) { item ->
+            items(selectedDayTasks, key = { it.task.id }, contentType = { "calendar_task_card" }) { item ->
                 val isItemFocused = focusedTaskId == item.task.id
                 val isItemTempFocus = activeCalTempFocusId == item.task.id
                 CustomizableTaskTicketCard(
@@ -2139,6 +2129,86 @@ private fun CalendarSectionContent(
                 )
             }
         }
+    }
+}
+
+/**
+ * 轻量日期格：仅 Box + Text 两层节点；背景圆角与任务圆点在同一次 drawBehind 内绘制，
+ * 不使用 clip、内层 Column、Spacer 或圆点 Box，非节假日无需角标 Text。
+ */
+@Composable
+private fun CalendarDayCellItem(
+    cell: CalendarDayCell,
+    isSelected: Boolean,
+    onSelectDate: (LocalDate) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalTaskBrainTokens.current
+    val interactionSource = remember { MutableInteractionSource() }
+    val bgColor = when {
+        isSelected && !tokens.isDark -> Color(0xFF181C24)
+        isSelected && tokens.isDark -> tokens.accentBlue.copy(alpha = 0.24f)
+        cell.isToday -> tokens.stampColor.copy(alpha = if (tokens.isDark) 0.16f else 0.10f)
+        cell.isCustomHoliday -> tokens.semanticWarning.copy(alpha = if (tokens.isDark) 0.16f else 0.12f)
+        else -> tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.40f else 0.65f)
+    }
+    val textColor = when {
+        isSelected && !tokens.isDark -> Color.White
+        isSelected && tokens.isDark -> tokens.accentBlue
+        cell.isToday -> tokens.stampColor
+        else -> tokens.textPrimary
+    }
+    val dotColor = if (isSelected && !tokens.isDark) Color.White else tokens.weightAccent(cell.todoMaxWeight)
+    val labelMedium = MaterialTheme.typography.labelMedium
+    val labelSmall = MaterialTheme.typography.labelSmall
+    val dayNumberStyle = remember(labelMedium) { labelMedium.copy(fontFeatureSettings = "tnum") }
+    val holidayTextStyle = remember(labelSmall) { labelSmall.copy(fontSize = 8.5.sp) }
+    val density = LocalDensity.current
+    val cornerRadiusPx = remember(density) { with(density) { 12.dp.toPx() } }
+    val dotRadiusPx = remember(density) { with(density) { 2.5.dp.toPx() } }
+    val dotOffsetYPx = remember(density) { with(density) { 9.dp.toPx() } }
+
+    Box(
+        modifier = modifier
+            .aspectRatio(1f)
+            .drawBehind {
+                drawRoundRect(
+                    color = bgColor,
+                    cornerRadius = CornerRadius(cornerRadiusPx, cornerRadiusPx)
+                )
+                if (cell.hasTodo) {
+                    drawCircle(
+                        color = dotColor,
+                        radius = dotRadiusPx,
+                        center = Offset(size.width * 0.5f, size.height * 0.5f + dotOffsetYPx)
+                    )
+                }
+            }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = { onSelectDate(cell.date) }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (cell.isCustomHoliday) {
+            Text(
+                text = "休",
+                style = holidayTextStyle,
+                fontWeight = FontWeight.Bold,
+                color = if (isSelected && !tokens.isDark) Color(0xFFFFD8A8) else tokens.semanticWarning,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 2.dp, end = 3.dp)
+            )
+        }
+        Text(
+            text = cell.dayText,
+            style = dayNumberStyle,
+            fontWeight = if (cell.isToday || isSelected) FontWeight.Bold else FontWeight.Medium,
+            color = textColor,
+            modifier = if (cell.hasTodo) Modifier.padding(bottom = 7.dp) else Modifier
+        )
     }
 }
 
@@ -2495,6 +2565,19 @@ private fun QuickPickTimeDialog(
             TextButton(onClick = onDismiss) { Text("取消", color = tokens.textSecondary) }
         }
     )
+}
+
+/** 非激活常驻分区屏蔽触摸穿透（Initial 阶段消费按压事件），不影响激活分区手势与拖拽 */
+private fun Modifier.blockInactiveSection(blocked: Boolean): Modifier = pointerInput(blocked) {
+    if (!blocked) return@pointerInput
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Initial)
+            event.changes.forEach { change ->
+                if (change.pressed || change.previousPressed) change.consume()
+            }
+        }
+    }
 }
 
 private fun taskComparator(mode: TaskSortMode): Comparator<TaskWithSubSteps> {

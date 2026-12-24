@@ -1293,7 +1293,7 @@ fun TopViewSegmentedSwitcher(
 
             Box(
                 modifier = Modifier
-                    .offset(x = indicatorOffset)
+                    .graphicsLayer { translationX = indicatorOffset.toPx() }
                     .width(segmentWidth)
                     .fillMaxHeight()
                     .shadow(
@@ -2035,17 +2035,6 @@ fun CustomizableTaskTicketCard(
     val latestOnDelete by rememberUpdatedState(onDelete)
 
     val smartLabel = remember(timezone) { TimeUtils.computeSmartSnooze(timezone).first }
-
-    val metaLine = remember(task.remindAtMillis, task.recurrenceRule, task.tags, item.subSteps, timezone) {
-        buildList {
-            add(TimeUtils.formatFriendly(task.remindAtMillis, timezone))
-            RecurrenceRule.displayLabel(task.recurrenceRule).takeIf { it.isNotEmpty() }?.let { add(it) }
-            task.tagList.firstOrNull()?.let { add("#$it") }
-            if (item.subSteps.isNotEmpty()) {
-                add("${item.subSteps.count { it.isDone }}/${item.subSteps.size}")
-            }
-        }.joinToString(" · ")
-    }
 
     val previewSubSteps = remember(item.subSteps) {
         item.subSteps.sortedWith(compareBy<SubStepEntity> { it.isDone }.thenBy { it.sortOrder }).take(2)

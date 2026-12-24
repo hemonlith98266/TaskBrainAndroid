@@ -1,6 +1,7 @@
 package com.hemon.taskbrain.data.settings
 
 import android.content.Context
+import androidx.compose.runtime.Immutable
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
@@ -183,6 +184,7 @@ enum class TagCeramicPalette(
 }
 
 /** 单个标签的自动标色与配色配置 */
+@Immutable
 data class TagColorConfig(
     val autoColor: Boolean = true,
     val palette: TagCeramicPalette = TagCeramicPalette.CERAMIC_BLUE
@@ -191,6 +193,7 @@ data class TagColorConfig(
 /**
  * 应用全部本地偏好配置快照
  */
+@Immutable
 data class SettingsState(
     val providerId: String = AiProviderPreset.ZHIPU.id,
     val baseUrl: String = AiProviderPreset.ZHIPU.baseUrl,

@@ -45,11 +45,21 @@ object TimeUtils {
     private val promptFormatter: DateTimeFormatter =
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm (EEEE, zzzz, XXX)", Locale.CHINA)
 
-    /** 安全解析时区 ID，非法时回退至默认时区 */
+    private val defaultZoneId: ZoneId by lazy { ZoneId.of(DEFAULT_TIMEZONE) }
+    @Volatile private var lastZoneRaw: String? = null
+    @Volatile private var lastZoneResolved: ZoneId? = null
+
+    /** 安全解析时区 ID（带最近结果缓存，避免批量转换时反复 ZoneId.of 查表），非法时回退至默认时区 */
     fun safeZoneId(zoneIdStr: String?): ZoneId {
-        if (zoneIdStr.isNullOrBlank()) return ZoneId.of(DEFAULT_TIMEZONE)
-        return runCatching { ZoneId.of(zoneIdStr.trim()) }
-            .getOrElse { ZoneId.of(DEFAULT_TIMEZONE) }
+        val raw = zoneIdStr?.trim()
+        if (raw.isNullOrEmpty()) return defaultZoneId
+        val cachedRaw = lastZoneRaw
+        val cachedZone = lastZoneResolved
+        if (cachedZone != null && cachedRaw == raw) return cachedZone
+        val resolved = runCatching { ZoneId.of(raw) }.getOrElse { defaultZoneId }
+        lastZoneRaw = raw
+        lastZoneResolved = resolved
+        return resolved
     }
 
     /** 格式化当前时间为注入给 AI Prompt 的高精度带星期与时区字符串 */
@@ -65,8 +75,11 @@ object TimeUtils {
     }
 
     /** 获取指定时间戳在设定时区下的 LocalDate */
-    fun toLocalDate(millis: Long, zoneIdStr: String): LocalDate {
-        val zone = safeZoneId(zoneIdStr)
+    fun toLocalDate(millis: Long, zoneIdStr: String): LocalDate =
+        toLocalDate(millis, safeZoneId(zoneIdStr))
+
+    /** 已解析时区重载：批量日期归组时复用同一个 ZoneId，避免重复解析 */
+    fun toLocalDate(millis: Long, zone: ZoneId): LocalDate {
         return Instant.ofEpochMilli(millis).atZone(zone).toLocalDate()
     }
 

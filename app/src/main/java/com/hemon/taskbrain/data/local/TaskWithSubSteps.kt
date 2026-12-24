@@ -1,11 +1,13 @@
 package com.hemon.taskbrain.data.local
 
+import androidx.compose.runtime.Immutable
 import androidx.room.Embedded
 import androidx.room.Relation
 
 /**
  * 任务与其关联子步骤的聚合视图
  */
+@Immutable
 data class TaskWithSubSteps(
     @Embedded val task: TaskEntity,
     @Relation(

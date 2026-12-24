@@ -204,6 +204,8 @@ class MainActivity : ComponentActivity() {
                 val selectedTab by viewModel.selectedTab.collectAsState()
                 val sortMode by viewModel.sortMode.collectAsState()
                 val selectedTag by viewModel.selectedTag.collectAsState()
+                val calendarIndex by viewModel.calendarIndex.collectAsState()
+                val tagCatalog by viewModel.tagCatalog.collectAsState()
                 val searchActive by viewModel.searchActive.collectAsState()
                 val searchQuery by viewModel.searchQuery.collectAsState()
                 val captureBarState by viewModel.captureBarState.collectAsState()
@@ -303,7 +305,9 @@ class MainActivity : ComponentActivity() {
                                 onSelectTopSection = viewModel::selectTopSection,
                                 onSelectTab = viewModel::selectTab,
                                 onToggleSort = viewModel::toggleSortMode,
-                                onToggleTag = viewModel::toggleTagFilter,
+                                onSelectTag = viewModel::setTagFilter,
+                                calendarIndex = calendarIndex,
+                                legacyTags = tagCatalog.legacyTags,
                                 onAddCustomTag = viewModel::addCustomTag,
                                 onRemoveCustomTag = { viewModel.removeCustomTag(it) },
                                 onToggleHoliday = { iso ->

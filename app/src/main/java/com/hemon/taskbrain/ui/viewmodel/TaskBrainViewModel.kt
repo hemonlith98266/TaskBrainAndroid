@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
+import androidx.compose.runtime.Immutable
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.hemon.taskbrain.TaskBrainApp
@@ -39,10 +40,16 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.time.Instant
+import java.time.LocalDate
 
 /** 顶栏 2 段主视图：清单 / 日历 */
 enum class TopSection(val label: String) {
@@ -101,6 +108,65 @@ data class ToastBannerMessage(
     val onAction: (() -> Unit)? = null
 )
 
+/** 标签抽屉目录快照（后台预计算，打开抽屉零全表扫描） */
+@Immutable
+data class TagCatalogUiState(
+    val customTags: List<String> = SettingsState.DEFAULT_CUSTOM_TAGS,
+    val legacyTags: List<String> = emptyList()
+)
+
+/**
+ * 日历预计算索引（普通 class 使用引用相等，避免 StateFlow 在主线程做深集合 equals）：
+ * - todoMaxWeightByDate：仅统计「提醒日期」上的 TODO 最大权重（用于格子圆点，语义与原逻辑一致）
+ * - tasksByDate：按「提醒日期或截止日期」归属到每一天的已排序任务（点击日期 O(1) 直接读取）
+ */
+@Immutable
+class CalendarIndex(
+    val todoMaxWeightByDate: Map<LocalDate, Int>,
+    val tasksByDate: Map<LocalDate, List<TaskWithSubSteps>>
+) {
+    companion object {
+        val EMPTY = CalendarIndex(emptyMap(), emptyMap())
+    }
+}
+
+private val calendarDayTaskComparator: Comparator<TaskWithSubSteps> =
+    compareBy<TaskWithSubSteps> { it.task.status != TaskStatus.TODO }
+        .thenByDescending { it.task.weight }
+        .thenBy { it.task.remindAtMillis }
+
+private fun buildCalendarIndex(items: List<TaskWithSubSteps>, timezone: String): CalendarIndex {
+    val zone = TimeUtils.safeZoneId(timezone)
+    val todoMaxWeight = HashMap<LocalDate, Int>()
+    val mutableDayTasks = HashMap<LocalDate, MutableList<TaskWithSubSteps>>()
+
+    for (item in items) {
+        val t = item.task
+        val remindDate = Instant.ofEpochMilli(t.remindAtMillis).atZone(zone).toLocalDate()
+        if (t.status == TaskStatus.TODO) {
+            val prev = todoMaxWeight[remindDate]
+            if (prev == null || t.weight > prev) {
+                todoMaxWeight[remindDate] = t.weight
+            }
+        }
+        mutableDayTasks.getOrPut(remindDate) { ArrayList() }.add(item)
+
+        val dueMillis = t.dueAtMillis
+        if (dueMillis != null) {
+            val dueDate = Instant.ofEpochMilli(dueMillis).atZone(zone).toLocalDate()
+            if (dueDate != remindDate) {
+                mutableDayTasks.getOrPut(dueDate) { ArrayList() }.add(item)
+            }
+        }
+    }
+
+    val sortedDayTasks = HashMap<LocalDate, List<TaskWithSubSteps>>(mutableDayTasks.size)
+    for ((date, list) in mutableDayTasks) {
+        sortedDayTasks[date] = if (list.size > 1) list.sortedWith(calendarDayTaskComparator) else list.toList()
+    }
+    return CalendarIndex(todoMaxWeight, sortedDayTasks)
+}
+
 /**
  * TaskBrain V2 全局单一主 ViewModel
  */
@@ -116,6 +182,33 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     val settings: StateFlow<SettingsState> = settingsRepo.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsState())
+
+    /** 日历索引在 Default 线程单遍预计算并常驻缓存，切换/点选日期只读内存 Map */
+    val calendarIndex: StateFlow<CalendarIndex> = combine(tasks, settings) { list, s -> list to s.timezone }
+        .distinctUntilChanged()
+        .map { (list, tz) -> buildCalendarIndex(list, tz) }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), CalendarIndex.EMPTY)
+
+    /** 标签抽屉目录在 Default 线程预计算，保留全部非常用遗留标签（不再被 take(12) 截断） */
+    val tagCatalog: StateFlow<TagCatalogUiState> = combine(tasks, settings) { list, s -> list to s.customTags }
+        .distinctUntilChanged()
+        .map { (list, customTags) ->
+            val customSet = customTags.toHashSet()
+            val legacy = LinkedHashSet<String>()
+            for (item in list) {
+                for (tag in item.task.tagList) {
+                    if (tag !in customSet) legacy.add(tag)
+                }
+            }
+            TagCatalogUiState(customTags = customTags, legacyTags = legacy.toList())
+        }
+        .flowOn(Dispatchers.Default)
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5_000),
+            TagCatalogUiState()
+        )
 
     private val _topSection = MutableStateFlow(TopSection.LIST)
     val topSection: StateFlow<TopSection> = _topSection.asStateFlow()
@@ -201,6 +294,11 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun toggleTagFilter(tag: String?) {
         _selectedTag.update { cur -> if (cur == tag) null else tag }
+    }
+
+    /** 显式设置标签筛选目标（抽屉退场完成后再执行，避免 toggle 语义竞态） */
+    fun setTagFilter(tag: String?) {
+        _selectedTag.value = tag
     }
 
     /** 新增常用标签 */

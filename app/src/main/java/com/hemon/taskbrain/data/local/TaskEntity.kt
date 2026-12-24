@@ -1,7 +1,9 @@
 package com.hemon.taskbrain.data.local
 
+import androidx.compose.runtime.Immutable
 import androidx.room.ColumnInfo
 import androidx.room.Entity
+import androidx.room.Ignore
 import androidx.room.Index
 import androidx.room.PrimaryKey
 
@@ -42,6 +44,7 @@ object RecurrenceRule {
  * 新增：tags、recurrenceRule、seriesId、occurrenceAtMillis、recurrenceAnchorDay、
  * prevOccurrenceId、completedAtMillis、lifetimeNagCount、isPinned
  */
+@Immutable
 @Entity(
     tableName = "tasks",
     indices = [
@@ -83,11 +86,29 @@ data class TaskEntity(
     val priorityScore: Int
         get() = weightToScore(weight)
 
-    /** 解析逗号分隔的标签列表 */
+    // Room 构建实体在后台线程执行，在此一次性解析标签，避免筛选/重组时反复 split 分配字符串
+    @field:Ignore
+    private val parsedTagList: List<String> = run {
+        if (tags.isBlank()) {
+            emptyList()
+        } else {
+            tags.split(",").mapNotNull { raw ->
+                val clean = raw.trim().removePrefix("#")
+                if (clean.isNotEmpty()) clean else null
+            }
+        }
+    }
+
+    @field:Ignore
+    private val parsedLowercaseTagSet: Set<String> = parsedTagList.mapTo(HashSet()) { it.lowercase() }
+
+    /** 解析逗号分隔的标签列表（实例内缓存） */
     val tagList: List<String>
-        get() = tags.split(",")
-            .map { it.trim().removePrefix("#") }
-            .filter { it.isNotEmpty() }
+        get() = parsedTagList
+
+    /** 小写标签集合：供大小写不敏感的 O(1) 标签筛选直接 contains */
+    val lowercaseTagSet: Set<String>
+        get() = parsedLowercaseTagSet
 
     companion object {
         fun weightToScore(weight: Int): Int = when {
