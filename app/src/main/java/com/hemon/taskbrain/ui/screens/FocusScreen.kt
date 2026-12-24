@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import android.view.HapticFeedbackConstants
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.graphics.graphicsLayer
@@ -762,10 +763,10 @@ private fun ListSectionContent(
         if (spotlightItem != null) displayed.filterNot { it.task.id == spotlightItem.task.id } else displayed
     }
 
-    // 仅当聚焦卡片展开后贴近底栏会被遮挡时才轻滚避让，平时 0 滚动，彻底消除切换卡片抢滚动卡手感
+    // 仅当聚焦卡片展开后贴近底栏会被遮挡时才轻滚避让，消除与弹簧展开抢帧
     LaunchedEffect(focusedTaskId) {
         val targetId = focusedTaskId ?: return@LaunchedEffect
-        delay(175)
+        delay(220)
         val layoutInfo = listState.layoutInfo
         val itemInfo = layoutInfo.visibleItemsInfo.firstOrNull {
             it.key == targetId || it.key == "spotlight_$targetId"
@@ -774,7 +775,7 @@ private fun ListSectionContent(
         if (overflowBottom > 0) {
             listState.animateScrollBy(
                 value = overflowBottom.toFloat(),
-                animationSpec = tween(durationMillis = 180)
+                animationSpec = tween(durationMillis = 190)
             )
         }
     }
@@ -783,10 +784,41 @@ private fun ListSectionContent(
         spotlightItem?.task?.id == focusedTaskId || remainingTicketList.any { it.task.id == focusedTaskId }
     )
     val hasFocus = hasManualFocus
+    val listView = LocalView.current
+    var tabSwipeAccum by remember { mutableFloatStateOf(0f) }
 
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .then(
+                if (!isSelectionMode) {
+                    Modifier.pointerInput(selectedTab) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { tabSwipeAccum = 0f },
+                            onHorizontalDrag = { _, dragAmount ->
+                                tabSwipeAccum += dragAmount
+                            },
+                            onDragEnd = {
+                                val threshold = 105f
+                                val tabs = FocusTab.entries
+                                val curIdx = selectedTab.ordinal
+                                if (tabSwipeAccum <= -threshold && curIdx < tabs.lastIndex) {
+                                    listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    onClearFocus()
+                                    onSelectTab(tabs[curIdx + 1])
+                                } else if (tabSwipeAccum >= threshold && curIdx > 0) {
+                                    listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    onClearFocus()
+                                    onSelectTab(tabs[curIdx - 1])
+                                }
+                                tabSwipeAccum = 0f
+                            },
+                            onDragCancel = { tabSwipeAccum = 0f }
+                        )
+                    }
+                } else Modifier
+            ),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -1226,10 +1258,33 @@ private fun CalendarSectionContent(
     }
 
     val hasFocus = focusedTaskId != null && selectedDayTasks.any { it.task.id == focusedTaskId }
+    val calView = LocalView.current
+    var calSwipeAccum by remember { mutableFloatStateOf(0f) }
 
     LazyColumn(
         state = listState,
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(visibleMonth) {
+                detectHorizontalDragGestures(
+                    onDragStart = { calSwipeAccum = 0f },
+                    onHorizontalDrag = { _, dragAmount ->
+                        calSwipeAccum += dragAmount
+                    },
+                    onDragEnd = {
+                        val threshold = 110f
+                        if (calSwipeAccum <= -threshold) {
+                            calView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            onChangeMonth(visibleMonth.plusMonths(1))
+                        } else if (calSwipeAccum >= threshold) {
+                            calView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            onChangeMonth(visibleMonth.minusMonths(1))
+                        }
+                        calSwipeAccum = 0f
+                    },
+                    onDragCancel = { calSwipeAccum = 0f }
+                )
+            },
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {

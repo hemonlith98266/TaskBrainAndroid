@@ -174,61 +174,64 @@ fun Modifier.bounceClick(
 }
 
 /**
- * 5 层光学菲涅尔液态水晶玻璃表面（L1 悬空影 + L2 高透渐变 + L3 凹面折射体光 + L4 非均匀方向性菲涅尔高光）
+ * 5 层光学菲涅尔液态水晶玻璃表面（L1 极光环境悬空影 + L2 高透渐变 + L3 凹面折射体光 + L4 极光反射菲涅尔边）
  */
 fun Modifier.liquidGlassSurface(
     cornerRadius: Dp,
     tokens: TaskBrainTokens,
     elevation: Dp = if (tokens.isDark) 12.dp else 10.dp
-): Modifier = this
-    .shadow(
-        elevation = elevation,
-        shape = RoundedCornerShape(cornerRadius),
-        ambientColor = tokens.shadowAmbient,
-        spotColor = tokens.shadowAmbient
-    )
-    .clip(RoundedCornerShape(cornerRadius))
-    .drawWithCache {
-        val r = cornerRadius.toPx()
-        val cr = CornerRadius(r, r)
-        val bgBrush = Brush.verticalGradient(listOf(tokens.glassBgTop, tokens.glassBgBottom))
-        val volumeBrush = Brush.verticalGradient(
-            colorStops = arrayOf(
-                0.00f to tokens.glassVolumeTop,
-                0.30f to Color.Transparent,
-                0.78f to Color.Transparent,
-                1.00f to tokens.glassVolumeBottom
+): Modifier = composed {
+    val auroraAccent = LocalAuroraAccentColor.current
+    this
+        .shadow(
+            elevation = elevation,
+            shape = RoundedCornerShape(cornerRadius),
+            ambientColor = auroraAccent.copy(alpha = if (tokens.isDark) 0.34f else 0.28f),
+            spotColor = auroraAccent.copy(alpha = if (tokens.isDark) 0.24f else 0.20f)
+        )
+        .clip(RoundedCornerShape(cornerRadius))
+        .drawWithCache {
+            val r = cornerRadius.toPx()
+            val cr = CornerRadius(r, r)
+            val bgBrush = Brush.verticalGradient(listOf(tokens.glassBgTop, tokens.glassBgBottom))
+            val volumeBrush = Brush.verticalGradient(
+                colorStops = arrayOf(
+                    0.00f to tokens.glassVolumeTop,
+                    0.30f to Color.Transparent,
+                    0.78f to Color.Transparent,
+                    1.00f to tokens.glassVolumeBottom
+                )
             )
-        )
-        val fresnelBrush = Brush.sweepGradient(
-            colorStops = arrayOf(
-                0.00f to tokens.glassFresnelSide,
-                0.16f to tokens.glassFresnelBottom,
-                0.26f to tokens.glassFresnelBottom,
-                0.38f to tokens.glassFresnelSide,
-                0.50f to tokens.glassFresnelSide,
-                0.65f to tokens.glassFresnelTop,
-                0.75f to tokens.glassFresnelTop,
-                0.85f to tokens.glassFresnelTop.copy(alpha = tokens.glassFresnelTop.alpha * 0.7f),
-                1.00f to tokens.glassFresnelSide
-            ),
-            center = Offset(size.width * 0.5f, size.height * 0.5f)
-        )
-        val strokePx = 1.dp.toPx()
-        onDrawBehind {
-            drawRoundRect(brush = bgBrush, cornerRadius = cr)
-            drawRoundRect(brush = volumeBrush, cornerRadius = cr)
-            drawRoundRect(brush = fresnelBrush, cornerRadius = cr, style = Stroke(width = strokePx))
+            val fresnelBrush = Brush.sweepGradient(
+                colorStops = arrayOf(
+                    0.00f to auroraAccent.copy(alpha = if (tokens.isDark) 0.36f else 0.34f),
+                    0.16f to tokens.glassFresnelBottom,
+                    0.26f to auroraAccent.copy(alpha = if (tokens.isDark) 0.28f else 0.24f),
+                    0.38f to tokens.glassFresnelSide,
+                    0.50f to auroraAccent.copy(alpha = if (tokens.isDark) 0.22f else 0.20f),
+                    0.65f to tokens.glassFresnelTop,
+                    0.75f to auroraAccent.copy(alpha = if (tokens.isDark) 0.42f else 0.40f),
+                    0.85f to tokens.glassFresnelTop.copy(alpha = tokens.glassFresnelTop.alpha * 0.7f),
+                    1.00f to auroraAccent.copy(alpha = if (tokens.isDark) 0.36f else 0.34f)
+                ),
+                center = Offset(size.width * 0.5f, size.height * 0.5f)
+            )
+            val strokePx = 1.05.dp.toPx()
+            onDrawBehind {
+                drawRoundRect(brush = bgBrush, cornerRadius = cr)
+                drawRoundRect(brush = volumeBrush, cornerRadius = cr)
+                drawRoundRect(brush = fresnelBrush, cornerRadius = cr, style = Stroke(width = strokePx))
+            }
         }
-    }
+}
 
 
 /**
  * 4 层 Z 轴空气舞台背景画布（常驻 Gemini 动态极光背景）
- * - 深色模式：下半屏纯黑 OLED (#000000 / #050608)，顶部 ~45% 绘制 4 团大半径柔和羽化径向光晕缓慢漂移
- * - 完整色相循环约 22s：钴蓝/靛蓝 → 紫罗兰/洋红 → 暖琥珀/鎏金 → 橄榄青绿 → 翡翠/青蓝
- * - rememberInfiniteTransition 自动跟随界面生命周期，息屏/后台自动暂停省电
- * - 浅色模式保留清爽底色并辅以极淡顶部极光微晕
+ * - 深色模式：下半屏纯黑 OLED，顶部 ~50% 绘制 4 团大半径柔和羽化极光幕帘高速流动漂移
+ * - 完整色相循环约 10.5s：钴蓝/靛蓝 → 紫罗兰/洋红 → 暖琥珀/鎏金 → 橄榄青绿 → 翡翠/青蓝
+ * - 浅色模式：显著提升极光饱和度与流光存在感，柔和铺展至中上部并保持深色文字高对比
+ * - GPU Canvas 满帧渲染，并按 24 档量化输出 LocalAuroraAccentColor，避免触发卡片重组卡顿
  */
 @Composable
 fun TaskBrainCanvas(
@@ -237,26 +240,32 @@ fun TaskBrainCanvas(
 ) {
     val tokens = LocalTaskBrainTokens.current
     val infiniteTransition = rememberInfiniteTransition(label = "geminiAurora")
-    val huePhase by infiniteTransition.animateFloat(
+    val huePhaseState = infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 22_000, easing = LinearEasing),
+            animation = tween(durationMillis = 10_500, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "auroraHuePhase"
     )
-    val driftPhase by infiniteTransition.animateFloat(
+    val driftPhaseState = infiniteTransition.animateFloat(
         initialValue = 0f,
         targetValue = (2.0 * Math.PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 16_000, easing = LinearEasing),
+            animation = tween(durationMillis = 7_500, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "auroraDriftPhase"
     )
 
-    val (cPrimary, cSecondary, cAccent) = sampleAuroraHuePalette(huePhase)
+    // 量化极光主色供各个模块外延反射，既能肉眼看到同步变色，又避免 120Hz 全树重组拖慢卡片展开
+    val quantizedAccent by remember {
+        androidx.compose.runtime.derivedStateOf {
+            val step = ((huePhaseState.value * 24f).toInt() % 24) / 24f
+            sampleAuroraHuePalette(step).third
+        }
+    }
 
     Box(
         modifier = modifier
@@ -264,70 +273,92 @@ fun TaskBrainCanvas(
             .background(if (tokens.isDark) Color(0xFF000000) else tokens.bgCanvas)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            val huePhase = huePhaseState.value
+            val driftPhase = driftPhaseState.value
+            val (cPrimary, cSecondary, cAccent) = sampleAuroraHuePalette(huePhase)
+            val (_, _, cWave) = sampleAuroraHuePalette((huePhase + 0.35f) % 1f)
+
             val w = size.width
             val h = size.height
-            val baseAlpha = if (tokens.isDark) 0.42f else 0.14f
-            val midAlpha = if (tokens.isDark) 0.28f else 0.08f
+            val baseAlpha = if (tokens.isDark) 0.54f else 0.38f
+            val midAlpha = if (tokens.isDark) 0.38f else 0.28f
 
-            val d1x = sin(driftPhase) * w * 0.09f
-            val d1y = cos(driftPhase * 0.8f) * h * 0.025f
-            val d2x = cos(driftPhase * 0.9f) * w * 0.10f
-            val d2y = sin(driftPhase * 0.7f) * h * 0.02f
+            val d1x = sin(driftPhase) * w * 0.22f
+            val d1y = cos(driftPhase * 0.9f) * h * 0.055f
+            val d2x = cos(driftPhase * 1.1f) * w * 0.24f
+            val d2y = sin(driftPhase * 0.8f) * h * 0.048f
+            val d3x = sin(driftPhase * 1.3f + 1.2f) * w * 0.18f
 
-            // 光晕 1：主色相居中偏左缓慢漂移
+            // 光晕 1：主极光幕帘大范围左右 sweep
             drawCircle(
                 brush = Brush.radialGradient(
                     colorStops = arrayOf(
                         0.00f to cPrimary.copy(alpha = baseAlpha),
-                        0.45f to cPrimary.copy(alpha = baseAlpha * 0.35f),
+                        0.46f to cPrimary.copy(alpha = baseAlpha * 0.42f),
                         1.00f to Color.Transparent
                     ),
-                    center = Offset(w * 0.28f + d1x, h * 0.04f + d1y),
+                    center = Offset(w * 0.25f + d1x, h * 0.06f + d1y),
+                    radius = w * 0.96f
+                ),
+                radius = w * 0.96f,
+                center = Offset(w * 0.25f + d1x, h * 0.06f + d1y)
+            )
+
+            // 光晕 2：次色相反向呼应流动
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0.00f to cSecondary.copy(alpha = midAlpha * 1.22f),
+                        0.48f to cSecondary.copy(alpha = midAlpha * 0.40f),
+                        1.00f to Color.Transparent
+                    ),
+                    center = Offset(w * 0.80f + d2x, h * 0.10f + d2y),
                     radius = w * 0.88f
                 ),
                 radius = w * 0.88f,
-                center = Offset(w * 0.28f + d1x, h * 0.04f + d1y)
+                center = Offset(w * 0.80f + d2x, h * 0.10f + d2y)
             )
 
-            // 光晕 2：次色相偏右呼应
+            // 光晕 3：高光芯部居中飘荡
             drawCircle(
                 brush = Brush.radialGradient(
                     colorStops = arrayOf(
-                        0.00f to cSecondary.copy(alpha = midAlpha * 1.15f),
-                        0.48f to cSecondary.copy(alpha = midAlpha * 0.32f),
+                        0.00f to cAccent.copy(alpha = midAlpha * 1.05f),
+                        0.50f to cAccent.copy(alpha = midAlpha * 0.28f),
                         1.00f to Color.Transparent
                     ),
-                    center = Offset(w * 0.78f + d2x, h * 0.08f + d2y),
+                    center = Offset(w * 0.50f - d1x * 0.7f, h * 0.18f - d2y),
                     radius = w * 0.78f
                 ),
                 radius = w * 0.78f,
-                center = Offset(w * 0.78f + d2x, h * 0.08f + d2y)
+                center = Offset(w * 0.50f - d1x * 0.7f, h * 0.18f - d2y)
             )
 
-            // 光晕 3：柔和高光点缀顶部中央
+            // 光晕 4：中上部流动反波，强化「极光流动」层次感
             drawCircle(
                 brush = Brush.radialGradient(
                     colorStops = arrayOf(
-                        0.00f to cAccent.copy(alpha = midAlpha * 0.92f),
-                        0.50f to cAccent.copy(alpha = midAlpha * 0.20f),
+                        0.00f to cWave.copy(alpha = midAlpha * 0.78f),
+                        0.52f to cWave.copy(alpha = midAlpha * 0.18f),
                         1.00f to Color.Transparent
                     ),
-                    center = Offset(w * 0.52f - d1x * 0.6f, h * 0.14f - d2y),
-                    radius = w * 0.66f
+                    center = Offset(w * 0.56f + d3x, h * 0.30f + d1y * 0.5f),
+                    radius = w * 0.72f
                 ),
-                radius = w * 0.66f,
-                center = Offset(w * 0.52f - d1x * 0.6f, h * 0.14f - d2y)
+                radius = w * 0.72f,
+                center = Offset(w * 0.56f + d3x, h * 0.30f + d1y * 0.5f)
             )
 
-            // 顶部至 48% 处自然融进纯黑 OLED（浅色模式融进背景底色）
+            // 顶部至下半屏自然融进纯黑 OLED（浅色模式柔和铺展至 62%，保留清楚的极光流动）
             val fadeTarget = if (tokens.isDark) Color(0xFF000000) else tokens.bgCanvasBottom
             drawRect(
                 brush = Brush.verticalGradient(
                     colorStops = arrayOf(
                         0.00f to Color.Transparent,
-                        0.28f to fadeTarget.copy(alpha = if (tokens.isDark) 0.30f else 0.10f),
-                        0.46f to fadeTarget.copy(alpha = if (tokens.isDark) 0.92f else 0.65f),
-                        0.56f to fadeTarget,
+                        0.32f to fadeTarget.copy(alpha = if (tokens.isDark) 0.26f else 0.06f),
+                        0.50f to fadeTarget.copy(alpha = if (tokens.isDark) 0.88f else 0.42f),
+                        0.64f to fadeTarget.copy(alpha = if (tokens.isDark) 1.0f else 0.86f),
+                        0.76f to fadeTarget,
                         1.00f to fadeTarget
                     )
                 )
@@ -336,7 +367,7 @@ fun TaskBrainCanvas(
 
         CompositionLocalProvider(
             LocalContentColor provides tokens.textPrimary,
-            LocalAuroraAccentColor provides cAccent
+            LocalAuroraAccentColor provides quantizedAccent
         ) {
             content()
         }
@@ -655,13 +686,14 @@ fun ObsidianCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
+    val auroraAccent = LocalAuroraAccentColor.current
     val shape = RoundedCornerShape(cornerRadius)
     Box(
         modifier = modifier
             .shadow(
-                elevation = if (tokens.isDark) 6.dp else 10.dp,
+                elevation = if (tokens.isDark) 8.dp else 12.dp,
                 shape = shape,
-                ambientColor = tokens.shadowAmbient,
+                ambientColor = auroraAccent.copy(alpha = if (tokens.isDark) 0.24f else 0.20f),
                 spotColor = tokens.shadowContact
             )
             .clip(shape)
@@ -677,6 +709,14 @@ fun ObsidianCard(
                         end = Offset(size.width, size.height)
                     )
                 }
+                val outerRimBrush = Brush.linearGradient(
+                    colors = listOf(
+                        (borderColor ?: auroraAccent).copy(alpha = if (tokens.isDark) 0.36f else 0.30f),
+                        tokens.rimBorder
+                    ),
+                    start = Offset(0f, 0f),
+                    end = Offset(size.width, size.height)
+                )
                 val topRimBrush = Brush.horizontalGradient(
                     colorStops = arrayOf(
                         0.06f to Color.Transparent,
@@ -687,11 +727,12 @@ fun ObsidianCard(
                 )
                 onDrawBehind {
                     drawRoundRect(brush = fillBrush, cornerRadius = cr)
+                    drawRoundRect(brush = outerRimBrush, cornerRadius = cr, style = Stroke(width = 0.85.dp.toPx()))
                     drawLine(
                         brush = topRimBrush,
                         start = Offset(r * 0.7f, 0.5.dp.toPx()),
                         end = Offset(size.width - r * 0.7f, 0.5.dp.toPx()),
-                        strokeWidth = 0.8.dp.toPx()
+                        strokeWidth = 0.85.dp.toPx()
                     )
                 }
             }
@@ -1242,16 +1283,23 @@ fun MetallicSpotlightTaskCard(
                         }
                     }
                 )
+                .shadow(
+                    elevation = if (isFocused || isTempFocusMode) 16.dp else 10.dp,
+                    shape = RoundedCornerShape(20.dp),
+                    ambientColor = (if (isTempFocusMode) Color(0xFF2DD4BF) else auroraAccent).copy(alpha = if (tokens.isDark) 0.42f else 0.32f),
+                    spotColor = (if (isTempFocusMode) Color(0xFF2DD4BF) else auroraAccent).copy(alpha = if (tokens.isDark) 0.34f else 0.24f)
+                )
                 .clip(RoundedCornerShape(20.dp))
                 .border(
-                    width = 0.85.dp,
-                    brush = Brush.verticalGradient(
+                    width = if (isTempFocusMode || isFocused) 1.15.dp else 0.95.dp,
+                    brush = Brush.linearGradient(
                         listOf(
-                            if (isTempFocusMode) Color(0xFF2DD4BF).copy(alpha = focusPulse)
-                            else if (tokens.isDark) Color.White.copy(alpha = 0.22f)
+                            if (isTempFocusMode) Color(0xFF2DD4BF).copy(alpha = (focusPulse + 0.28f).coerceAtMost(0.85f))
+                            else auroraAccent.copy(alpha = if (tokens.isDark) 0.50f else 0.58f),
+                            if (isTempFocusMode) auroraAccent.copy(alpha = (focusPulse + 0.16f).coerceAtMost(0.75f))
+                            else if (tokens.isDark) Color.White.copy(alpha = 0.20f)
                             else Color.White.copy(alpha = 0.85f),
-                            if (isTempFocusMode) auroraAccent.copy(alpha = focusPulse * 0.55f)
-                            else Color.White.copy(alpha = if (tokens.isDark) 0.08f else 0.35f)
+                            auroraAccent.copy(alpha = if (tokens.isDark) 0.26f else 0.32f)
                         )
                     ),
                     shape = RoundedCornerShape(20.dp)
@@ -1430,11 +1478,11 @@ fun MetallicSpotlightTaskCard(
             }
             }
 
-            // 聚焦态卡内无缝延展：干脆 160ms/140ms 曲线，切换卡片零滞后
+            // 聚焦态卡内无缝延展：丝滑弹簧物理曲线（消除僵硬卡顿）
             AnimatedVisibility(
                 visible = isFocused,
-                enter = expandVertically(tween(160, easing = FastOutSlowInEasing)) + fadeIn(tween(130)),
-                exit = shrinkVertically(tween(140, easing = FastOutSlowInEasing)) + fadeOut(tween(110))
+                enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = 460f)) + fadeIn(tween(150)),
+                exit = shrinkVertically(spring(dampingRatio = 0.90f, stiffness = 520f)) + fadeOut(tween(110))
             ) {
                 Column(
                     modifier = Modifier
@@ -1677,6 +1725,7 @@ fun CustomizableTaskTicketCard(
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalTaskBrainTokens.current
+    val auroraAccent = LocalAuroraAccentColor.current
     val view = LocalView.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -1817,7 +1866,7 @@ fun CustomizableTaskTicketCard(
                                         -tearThresholdPx * 1.5f,
                                         tearThresholdPx * 1.6f
                                     )
-                                    if (kotlin.math.abs(rawDragX) > 8f) {
+                                    if (kotlin.math.abs(rawDragX) > 20f) {
                                         change.consume()
                                         val visualX = rawDragX * 0.85f
                                         scope.launch { swipeOffsetX.snapTo(visualX) }
@@ -1845,12 +1894,23 @@ fun CustomizableTaskTicketCard(
                         }
                     } else Modifier
                 )
+                .shadow(
+                    elevation = if (tokens.isDark) 6.dp else 9.dp,
+                    shape = RoundedCornerShape(19.dp),
+                    ambientColor = auroraAccent.copy(alpha = if (tokens.isDark) 0.28f else 0.22f),
+                    spotColor = auroraAccent.copy(alpha = if (tokens.isDark) 0.20f else 0.16f)
+                )
                 .clip(RoundedCornerShape(19.dp))
                 .border(
-                    width = 0.8.dp,
-                    color = if (isTempFocus) Color(0xFF2DD4BF).copy(alpha = 0.34f)
-                    else if (isFocused) Color.White.copy(alpha = if (tokens.isDark) 0.22f else 0.72f)
-                    else tokens.rimBorder,
+                    width = if (isFocused) 1.dp else 0.85.dp,
+                    brush = Brush.linearGradient(
+                        listOf(
+                            if (isTempFocus) Color(0xFF2DD4BF).copy(alpha = 0.55f)
+                            else auroraAccent.copy(alpha = if (isFocused) 0.52f else if (tokens.isDark) 0.30f else 0.34f),
+                            if (isFocused) Color.White.copy(alpha = if (tokens.isDark) 0.22f else 0.72f)
+                            else tokens.rimBorder
+                        )
+                    ),
                     shape = RoundedCornerShape(19.dp)
                 )
                 .background(
@@ -2052,11 +2112,11 @@ fun CustomizableTaskTicketCard(
                 }
             }
 
-            // 下半部：纸票内部无缝延展的紧凑细节折页（干脆 160ms/140ms 曲线，切换卡片零滞后）
+            // 下半部：丝滑弹簧展开/收起（消除僵硬卡顿）
             AnimatedVisibility(
                 visible = isFocused,
-                enter = expandVertically(tween(160, easing = FastOutSlowInEasing)) + fadeIn(tween(130)),
-                exit = shrinkVertically(tween(140, easing = FastOutSlowInEasing)) + fadeOut(tween(110))
+                enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = 460f)) + fadeIn(tween(150)),
+                exit = shrinkVertically(spring(dampingRatio = 0.90f, stiffness = 520f)) + fadeOut(tween(110))
             ) {
                 Column(
                     modifier = Modifier
@@ -2340,7 +2400,7 @@ fun PermanentQuickCaptureBar(
                 ) {
                     if (inputText.isEmpty()) {
                         Text(
-                            text = if (placeholder.contains("日")) placeholder else "记一条备忘…",
+                            text = if (placeholder.contains("日")) placeholder else "记备忘…",
                             style = MaterialTheme.typography.bodyMedium,
                             color = tokens.textMuted,
                             maxLines = 1,
