@@ -95,9 +95,12 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -546,7 +549,17 @@ fun SettingsScreen(
 
                         Text(settings.providerPreset.modelHint, style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
 
-                        ObsidianTextField(baseUrl, { baseUrl = it }, "Base URL", Modifier.fillMaxWidth())
+                        ObsidianTextField(
+                            value = baseUrl,
+                            onValueChange = { baseUrl = it },
+                            label = "Base URL",
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Uri,
+                                autoCorrectEnabled = false,
+                                imeAction = ImeAction.Next
+                            ),
+                            modifier = Modifier.fillMaxWidth()
+                        )
 
                         // 模型名称输入框 + 预设/官网探测模型下拉选择
                         var modelMenuExpanded by remember { mutableStateOf(false) }
@@ -558,6 +571,11 @@ fun SettingsScreen(
                                 value = model,
                                 onValueChange = { model = it },
                                 label = "模型名称 / 推理接入点 ID",
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Ascii,
+                                    autoCorrectEnabled = false,
+                                    imeAction = ImeAction.Next
+                                ),
                                 trailingIcon = {
                                     if (allModelOptions.isNotEmpty()) {
                                         IconButton(onClick = { modelMenuExpanded = true }) {
@@ -632,8 +650,8 @@ fun SettingsScreen(
                                             color = tokens.textSecondary,
                                             modifier = Modifier
                                                 .clip(RoundedCornerShape(999.dp))
-                                                .clickable(onClick = onDismissPendingNewModels)
-                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                                .bounceClick(onClick = onDismissPendingNewModels)
+                                                .padding(horizontal = 8.dp, vertical = 4.dp)
                                         )
                                     }
                                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -667,6 +685,11 @@ fun SettingsScreen(
                             onValueChange = { apiKey = it },
                             label = "API Key（仅存本机）",
                             visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Password,
+                                autoCorrectEnabled = false,
+                                imeAction = ImeAction.Done
+                            ),
                             trailingIcon = {
                                 IconButton(onClick = { showApiKey = !showApiKey }) {
                                     Icon(
@@ -930,7 +953,17 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            ObsidianTextField(timezoneInput, { timezoneInput = it }, "默认时区 (IANA)", Modifier.weight(1f))
+                            ObsidianTextField(
+                                value = timezoneInput,
+                                onValueChange = { timezoneInput = it },
+                                label = "默认时区 (IANA)",
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Ascii,
+                                    autoCorrectEnabled = false,
+                                    imeAction = ImeAction.Done
+                                ),
+                                modifier = Modifier.weight(1f)
+                            )
                             Surface(
                                 modifier = Modifier.bounceClick { onUpdateTimezone(timezoneInput) },
                                 shape = RoundedCornerShape(14.dp),

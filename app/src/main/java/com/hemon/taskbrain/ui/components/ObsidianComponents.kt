@@ -3,11 +3,13 @@ package com.hemon.taskbrain.ui.components
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
@@ -76,6 +78,8 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
@@ -128,6 +132,7 @@ import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -135,6 +140,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -174,23 +180,73 @@ fun Modifier.clearFocusOnTapOutside(): Modifier = composed {
 }
 
 /**
- * Apple 级跟手按压缩放修饰符（0.968f + graphicsLayer 零重组）
+ * Apple 设计工程统一动效令牌（Emil Kowalski 强 ease-out / 抽屉曲线 / 时长档位）
+ */
+object TaskBrainMotion {
+    val EaseOut = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
+    val EaseInOut = CubicBezierEasing(0.77f, 0f, 0.175f, 1f)
+    val EaseDrawer = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
+
+    const val PRESS_MS = 120
+    const val MICRO_MS = 160
+    const val TAB_ENTER_MS = 180
+    const val TAB_EXIT_MS = 110
+    const val ROUTE_ENTER_MS = 220
+    const val ROUTE_EXIT_MS = 150
+
+    /** WWDC Fluid Interfaces 精确指数衰减动量投影：由释放速度预测落点 */
+    fun projectMomentum(velocityPxPerSec: Float, decelerationRate: Float = 0.992f): Float =
+        (velocityPxPerSec / 1000f) * decelerationRate / (1f - decelerationRate)
+
+    /** WWDC Fluid Interfaces 软边界橡皮筋阻尼：越过阈值后渐进减速，拒绝硬撞墙 */
+    fun rubberband(overshoot: Float, dimension: Float, constant: Float = 0.55f): Float {
+        if (dimension <= 0f) return 0f
+        return (overshoot * dimension * constant) / (dimension + constant * kotlin.math.abs(overshoot))
+    }
+}
+
+/**
+ * 读取系统减弱动效 / 关闭动画设置（MagicOS / Android 通用），开启时自动降级为纯淡入淡出
+ */
+@Composable
+fun rememberReduceMotion(): Boolean {
+    val context = LocalContext.current
+    return remember(context) {
+        runCatching {
+            Settings.Global.getFloat(
+                context.contentResolver,
+                Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
+        }.getOrDefault(false)
+    }
+}
+
+/**
+ * Apple 级跟手按压反馈修饰符（按下即响应 120ms 强 ease-out + graphicsLayer 零重组，支持减弱动效降级）
  */
 fun Modifier.bounceClick(
     enabled: Boolean = true,
     onClick: () -> Unit
 ): Modifier = composed {
+    val reduceMotion = rememberReduceMotion()
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
     val scale by animateFloatAsState(
-        targetValue = if (isPressed && enabled) 0.968f else 1f,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 520f),
+        targetValue = if (isPressed && enabled && !reduceMotion) 0.968f else 1f,
+        animationSpec = tween(durationMillis = TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut),
         label = "bounceScale"
+    )
+    val pressAlpha by animateFloatAsState(
+        targetValue = if (isPressed && enabled && reduceMotion) 0.80f else 1f,
+        animationSpec = tween(durationMillis = TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut),
+        label = "bounceAlpha"
     )
     this
         .graphicsLayer {
             scaleX = scale
             scaleY = scale
+            alpha = pressAlpha
         }
         .clickable(
             enabled = enabled,
@@ -424,28 +480,37 @@ fun TaskBrainCanvas(
     content: @Composable () -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
-    val infiniteTransition = rememberInfiniteTransition(label = "geminiAurora")
-    val huePhaseState = infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 12_000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "auroraHuePhase"
-    )
-    val driftPhaseState = infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = (2.0 * Math.PI).toFloat(),
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 14_000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "auroraDriftPhase"
-    )
+    val reduceMotion = rememberReduceMotion()
+    val staticZeroState = remember { mutableFloatStateOf(0f) }
+    val huePhaseState: androidx.compose.runtime.State<Float>
+    val driftPhaseState: androidx.compose.runtime.State<Float>
+    if (reduceMotion) {
+        huePhaseState = staticZeroState
+        driftPhaseState = staticZeroState
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "geminiAurora")
+        huePhaseState = infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 12_000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "auroraHuePhase"
+        )
+        driftPhaseState = infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = (2.0 * Math.PI).toFloat(),
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 14_000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "auroraDriftPhase"
+        )
+    }
 
     // 以 State 形式提供给绘制阶段与叶节点图标，避免整页与列表卡片随极光重组
-    val auroraAccentState = remember {
+    val auroraAccentState = remember(huePhaseState) {
         androidx.compose.runtime.derivedStateOf {
             val step = ((huePhaseState.value * 24f).toInt() % 24) / 24f
             sampleAuroraHuePalette(step).third
@@ -1698,12 +1763,24 @@ private fun InlineSubStepCheckRow(
     } else {
         if (step.isDone) Color.White.copy(alpha = 0.50f) else Color.White.copy(alpha = 0.92f)
     }
+    val rowInteraction = remember { MutableInteractionSource() }
+    val rowPressed by rowInteraction.collectIsPressedAsState()
+    val rowAlpha by animateFloatAsState(
+        targetValue = if (rowPressed) 0.72f else 1f,
+        animationSpec = tween(durationMillis = TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut),
+        label = "subStepPressAlpha"
+    )
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .graphicsLayer { alpha = rowAlpha }
             .clip(RoundedCornerShape(8.dp))
-            .clickable(onClick = onToggle)
-            .padding(vertical = 2.dp),
+            .clickable(
+                interactionSource = rowInteraction,
+                indication = null,
+                onClick = onToggle
+            )
+            .padding(vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -1953,41 +2030,73 @@ fun CustomizableTaskTicketCard(
                 .then(
                     if ((isTodo && enableRightSwipe) || isDone) {
                         Modifier.pointerInput(task.id, task.status, enableRightSwipe) {
+                            val velocityTracker = VelocityTracker()
+                            val deadZonePx = with(density) { 10.dp.toPx() }
+                            val rubberDim = tearThresholdPx * 1.4f
                             detectHorizontalDragGestures(
                                 onDragStart = {
-                                    rawDragX = 0f
-                                    triggeredThresholdHaptic = false
+                                    velocityTracker.resetTracking()
+                                    // 可中断：从当前在屏位置续接，不跳变
+                                    rawDragX = swipeOffsetX.value
+                                    scope.launch { swipeOffsetX.stop() }
+                                    triggeredThresholdHaptic = kotlin.math.abs(rawDragX) >= tearThresholdPx
                                 },
                                 onHorizontalDrag = { change, dragAmount ->
+                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
                                     rawDragX = if (isTodo) {
-                                        (rawDragX + dragAmount).coerceIn(0f, tearThresholdPx * 1.6f)
+                                        (rawDragX + dragAmount).coerceAtLeast(0f)
                                     } else {
-                                        (rawDragX + dragAmount).coerceIn(-tearThresholdPx * 1.5f, tearThresholdPx * 1.6f)
+                                        rawDragX + dragAmount
                                     }
-                                    if (kotlin.math.abs(rawDragX) > 22f) {
+                                    if (kotlin.math.abs(rawDragX) > deadZonePx) {
                                         change.consume()
-                                        val visualX = rawDragX * 0.85f
+                                        val absRaw = kotlin.math.abs(rawDragX)
+                                        val sign = if (rawDragX >= 0f) 1f else -1f
+                                        // 阈值内 1:1 跟手，越界后渐进橡皮筋阻尼（无硬撞墙感）
+                                        val visualX = if (absRaw <= tearThresholdPx) {
+                                            rawDragX * 0.92f
+                                        } else {
+                                            sign * (tearThresholdPx * 0.92f + TaskBrainMotion.rubberband(absRaw - tearThresholdPx, rubberDim))
+                                        }
                                         scope.launch { swipeOffsetX.snapTo(visualX) }
                                         if (kotlin.math.abs(visualX) >= tearThresholdPx && !triggeredThresholdHaptic) {
                                             triggeredThresholdHaptic = true
                                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        } else if (kotlin.math.abs(visualX) < tearThresholdPx * 0.85f && triggeredThresholdHaptic) {
+                                            triggeredThresholdHaptic = false
                                         }
                                     } else if (swipeOffsetX.value != 0f) {
                                         scope.launch { swipeOffsetX.snapTo(0f) }
                                     }
                                 },
                                 onDragEnd = {
+                                    val vx = velocityTracker.calculateVelocity().x
+                                    val currentX = swipeOffsetX.value
+                                    // Apple WWDC 动量投影：轻快一甩即可按轨迹自然提交
+                                    val projectedX = currentX + TaskBrainMotion.projectMomentum(vx, decelerationRate = 0.990f)
                                     when {
-                                        isTodo && enableRightSwipe && swipeOffsetX.value >= tearThresholdPx -> triggerTearComplete()
-                                        isDone && swipeOffsetX.value >= tearThresholdPx -> triggerSwipeReopen()
-                                        isDone && swipeOffsetX.value <= -tearThresholdPx -> triggerSwipeDelete()
-                                        else -> scope.launch { swipeOffsetX.animateTo(0f, spring(0.75f, 500f)) }
+                                        isTodo && enableRightSwipe && (currentX >= tearThresholdPx || (currentX > deadZonePx && projectedX >= tearThresholdPx * 1.15f)) ->
+                                            triggerTearComplete()
+                                        isDone && (currentX >= tearThresholdPx || (currentX > deadZonePx && projectedX >= tearThresholdPx * 1.15f)) ->
+                                            triggerSwipeReopen()
+                                        isDone && (currentX <= -tearThresholdPx || (currentX < -deadZonePx && projectedX <= -tearThresholdPx * 1.15f)) ->
+                                            triggerSwipeDelete()
+                                        else -> scope.launch {
+                                            // 速度无缝交接给回弹弹簧
+                                            swipeOffsetX.animateTo(
+                                                targetValue = 0f,
+                                                animationSpec = spring(dampingRatio = 0.84f, stiffness = 460f),
+                                                initialVelocity = vx
+                                            )
+                                        }
                                     }
                                     rawDragX = 0f
                                 },
                                 onDragCancel = {
                                     rawDragX = 0f
-                                    scope.launch { swipeOffsetX.animateTo(0f, spring(0.75f, 500f)) }
+                                    scope.launch {
+                                        swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = 480f))
+                                    }
                                 }
                             )
                         }
@@ -2216,11 +2325,12 @@ fun CustomizableTaskTicketCard(
                 }
             }
 
-            // 下半部：丝滑弹簧展开/收起（消除僵硬卡顿）
+            // 下半部：强 ease-out 克制展开/收起（减弱动效时仅纯淡入淡出）
+            val reduceMotion = rememberReduceMotion()
             AnimatedVisibility(
                 visible = isFocused,
-                enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = 460f)) + fadeIn(tween(150)),
-                exit = shrinkVertically(spring(dampingRatio = 0.90f, stiffness = 520f)) + fadeOut(tween(110))
+                enter = if (reduceMotion) fadeIn(tween(TaskBrainMotion.MICRO_MS)) else expandVertically(tween(200, easing = TaskBrainMotion.EaseOut)) + fadeIn(tween(140, easing = TaskBrainMotion.EaseOut)),
+                exit = if (reduceMotion) fadeOut(tween(110)) else shrinkVertically(tween(160, easing = TaskBrainMotion.EaseOut)) + fadeOut(tween(100, easing = TaskBrainMotion.EaseOut))
             ) {
                 Column(
                     modifier = Modifier
@@ -2541,6 +2651,14 @@ fun PermanentQuickCaptureBar(
                             fontSize = 14.5.sp,
                             lineHeight = 20.sp
                         ),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                        keyboardActions = KeyboardActions(
+                            onSend = {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                                if (canSend) onSubmit()
+                            }
+                        ),
                         cursorBrush = SolidColor(if (setAsTopPriority) tokens.semanticWarning else tokens.accentBlue),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2581,14 +2699,20 @@ fun PermanentQuickCaptureBar(
                 }
             }
 
-            // 2. 单槽位 AnimatedContent 平滑切换「收起键盘(+)」与「4枚多媒体按钮」，彻底消除双 AnimatedVisibility 退出尾帧 7dp 间距跳变卡顿
+            // 2. 单槽位 AnimatedContent 平滑切换「收起键盘(+)」与「4枚多媒体按钮」，强 ease-out 零尾帧顿挫
+            val reduceMotionBar = rememberReduceMotion()
             AnimatedContent(
                 targetState = expandedInput,
                 transitionSpec = {
-                    (fadeIn(tween(150, easing = FastOutSlowInEasing)) +
-                        scaleIn(initialScale = 0.92f, animationSpec = tween(150, easing = FastOutSlowInEasing))) togetherWith
-                        (fadeOut(tween(95)) + scaleOut(targetScale = 0.92f, animationSpec = tween(95))) using
-                        SizeTransform(clip = false) { _, _ -> tween(190, easing = FastOutSlowInEasing) }
+                    if (reduceMotionBar) {
+                        fadeIn(tween(120)) togetherWith fadeOut(tween(90))
+                    } else {
+                        (fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut)) +
+                            scaleIn(initialScale = 0.94f, animationSpec = tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut))) togetherWith
+                            (fadeOut(tween(95, easing = TaskBrainMotion.EaseOut)) +
+                                scaleOut(targetScale = 0.94f, animationSpec = tween(95, easing = TaskBrainMotion.EaseOut))) using
+                            SizeTransform(clip = false) { _, _ -> tween(180, easing = TaskBrainMotion.EaseOut) }
+                    }
                 },
                 label = "captureBarToolsSwitch"
             ) { isExpanded ->
@@ -2753,14 +2877,20 @@ private fun CompactImageThumb(
             Box(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(3.dp)
-                    .size(17.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.72f))
-                    .clickable(onClick = onRemove),
-                contentAlignment = Alignment.Center
+                    .size(32.dp)
+                    .bounceClick(onClick = onRemove),
+                contentAlignment = Alignment.TopEnd
             ) {
-                Icon(Icons.Default.Close, "移除", tint = Color.White, modifier = Modifier.size(10.dp))
+                Box(
+                    modifier = Modifier
+                        .padding(3.dp)
+                        .size(18.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.72f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Close, "移除", tint = Color.White, modifier = Modifier.size(10.dp))
+                }
             }
         }
     }
@@ -2833,13 +2963,19 @@ private fun CompactDocumentChip(
         if (enabled) {
             Box(
                 modifier = Modifier
-                    .size(20.dp)
-                    .clip(CircleShape)
-                    .background(tokens.surfaceSubtle)
-                    .clickable(onClick = onRemove),
+                    .size(34.dp)
+                    .bounceClick(onClick = onRemove),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(Icons.Default.Close, "移除文档", tint = tokens.textSecondary, modifier = Modifier.size(12.dp))
+                Box(
+                    modifier = Modifier
+                        .size(20.dp)
+                        .clip(CircleShape)
+                        .background(tokens.surfaceSubtle),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(Icons.Default.Close, "移除文档", tint = tokens.textSecondary, modifier = Modifier.size(12.dp))
+                }
             }
         }
     }
@@ -2857,7 +2993,9 @@ fun ObsidianTextField(
     maxLines: Int = if (singleLine) 1 else 5,
     enabled: Boolean = true,
     trailingIcon: @Composable (() -> Unit)? = null,
-    visualTransformation: VisualTransformation = VisualTransformation.None
+    visualTransformation: VisualTransformation = VisualTransformation.None,
+    keyboardOptions: KeyboardOptions = KeyboardOptions.Default,
+    keyboardActions: KeyboardActions = KeyboardActions.Default
 ) {
     val tokens = LocalTaskBrainTokens.current
     TextField(
@@ -2870,6 +3008,8 @@ fun ObsidianTextField(
         enabled = enabled,
         trailingIcon = trailingIcon,
         visualTransformation = visualTransformation,
+        keyboardOptions = keyboardOptions,
+        keyboardActions = keyboardActions,
         shape = RoundedCornerShape(16.dp),
         colors = TextFieldDefaults.colors(
             focusedIndicatorColor = Color.Transparent,

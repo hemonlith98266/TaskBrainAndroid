@@ -54,6 +54,7 @@ import com.hemon.taskbrain.data.local.RecurrenceRule
 import com.hemon.taskbrain.data.local.TaskEntity
 import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
 import com.hemon.taskbrain.ui.components.ObsidianTextField
+import com.hemon.taskbrain.ui.components.bounceClick
 import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
 import com.hemon.taskbrain.ui.components.PrismaticPullToScoreBadge
 import com.hemon.taskbrain.ui.components.samplePrioritySpectrum
@@ -148,7 +149,7 @@ fun BatchPreviewSheet(
                 Surface(
                     modifier = Modifier
                         .weight(0.85f)
-                        .clickable(onClick = onDiscard),
+                        .bounceClick(onClick = onDiscard),
                     shape = RoundedCornerShape(999.dp),
                     color = tokens.surfaceSubtle,
                     border = BorderStroke(0.75.dp, tokens.rimBorderStrong)
@@ -230,7 +231,7 @@ private fun BatchPreviewTicketRow(
             Column(
                 modifier = Modifier
                     .weight(1f)
-                    .clickable(onClick = onEdit)
+                    .bounceClick(onClick = onEdit)
                     .padding(horizontal = 10.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(5.dp)
             ) {
@@ -306,7 +307,7 @@ private fun BatchPreviewTicketRow(
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                     Surface(
-                        modifier = Modifier.clickable(onClick = onToggleTopPriority),
+                        modifier = Modifier.bounceClick(onClick = onToggleTopPriority),
                         shape = RoundedCornerShape(999.dp),
                         color = if (item.setAsTopPriority) tokens.semanticWarning.copy(alpha = 0.16f) else tokens.surfaceSubtle,
                         border = BorderStroke(

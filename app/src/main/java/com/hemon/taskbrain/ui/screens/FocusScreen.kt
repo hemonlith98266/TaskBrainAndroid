@@ -27,18 +27,23 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -85,6 +90,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -117,11 +123,13 @@ import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
 import com.hemon.taskbrain.ui.components.ObsidianTextField
 import com.hemon.taskbrain.ui.components.PermanentQuickCaptureBar
 import com.hemon.taskbrain.ui.components.TaskBrainCanvas
+import com.hemon.taskbrain.ui.components.TaskBrainMotion
 import com.hemon.taskbrain.ui.components.TopViewSegmentedSwitcher
 import com.hemon.taskbrain.ui.components.auroraSquircleTileSurface
 import com.hemon.taskbrain.ui.components.bounceClick
 import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
 import com.hemon.taskbrain.ui.components.liquidGlassSurface
+import com.hemon.taskbrain.ui.components.rememberReduceMotion
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.ui.viewmodel.CaptureBarUiState
 import com.hemon.taskbrain.ui.viewmodel.FocusTab
@@ -302,25 +310,27 @@ fun FocusScreen(
         ) {
             // 1. 一体化杂志氛围头部：左上大标题+日期，右上两枚水晶圆钮+精巧「清单/日历」胶囊（支持左右滑动切换 今日/全部/已完）
             val headerView = LocalView.current
+            val headerDensity = LocalDensity.current
+            val headerSwipeThresholdPx = remember(headerDensity) { with(headerDensity) { 52.dp.toPx() } }
+            val reduceMotion = rememberReduceMotion()
             var headerSwipeAccum by remember { mutableFloatStateOf(0f) }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .then(
                         if (topSection == TopSection.LIST && !isSelectionMode) {
-                            Modifier.pointerInput(selectedTab) {
+                            Modifier.pointerInput(selectedTab, headerSwipeThresholdPx) {
                                 detectHorizontalDragGestures(
                                     onDragStart = { headerSwipeAccum = 0f },
                                     onHorizontalDrag = { _, dragAmount -> headerSwipeAccum += dragAmount },
                                     onDragEnd = {
-                                        val threshold = 85f
                                         val tabs = FocusTab.entries
                                         val curIdx = selectedTab.ordinal
-                                        if (headerSwipeAccum <= -threshold && curIdx < tabs.lastIndex) {
+                                        if (headerSwipeAccum <= -headerSwipeThresholdPx && curIdx < tabs.lastIndex) {
                                             headerView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                             focusedTaskId = null
                                             onSelectTab(tabs[curIdx + 1])
-                                        } else if (headerSwipeAccum >= threshold && curIdx > 0) {
+                                        } else if (headerSwipeAccum >= headerSwipeThresholdPx && curIdx > 0) {
                                             headerView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                             focusedTaskId = null
                                             onSelectTab(tabs[curIdx - 1])
@@ -349,9 +359,15 @@ fun FocusScreen(
                     AnimatedContent(
                         targetState = headerTitleKey,
                         transitionSpec = {
-                            val dir = if (targetState > initialState) 1 else -1
-                            (fadeIn(tween(200)) + slideInHorizontally(spring(0.84f, 440f)) { it * dir / 5 }) togetherWith
-                                (fadeOut(tween(130)) + slideOutHorizontally(spring(0.9f, 460f)) { -it * dir / 5 })
+                            if (reduceMotion) {
+                                fadeIn(tween(120)) togetherWith fadeOut(tween(90))
+                            } else {
+                                val dir = if (targetState > initialState) 1 else -1
+                                (fadeIn(tween(TaskBrainMotion.TAB_ENTER_MS, easing = TaskBrainMotion.EaseOut)) +
+                                    slideInHorizontally(tween(TaskBrainMotion.TAB_ENTER_MS, easing = TaskBrainMotion.EaseOut)) { it * dir / 6 }) togetherWith
+                                    (fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut)) +
+                                        slideOutHorizontally(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut)) { -it * dir / 6 })
+                            }
                         },
                         label = "headerTitleSwitch"
                     ) { key ->
@@ -405,6 +421,13 @@ fun FocusScreen(
                     value = searchQuery,
                     onValueChange = onSearchQueryChange,
                     label = "搜标题、动作、备注、子步骤或 #标签...",
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                    keyboardActions = KeyboardActions(
+                        onSearch = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                        }
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 16.dp, vertical = 4.dp)
@@ -416,9 +439,15 @@ fun FocusScreen(
                 AnimatedContent(
                     targetState = topSection,
                     transitionSpec = {
-                        val dir = if (targetState.ordinal > initialState.ordinal) 1 else -1
-                        (fadeIn(spring(0.85f, 400f)) + slideInHorizontally(spring(0.82f, 420f)) { it * dir / 12 }) togetherWith
-                            (fadeOut(spring(0.9f, 450f)) + slideOutHorizontally(spring(0.88f, 450f)) { -it * dir / 12 })
+                        if (reduceMotion) {
+                            fadeIn(tween(120)) togetherWith fadeOut(tween(90))
+                        } else {
+                            val dir = if (targetState.ordinal > initialState.ordinal) 1 else -1
+                            (fadeIn(tween(TaskBrainMotion.TAB_ENTER_MS, easing = TaskBrainMotion.EaseOut)) +
+                                slideInHorizontally(tween(TaskBrainMotion.TAB_ENTER_MS, easing = TaskBrainMotion.EaseOut)) { it * dir / 14 }) togetherWith
+                                (fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut)) +
+                                    slideOutHorizontally(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut)) { -it * dir / 14 })
+                        }
                     },
                     label = "topSectionSwitch"
                 ) { section ->
@@ -778,6 +807,7 @@ fun FocusScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ListSectionContent(
     allTasks: List<TaskWithSubSteps>,
@@ -916,22 +946,31 @@ private fun ListSectionContent(
     )
     val hasFocus = hasManualFocus
     val listView = LocalView.current
+    val listDensity = LocalDensity.current
+    val tabSwipeThresholdPx = remember(listDensity) { with(listDensity) { 52.dp.toPx() } }
+    val tabHintMaxPx = remember(listDensity) { with(listDensity) { 18.dp.toPx() } }
+    val reduceMotion = rememberReduceMotion()
     var tabSwipeAccum by remember { mutableFloatStateOf(0f) }
+    val tabCapsuleHintX by animateFloatAsState(
+        targetValue = if (reduceMotion || tabSwipeAccum == 0f) 0f
+        else TaskBrainMotion.rubberband(tabSwipeAccum * 0.25f, tabHintMaxPx, constant = 0.55f),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 560f),
+        label = "tabCapsuleHintX"
+    )
 
     val tabSwipeModifier = if (!isSelectionMode) {
-        Modifier.pointerInput(selectedTab) {
+        Modifier.pointerInput(selectedTab, tabSwipeThresholdPx) {
             detectHorizontalDragGestures(
                 onDragStart = { tabSwipeAccum = 0f },
                 onHorizontalDrag = { _, dragAmount -> tabSwipeAccum += dragAmount },
                 onDragEnd = {
-                    val threshold = 85f
                     val tabs = FocusTab.entries
                     val curIdx = selectedTab.ordinal
-                    if (tabSwipeAccum <= -threshold && curIdx < tabs.lastIndex) {
+                    if (tabSwipeAccum <= -tabSwipeThresholdPx && curIdx < tabs.lastIndex) {
                         listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         onClearFocus()
                         onSelectTab(tabs[curIdx + 1])
-                    } else if (tabSwipeAccum >= threshold && curIdx > 0) {
+                    } else if (tabSwipeAccum >= tabSwipeThresholdPx && curIdx > 0) {
                         listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                         onClearFocus()
                         onSelectTab(tabs[curIdx - 1])
@@ -1021,10 +1060,10 @@ private fun ListSectionContent(
                     } else {
                         Box(
                             modifier = Modifier
-                                .size(32.dp)
+                                .size(38.dp)
                                 .bounceClick(onClick = onOpenTagSheet)
                                 .auroraSquircleTileSurface(
-                                    cornerRadius = 10.dp,
+                                    cornerRadius = 11.dp,
                                     tokens = tokens,
                                     elevation = if (tokens.isDark) 4.dp else 5.dp
                                 ),
@@ -1033,16 +1072,16 @@ private fun ListSectionContent(
                             AuroraReactiveIcon(
                                 imageVector = Icons.Default.Tag,
                                 contentDescription = "标签筛选与管理",
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(17.dp)
                             )
                         }
                     }
                     Box(
                         modifier = Modifier
-                            .size(32.dp)
+                            .size(38.dp)
                             .bounceClick(onClick = onOpenManualAdd)
                             .auroraSquircleTileSurface(
-                                cornerRadius = 10.dp,
+                                cornerRadius = 11.dp,
                                 tokens = tokens,
                                 elevation = if (tokens.isDark) 4.dp else 5.dp
                             ),
@@ -1051,20 +1090,26 @@ private fun ListSectionContent(
                         AuroraReactiveIcon(
                             imageVector = Icons.Default.Add,
                             contentDescription = "手动新增备忘",
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
             }
         }
 
-        // 三态 Tab 切换平滑方向滑入/淡入动画（不启用 animateItem，避免焦点切换抖动）
+        // 三态 Tab 切换：高频操作克制在 180ms 强 ease-out 轻位移（不启用 animateItem，减弱动效降级为纯淡入淡出）
         AnimatedContent(
             targetState = selectedTab,
             transitionSpec = {
-                val dir = if (targetState.ordinal > initialState.ordinal) 1 else -1
-                (fadeIn(tween(220)) + slideInHorizontally(spring(0.84f, 430f)) { it * dir / 7 }) togetherWith
-                    (fadeOut(tween(140)) + slideOutHorizontally(spring(0.9f, 460f)) { -it * dir / 7 })
+                if (reduceMotion) {
+                    fadeIn(tween(120)) togetherWith fadeOut(tween(90))
+                } else {
+                    val dir = if (targetState.ordinal > initialState.ordinal) 1 else -1
+                    (fadeIn(tween(TaskBrainMotion.TAB_ENTER_MS, easing = TaskBrainMotion.EaseOut)) +
+                        slideInHorizontally(tween(TaskBrainMotion.TAB_ENTER_MS, easing = TaskBrainMotion.EaseOut)) { it * dir / 10 }) togetherWith
+                        (fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut)) +
+                            slideOutHorizontally(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut)) { -it * dir / 10 })
+                }
             },
             modifier = Modifier.weight(1f),
             label = "focusTabSwitch"
@@ -1537,11 +1582,12 @@ private fun ListSectionContent(
     }
         }
 
-        // 方案 1A：底部悬浮三态胶囊切换条（紧贴输入岛正上方，单手拇指 0 伸展秒切，支持轻点与左右轻扫）
-        if (!isSelectionMode) {
+        // 方案 1A：底部悬浮三态胶囊切换条（软键盘弹起时自动隐去腾出列表视口，单手拇指秒切）
+        if (!isSelectionMode && !WindowInsets.isImeVisible) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .graphicsLayer { translationX = tabCapsuleHintX }
                     .then(tabSwipeModifier)
                     .padding(horizontal = 16.dp, vertical = 4.dp)
                     .liquidGlassSurface(cornerRadius = 999.dp, tokens = tokens, elevation = if (tokens.isDark) 6.dp else 7.dp)

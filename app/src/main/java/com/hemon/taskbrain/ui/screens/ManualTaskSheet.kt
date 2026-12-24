@@ -89,8 +89,10 @@ import androidx.compose.ui.unit.dp
 import com.hemon.taskbrain.data.local.RecurrenceRule
 import com.hemon.taskbrain.ui.components.ObsidianCard
 import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
+import com.hemon.taskbrain.ui.components.TaskBrainMotion
 import com.hemon.taskbrain.ui.components.bounceClick
 import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
+import com.hemon.taskbrain.ui.components.rememberReduceMotion
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.ui.theme.weightLevelLabel
 import com.hemon.taskbrain.util.TimeUtils
@@ -505,16 +507,17 @@ fun ManualTaskSheet(
                     contentPadding = PaddingValues(14.dp)
                 ) {
                     Column {
+                        val reduceMotion = rememberReduceMotion()
                         val arrowRotation by animateFloatAsState(
                             targetValue = if (showAdvanced) 180f else 0f,
-                            animationSpec = spring(dampingRatio = 0.8f, stiffness = 420f),
+                            animationSpec = tween(durationMillis = if (reduceMotion) 0 else TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut),
                             label = "advancedArrow"
                         )
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { showAdvanced = !showAdvanced }
-                                .padding(vertical = 2.dp),
+                                .bounceClick { showAdvanced = !showAdvanced }
+                                .padding(vertical = 4.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -562,8 +565,8 @@ fun ManualTaskSheet(
 
                         AnimatedVisibility(
                             visible = showAdvanced,
-                            enter = expandVertically() + fadeIn(),
-                            exit = shrinkVertically() + fadeOut()
+                            enter = if (reduceMotion) fadeIn(tween(120)) else expandVertically(tween(200, easing = TaskBrainMotion.EaseOut)) + fadeIn(tween(140, easing = TaskBrainMotion.EaseOut)),
+                            exit = if (reduceMotion) fadeOut(tween(90)) else shrinkVertically(tween(150, easing = TaskBrainMotion.EaseOut)) + fadeOut(tween(100, easing = TaskBrainMotion.EaseOut))
                         ) {
                             Column(
                                 modifier = Modifier.padding(top = 12.dp),

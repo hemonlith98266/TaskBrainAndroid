@@ -16,13 +16,20 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -56,6 +63,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
 import com.hemon.taskbrain.reminder.NotificationHelper
+import com.hemon.taskbrain.ui.components.TaskBrainMotion
+import com.hemon.taskbrain.ui.components.bounceClick
+import com.hemon.taskbrain.ui.components.rememberReduceMotion
 import com.hemon.taskbrain.ui.screens.BatchPreviewSheet
 import com.hemon.taskbrain.ui.screens.FocusScreen
 import com.hemon.taskbrain.ui.screens.FullScreenStepGuideOverlay
@@ -184,7 +194,7 @@ class MainActivity : ComponentActivity() {
                         navigationBarStyle = if (isDark) {
                             SystemBarStyle.dark(AndroidColor.TRANSPARENT)
                         } else {
-                            SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.argb(0x18, 0x00, 0x00, 0x00))
+                            SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
                         }
                     )
                 }
@@ -250,8 +260,34 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val reduceMotion = rememberReduceMotion()
                 Box(modifier = Modifier.fillMaxSize()) {
-                    when (val route = currentRoute) {
+                    AnimatedContent(
+                        targetState = currentRoute,
+                        transitionSpec = {
+                            if (reduceMotion) {
+                                fadeIn(tween(TaskBrainMotion.MICRO_MS)) togetherWith
+                                    fadeOut(tween(TaskBrainMotion.ROUTE_EXIT_MS))
+                            } else {
+                                val isPush = initialState == AppRoute.Focus && targetState != AppRoute.Focus
+                                val isPop = initialState != AppRoute.Focus && targetState == AppRoute.Focus
+                                when {
+                                    isPush -> (fadeIn(tween(TaskBrainMotion.ROUTE_ENTER_MS, easing = TaskBrainMotion.EaseOut)) +
+                                        slideInHorizontally(tween(TaskBrainMotion.ROUTE_ENTER_MS, easing = TaskBrainMotion.EaseOut)) { it / 10 }) togetherWith
+                                        (fadeOut(tween(TaskBrainMotion.ROUTE_EXIT_MS, easing = TaskBrainMotion.EaseOut)) +
+                                            slideOutHorizontally(tween(TaskBrainMotion.ROUTE_EXIT_MS, easing = TaskBrainMotion.EaseOut)) { -it / 16 })
+                                    isPop -> (fadeIn(tween(TaskBrainMotion.ROUTE_ENTER_MS, easing = TaskBrainMotion.EaseOut)) +
+                                        slideInHorizontally(tween(TaskBrainMotion.ROUTE_ENTER_MS, easing = TaskBrainMotion.EaseOut)) { -it / 16 }) togetherWith
+                                        (fadeOut(tween(TaskBrainMotion.ROUTE_EXIT_MS, easing = TaskBrainMotion.EaseOut)) +
+                                            slideOutHorizontally(tween(TaskBrainMotion.ROUTE_EXIT_MS, easing = TaskBrainMotion.EaseOut)) { it / 10 })
+                                    else -> fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut)) togetherWith
+                                        fadeOut(tween(110, easing = TaskBrainMotion.EaseOut))
+                                }
+                            }
+                        },
+                        label = "mainRouteTransition"
+                    ) { route ->
+                    when (route) {
                         AppRoute.Focus -> {
                             FocusScreen(
                                 allTasks = tasks,
@@ -385,6 +421,7 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
+                    }
 
                     // 阶段一：傻瓜救场梳理覆层
                     if (rescueState.isVisible) {
@@ -437,22 +474,23 @@ class MainActivity : ComponentActivity() {
                         onCommitSelected = viewModel::commitBatchPreview
                     )
 
-                    // 误触收起后的常驻恢复悬浮横条（点击立即恢复，点右侧 × 才真正放弃）
+                    // 误触收起后的常驻恢复悬浮横条（避开双层底栏与软键盘，无灰闪按压 + 扩充关闭热区）
                     if (batchPreviewItems.isNotEmpty() && isBatchPreviewMinimized && currentRoute == AppRoute.Focus) {
                         Surface(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
                                 .navigationBarsPadding()
-                                .padding(bottom = 86.dp, start = 16.dp, end = 16.dp)
+                                .imePadding()
+                                .padding(bottom = 132.dp, start = 16.dp, end = 16.dp)
                                 .fillMaxWidth()
-                                .clickable(onClick = viewModel::restoreBatchPreview),
+                                .bounceClick(onClick = viewModel::restoreBatchPreview),
                             shape = RoundedCornerShape(18.dp),
                             color = tokens.surfaceCardElevated,
                             border = BorderStroke(1.dp, tokens.accentBlue.copy(alpha = 0.55f)),
                             shadowElevation = 8.dp
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                                modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
@@ -471,29 +509,34 @@ class MainActivity : ComponentActivity() {
                                 )
                                 Box(
                                     modifier = Modifier
-                                        .size(24.dp)
+                                        .size(36.dp)
                                         .clip(CircleShape)
-                                        .clickable(onClick = viewModel::dismissBatchPreview),
+                                        .bounceClick(onClick = viewModel::dismissBatchPreview),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Close,
                                         contentDescription = "放弃待确认列表",
                                         tint = tokens.textSecondary,
-                                        modifier = Modifier.size(15.dp)
+                                        modifier = Modifier.size(16.dp)
                                     )
                                 }
                             }
                         }
                     }
 
-                    // 悬浮于输入条上方的双主题 Snackbar（支持 5 秒撤销按钮）
+                    // 悬浮于双层底栏上方的双主题 Snackbar（随软键盘抬升，支持 5 秒撤销按钮）
                     SnackbarHost(
                         hostState = snackbarHostState,
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
                             .navigationBarsPadding()
-                            .padding(bottom = 82.dp, start = 14.dp, end = 14.dp)
+                            .imePadding()
+                            .padding(
+                                bottom = if (currentRoute == AppRoute.Focus) 132.dp else 20.dp,
+                                start = 14.dp,
+                                end = 14.dp
+                            )
                     ) { data ->
                         Snackbar(
                             snackbarData = data,

@@ -381,7 +381,7 @@ private fun EditableTagPill(
     ) {
         Row(
             modifier = Modifier
-                .clickable(onClick = onClick)
+                .bounceClick(onClick = onClick)
                 .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(5.dp)
@@ -395,10 +395,10 @@ private fun EditableTagPill(
             if (onPromote != null) {
                 Box(
                     modifier = Modifier
-                        .size(20.dp)
+                        .size(24.dp)
                         .clip(CircleShape)
                         .background(tokens.accentBlue.copy(alpha = 0.16f))
-                        .clickable(onClick = onPromote),
+                        .bounceClick(onClick = onPromote),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(Icons.Default.Add, "收入常用", tint = tokens.accentBlue, modifier = Modifier.size(13.dp))
@@ -406,10 +406,10 @@ private fun EditableTagPill(
             }
             Box(
                 modifier = Modifier
-                    .size(20.dp)
+                    .size(24.dp)
                     .clip(CircleShape)
                     .background(tokens.textMuted.copy(alpha = 0.16f))
-                    .clickable(onClick = onRemove),
+                    .bounceClick(onClick = onRemove),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(Icons.Default.Close, "删除标签", tint = tokens.textSecondary, modifier = Modifier.size(12.dp))
