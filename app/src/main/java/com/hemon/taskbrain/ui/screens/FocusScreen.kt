@@ -260,10 +260,38 @@ fun FocusScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            // 1. 一体化杂志氛围头部：左上大标题+日期，右上两枚水晶圆钮+精巧「清单/日历」胶囊（点击空白区域自动退出聚焦）
+            // 1. 一体化杂志氛围头部：左上大标题+日期，右上两枚水晶圆钮+精巧「清单/日历」胶囊（支持左右滑动切换 今日/全部/已完）
+            val headerView = LocalView.current
+            var headerSwipeAccum by remember { mutableFloatStateOf(0f) }
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .then(
+                        if (topSection == TopSection.LIST && !isSelectionMode) {
+                            Modifier.pointerInput(selectedTab) {
+                                detectHorizontalDragGestures(
+                                    onDragStart = { headerSwipeAccum = 0f },
+                                    onHorizontalDrag = { _, dragAmount -> headerSwipeAccum += dragAmount },
+                                    onDragEnd = {
+                                        val threshold = 85f
+                                        val tabs = FocusTab.entries
+                                        val curIdx = selectedTab.ordinal
+                                        if (headerSwipeAccum <= -threshold && curIdx < tabs.lastIndex) {
+                                            headerView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            focusedTaskId = null
+                                            onSelectTab(tabs[curIdx + 1])
+                                        } else if (headerSwipeAccum >= threshold && curIdx > 0) {
+                                            headerView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            focusedTaskId = null
+                                            onSelectTab(tabs[curIdx - 1])
+                                        }
+                                        headerSwipeAccum = 0f
+                                    },
+                                    onDragCancel = { headerSwipeAccum = 0f }
+                                )
+                            }
+                        } else Modifier
+                    )
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
@@ -272,17 +300,29 @@ fun FocusScreen(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
+                val headerTitleKey = if (topSection == TopSection.CALENDAR) -1 else selectedTab.ordinal
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                    Text(
-                        text = if (topSection == TopSection.CALENDAR) "日历"
-                        else when (selectedTab) {
-                            FocusTab.TODAY_AND_OVERDUE -> "今天"
-                            FocusTab.ALL_TODO -> "全部"
-                            FocusTab.DONE_AND_ARCHIVED -> "已完成"
+                    AnimatedContent(
+                        targetState = headerTitleKey,
+                        transitionSpec = {
+                            val dir = if (targetState > initialState) 1 else -1
+                            (fadeIn(tween(200)) + slideInHorizontally(spring(0.84f, 440f)) { it * dir / 5 }) togetherWith
+                                (fadeOut(tween(130)) + slideOutHorizontally(spring(0.9f, 460f)) { -it * dir / 5 })
                         },
-                        style = MaterialTheme.typography.headlineLarge,
-                        color = tokens.textPrimary
-                    )
+                        label = "headerTitleSwitch"
+                    ) { key ->
+                        val titleText = when (key) {
+                            -1 -> "日历"
+                            0 -> "今天"
+                            1 -> "全部"
+                            else -> "已完成"
+                        }
+                        Text(
+                            text = titleText,
+                            style = MaterialTheme.typography.headlineLarge,
+                            color = tokens.textPrimary
+                        )
+                    }
                     Text(
                         text = dateSubtitle,
                         style = MaterialTheme.typography.bodySmall,
@@ -782,44 +822,41 @@ private fun ListSectionContent(
     val listView = LocalView.current
     var tabSwipeAccum by remember { mutableFloatStateOf(0f) }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier
-            .fillMaxSize()
-            .then(
-                if (!isSelectionMode) {
-                    Modifier.pointerInput(selectedTab) {
-                        detectHorizontalDragGestures(
-                            onDragStart = { tabSwipeAccum = 0f },
-                            onHorizontalDrag = { _, dragAmount ->
-                                tabSwipeAccum += dragAmount
-                            },
-                            onDragEnd = {
-                                val threshold = 105f
-                                val tabs = FocusTab.entries
-                                val curIdx = selectedTab.ordinal
-                                if (tabSwipeAccum <= -threshold && curIdx < tabs.lastIndex) {
-                                    listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    onClearFocus()
-                                    onSelectTab(tabs[curIdx + 1])
-                                } else if (tabSwipeAccum >= threshold && curIdx > 0) {
-                                    listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    onClearFocus()
-                                    onSelectTab(tabs[curIdx - 1])
-                                }
-                                tabSwipeAccum = 0f
-                            },
-                            onDragCancel = { tabSwipeAccum = 0f }
-                        )
+    val tabSwipeModifier = if (!isSelectionMode) {
+        Modifier.pointerInput(selectedTab) {
+            detectHorizontalDragGestures(
+                onDragStart = { tabSwipeAccum = 0f },
+                onHorizontalDrag = { _, dragAmount -> tabSwipeAccum += dragAmount },
+                onDragEnd = {
+                    val threshold = 85f
+                    val tabs = FocusTab.entries
+                    val curIdx = selectedTab.ordinal
+                    if (tabSwipeAccum <= -threshold && curIdx < tabs.lastIndex) {
+                        listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        onClearFocus()
+                        onSelectTab(tabs[curIdx + 1])
+                    } else if (tabSwipeAccum >= threshold && curIdx > 0) {
+                        listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        onClearFocus()
+                        onSelectTab(tabs[curIdx - 1])
                     }
-                } else Modifier
-            ),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        // 3. 条件浮现「傻瓜救场」菲涅尔液态玻璃胶囊（待办 >= 5 或 逾期 >= 2 时出现）
-        if (showRescueCapsule) {
-            item(key = "rescue_capsule") {
+                    tabSwipeAccum = 0f
+                },
+                onDragCancel = { tabSwipeAccum = 0f }
+            )
+        }
+    } else Modifier
+
+    Column(modifier = Modifier.fillMaxSize()) {
+        // 固定顶部操作区（救场胶囊 + 三态 Tab 栏）：即使「全部」列表铺满全屏，依然随时有顺手的大面积左右滑动切换区
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(tabSwipeModifier)
+                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            if (showRescueCapsule) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -844,10 +881,7 @@ private fun ListSectionContent(
                     }
                 }
             }
-        }
 
-        // 4. 精简单行筛选栏：左侧三态 Tab + 右侧排序 / 标签抽屉 / 手动记（彻底告别超长横滚与截断）
-        item(key = "borderless_filter_row") {
             val tabCounts = listOf(todayAndOverdue.size, allTodoFiltered.size, doneAndArchived.size)
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -919,11 +953,48 @@ private fun ListSectionContent(
             }
         }
 
+        // 三态 Tab 切换平滑方向滑入/淡入动画（不启用 animateItem，避免焦点切换抖动）
+        AnimatedContent(
+            targetState = selectedTab,
+            transitionSpec = {
+                val dir = if (targetState.ordinal > initialState.ordinal) 1 else -1
+                (fadeIn(tween(220)) + slideInHorizontally(spring(0.84f, 430f)) { it * dir / 7 }) togetherWith
+                    (fadeOut(tween(140)) + slideOutHorizontally(spring(0.9f, 460f)) { -it * dir / 7 })
+            },
+            modifier = Modifier.weight(1f),
+            label = "focusTabSwitch"
+        ) { animatedTab ->
+            val tabDisplayed = when (animatedTab) {
+                FocusTab.TODAY_AND_OVERDUE -> todayAndOverdue
+                FocusTab.ALL_TODO -> allTodoFiltered
+                FocusTab.DONE_AND_ARCHIVED -> doneAndArchived
+            }
+            val tabSpotlightItem = if (activeTempFocusItem != null && animatedTab != FocusTab.DONE_AND_ARCHIVED) {
+                activeTempFocusItem
+            } else if (animatedTab == FocusTab.TODAY_AND_OVERDUE) {
+                tabDisplayed.firstOrNull { it.task.isPinned || it.task.weight >= 90 }
+            } else null
+            val tabRemainingList = if (tabSpotlightItem != null) {
+                tabDisplayed.filterNot { it.task.id == tabSpotlightItem.task.id }
+            } else tabDisplayed
+            val tabListState = rememberLazyListState()
+            val tabHasManualFocus = focusedTaskId != null && (
+                tabSpotlightItem?.task?.id == focusedTaskId || tabRemainingList.any { it.task.id == focusedTaskId }
+            )
+            LazyColumn(
+                state = tabListState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(tabSwipeModifier),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 56.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+
         // 4.5 已完 Tab 专属管理条：一键归档已完成 / 多选删除 / 清空全部
-        if (selectedTab == FocusTab.DONE_AND_ARCHIVED && displayed.isNotEmpty() && !isSelectionMode) {
+        if (animatedTab == FocusTab.DONE_AND_ARCHIVED && tabDisplayed.isNotEmpty() && !isSelectionMode) {
             item(key = "done_manage_bar") {
-                val doneCount = displayed.count { it.task.status == TaskStatus.DONE }
-                val archivedCount = displayed.count { it.task.status == TaskStatus.ARCHIVED }
+                val doneCount = tabDisplayed.count { it.task.status == TaskStatus.DONE }
+                val archivedCount = tabDisplayed.count { it.task.status == TaskStatus.ARCHIVED }
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -993,40 +1064,40 @@ private fun ListSectionContent(
         }
 
         // 5. 温润喷砂磨砂金属焦点卡（第一要务无条件独占，纳入统一互斥景深聚焦体系）
-        if (spotlightItem != null) {
-            item(key = "spotlight_${spotlightItem.task.id}") {
-                val isSpotFocused = !isSelectionMode && focusedTaskId == spotlightItem.task.id
-                val isSpotTempFocus = isTempFocusActive && activeTempFocusItem?.task?.id == spotlightItem.task.id
+        if (tabSpotlightItem != null) {
+            item(key = "spotlight_${tabSpotlightItem.task.id}") {
+                val isSpotFocused = !isSelectionMode && focusedTaskId == tabSpotlightItem.task.id
+                val isSpotTempFocus = isTempFocusActive && activeTempFocusItem?.task?.id == tabSpotlightItem.task.id
                 SelectableTaskWrapper(
                     isSelectionMode = isSelectionMode,
-                    isSelected = spotlightItem.task.id in selectedTaskIds,
-                    onToggleSelect = { onToggleSelectTask(spotlightItem.task.id) }
+                    isSelected = tabSpotlightItem.task.id in selectedTaskIds,
+                    onToggleSelect = { onToggleSelectTask(tabSpotlightItem.task.id) }
                 ) {
                     MetallicSpotlightTaskCard(
-                        item = spotlightItem,
+                        item = tabSpotlightItem,
                         timezone = settings.timezone,
                         isFocused = isSpotFocused,
-                        isDimmed = !isSelectionMode && hasManualFocus && !isSpotFocused,
+                        isDimmed = !isSelectionMode && tabHasManualFocus && !isSpotFocused,
                         isTempFocusMode = isSpotTempFocus,
                         tempFocusRemainingMinutes = tempFocusRemainingMinutes,
                         slot2Action = settings.cardSlot2,
                         slot3Action = settings.cardSlot3,
-                        onToggleFocus = { onToggleFocus(spotlightItem.task.id) },
+                        onToggleFocus = { onToggleFocus(tabSpotlightItem.task.id) },
                         onOpenDetail = {
                             onClearFocus()
-                            onOpenTaskDetail(spotlightItem.task.id)
+                            onOpenTaskDetail(tabSpotlightItem.task.id)
                         },
-                        onQuickGuide = { onExecuteCustomAction(spotlightItem, CardQuickAction.AI_MICRO_STEP) },
-                        onDone = { onMarkDone(spotlightItem.task.id) },
+                        onQuickGuide = { onExecuteCustomAction(tabSpotlightItem, CardQuickAction.AI_MICRO_STEP) },
+                        onDone = { onMarkDone(tabSpotlightItem.task.id) },
                         onExecuteCustomAction = { action ->
                             onClearFocus()
-                            onExecuteCustomAction(spotlightItem, action)
+                            onExecuteCustomAction(tabSpotlightItem, action)
                         },
                         onToggleSubStep = onToggleSubStep,
-                        onActivateTempFocus = { onActivateTempFocus(spotlightItem.task.id, null) },
-                        onChangeTempFocusMinutes = { min -> onActivateTempFocus(spotlightItem.task.id, min) },
+                        onActivateTempFocus = { onActivateTempFocus(tabSpotlightItem.task.id, null) },
+                        onChangeTempFocusMinutes = { min -> onActivateTempFocus(tabSpotlightItem.task.id, min) },
                         onClearTempFocus = onClearTempFocus,
-                        onLongClick = { onEnterMultiSelect(spotlightItem.task.id) },
+                        onLongClick = { onEnterMultiSelect(tabSpotlightItem.task.id) },
                         tagColorConfigs = settings.tagColorConfigs
                     )
                 }
@@ -1034,7 +1105,7 @@ private fun ListSectionContent(
         }
 
         // 6. 精工细齿无缝纸票列表
-        if (displayed.isEmpty() && spotlightItem == null) {
+        if (tabDisplayed.isEmpty() && tabSpotlightItem == null) {
             item(key = "empty_list") {
                 ObsidianCard(
                     modifier = Modifier
@@ -1055,7 +1126,7 @@ private fun ListSectionContent(
                         )
                         Text(
                             text = if (query.isNotEmpty() || selectedTag != null) "没有匹配的备忘"
-                            else when (selectedTab) {
+                            else when (animatedTab) {
                                 FocusTab.TODAY_AND_OVERDUE -> "今日已清零，保持松弛"
                                 FocusTab.ALL_TODO -> "暂无待办备忘"
                                 FocusTab.DONE_AND_ARCHIVED -> "暂无已完成或归档记录"
@@ -1074,20 +1145,20 @@ private fun ListSectionContent(
             }
         } else {
             val orderedTicketList = if (isSelectionMode && localDragOrder.isNotEmpty()) {
-                val map = remainingTicketList.associateBy { it.task.id }
+                val map = tabRemainingList.associateBy { it.task.id }
                 val fromOrder = localDragOrder.mapNotNull { map[it] }
-                val missing = remainingTicketList.filter { it.task.id !in localDragOrder }
+                val missing = tabRemainingList.filter { it.task.id !in localDragOrder }
                 fromOrder + missing
             } else {
-                remainingTicketList
+                tabRemainingList
             }
-            val canDragReorder = isSelectionMode && selectedTab != FocusTab.DONE_AND_ARCHIVED && orderedTicketList.size > 1
+            val canDragReorder = isSelectionMode && animatedTab != FocusTab.DONE_AND_ARCHIVED && orderedTicketList.size > 1
 
             items(orderedTicketList, key = { it.task.id }) { item ->
                 val isItemFocused = !isSelectionMode && focusedTaskId == item.task.id
                 val isItemTempFocus = isTempFocusActive && activeTempFocusItem?.task?.id == item.task.id
                 val isItemDimmed = if (isSelectionMode) false else when {
-                    hasManualFocus -> !isItemFocused
+                    tabHasManualFocus -> !isItemFocused
                     isTempFocusActive -> true
                     else -> false
                 }
@@ -1167,6 +1238,8 @@ private fun ListSectionContent(
                     )
                 }
             }
+        }
+    }
         }
     }
 }
