@@ -8,7 +8,9 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.State
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -251,10 +253,15 @@ val LightTaskBrainTokens = TaskBrainTokens(
 val LocalTaskBrainTokens = staticCompositionLocalOf { DarkTaskBrainTokens }
 
 /**
- * 当前动态极光主色相，供右侧薄膜透光键帽与焦点卡克制流光同步映射。
- * 必须使用 compositionLocalOf 而非 staticCompositionLocalOf，避免步进变色时触发全树重组卡顿。
+ * 静态兜底极光色相（兼容旧读取方，避免周期性刷新触发卡片全量重组）。
  */
 val LocalAuroraAccentColor = compositionLocalOf { Color(0xFF4F7CFF) }
+
+/**
+ * 实时动态极光主色相状态容器：仅供绘制阶段（drawBehind）或轻量子图标读取，
+ * 彻底避免设置页与全部页在极光流动时触发卡片重组和阴影重建卡顿。
+ */
+val LocalAuroraAccentState = staticCompositionLocalOf<State<Color>> { mutableStateOf(Color(0xFF4F7CFF)) }
 
 private val AuroraHueStops = listOf(
     Triple(Color(0xFF1D4ED8), Color(0xFF4338CA), Color(0xFF2563EB)), // 钴蓝 / 靛蓝

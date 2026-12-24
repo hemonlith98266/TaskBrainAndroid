@@ -88,6 +88,7 @@ import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
 import com.hemon.taskbrain.data.settings.CardQuickAction
 import com.hemon.taskbrain.data.settings.SettingsState
+import com.hemon.taskbrain.ui.components.AuroraReactiveIcon
 import com.hemon.taskbrain.ui.components.CustomizableTaskTicketCard
 import com.hemon.taskbrain.ui.components.MetallicSpotlightTaskCard
 import com.hemon.taskbrain.ui.components.ObsidianCard
@@ -97,6 +98,7 @@ import com.hemon.taskbrain.ui.components.ObsidianTextField
 import com.hemon.taskbrain.ui.components.PermanentQuickCaptureBar
 import com.hemon.taskbrain.ui.components.TaskBrainCanvas
 import com.hemon.taskbrain.ui.components.TopViewSegmentedSwitcher
+import com.hemon.taskbrain.ui.components.auroraSquircleTileSurface
 import com.hemon.taskbrain.ui.components.bounceClick
 import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
 import com.hemon.taskbrain.ui.components.liquidGlassSurface
@@ -959,32 +961,36 @@ private fun ListSectionContent(
                     } else {
                         Box(
                             modifier = Modifier
-                                .size(30.dp)
+                                .size(32.dp)
                                 .bounceClick(onClick = onOpenTagSheet)
-                                .clip(CircleShape)
-                                .background(tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.72f else 0.88f)),
+                                .auroraSquircleTileSurface(
+                                    cornerRadius = 10.dp,
+                                    tokens = tokens,
+                                    elevation = if (tokens.isDark) 4.dp else 5.dp
+                                ),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
+                            AuroraReactiveIcon(
                                 imageVector = Icons.Default.Tag,
                                 contentDescription = "标签筛选与管理",
-                                tint = tokens.textSecondary,
                                 modifier = Modifier.size(16.dp)
                             )
                         }
                     }
                     Box(
                         modifier = Modifier
-                            .size(30.dp)
+                            .size(32.dp)
                             .bounceClick(onClick = onOpenManualAdd)
-                            .clip(CircleShape)
-                            .background(tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.85f else 0.95f)),
+                            .auroraSquircleTileSurface(
+                                cornerRadius = 10.dp,
+                                tokens = tokens,
+                                elevation = if (tokens.isDark) 4.dp else 5.dp
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
-                        Icon(
+                        AuroraReactiveIcon(
                             imageVector = Icons.Default.Add,
                             contentDescription = "手动新增备忘",
-                            tint = tokens.textPrimary,
                             modifier = Modifier.size(17.dp)
                         )
                     }
@@ -1020,13 +1026,28 @@ private fun ListSectionContent(
             val tabHasManualFocus = focusedTaskId != null && (
                 tabSpotlightItem?.task?.id == focusedTaskId || tabRemainingList.any { it.task.id == focusedTaskId }
             )
+            val isAllTab = animatedTab == FocusTab.ALL_TODO
+            val swipeToNextTab: () -> Unit = {
+                val tabs = FocusTab.entries
+                val curIdx = selectedTab.ordinal
+                if (curIdx < tabs.lastIndex) {
+                    listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                    onClearFocus()
+                    onSelectTab(tabs[curIdx + 1])
+                }
+            }
             LazyColumn(
                 state = tabListState,
                 modifier = Modifier
                     .fillMaxSize()
                     .then(tabSwipeModifier),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 56.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                contentPadding = PaddingValues(
+                    start = if (isAllTab) 20.dp else 18.dp,
+                    end = if (isAllTab) 20.dp else 18.dp,
+                    top = if (isAllTab) 10.dp else 6.dp,
+                    bottom = if (isAllTab) 84.dp else 68.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(if (isAllTab) 16.dp else 14.dp)
             ) {
 
         // 4.5 已完 Tab 专属管理条：精简归档 / 档案库可视化入口 / 多选 / 清空已完成
@@ -1151,6 +1172,7 @@ private fun ListSectionContent(
                         onActivateTempFocus = { onActivateTempFocus(tabSpotlightItem.task.id, null) },
                         onChangeTempFocusMinutes = { min -> onActivateTempFocus(tabSpotlightItem.task.id, min) },
                         onClearTempFocus = onClearTempFocus,
+                        onSwipeNextTab = swipeToNextTab,
                         onLongClick = { onEnterMultiSelect(tabSpotlightItem.task.id) },
                         tagColorConfigs = settings.tagColorConfigs
                     )
@@ -1309,6 +1331,7 @@ private fun ListSectionContent(
                             if (isItemTempFocus) onClearTempFocus()
                             else onActivateTempFocus(item.task.id, null)
                         },
+                        onSwipeNextTab = swipeToNextTab,
                         tagColorConfigs = settings.tagColorConfigs
                     )
                 }

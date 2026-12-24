@@ -27,7 +27,9 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.ui.focus.onFocusChanged
 import com.hemon.taskbrain.data.settings.TagColorConfig
 import com.hemon.taskbrain.ui.theme.LocalAuroraAccentColor
+import com.hemon.taskbrain.ui.theme.LocalAuroraAccentState
 import com.hemon.taskbrain.ui.theme.sampleAuroraHuePalette
+import androidx.compose.ui.graphics.lerp
 import kotlinx.coroutines.delay
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -195,55 +197,213 @@ fun Modifier.bounceClick(
 }
 
 /**
- * 5 层光学菲涅尔液态水晶玻璃表面（L1 极光环境悬空影 + L2 高透渐变 + L3 凹面折射体光 + L4 极光反射菲涅尔边）
+ * 5 层光学菲涅尔液态水晶玻璃表面（仅在绘制阶段读取极光态，零重组卡顿）
  */
 fun Modifier.liquidGlassSurface(
     cornerRadius: Dp,
     tokens: TaskBrainTokens,
     elevation: Dp = if (tokens.isDark) 12.dp else 10.dp
 ): Modifier = composed {
-    val auroraAccent = LocalAuroraAccentColor.current
+    val auroraState = LocalAuroraAccentState.current
+    val bgBrush = remember(tokens.glassBgTop, tokens.glassBgBottom) {
+        Brush.verticalGradient(listOf(tokens.glassBgTop, tokens.glassBgBottom))
+    }
+    val volumeBrush = remember(tokens.glassVolumeTop, tokens.glassVolumeBottom) {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.00f to tokens.glassVolumeTop,
+                0.30f to Color.Transparent,
+                0.78f to Color.Transparent,
+                1.00f to tokens.glassVolumeBottom
+            )
+        )
+    }
     this
         .shadow(
             elevation = elevation,
             shape = RoundedCornerShape(cornerRadius),
-            ambientColor = auroraAccent.copy(alpha = if (tokens.isDark) 0.34f else 0.28f),
-            spotColor = auroraAccent.copy(alpha = if (tokens.isDark) 0.24f else 0.20f)
+            ambientColor = tokens.shadowAmbient,
+            spotColor = tokens.shadowContact
         )
         .clip(RoundedCornerShape(cornerRadius))
-        .drawWithCache {
+        .drawBehind {
+            val auroraAccent = auroraState.value
             val r = cornerRadius.toPx()
             val cr = CornerRadius(r, r)
-            val bgBrush = Brush.verticalGradient(listOf(tokens.glassBgTop, tokens.glassBgBottom))
-            val volumeBrush = Brush.verticalGradient(
-                colorStops = arrayOf(
-                    0.00f to tokens.glassVolumeTop,
-                    0.30f to Color.Transparent,
-                    0.78f to Color.Transparent,
-                    1.00f to tokens.glassVolumeBottom
-                )
-            )
+            val strokePx = 1.05.dp.toPx()
             val fresnelBrush = Brush.sweepGradient(
                 colorStops = arrayOf(
-                    0.00f to auroraAccent.copy(alpha = if (tokens.isDark) 0.36f else 0.34f),
+                    0.00f to auroraAccent.copy(alpha = if (tokens.isDark) 0.36f else 0.30f),
                     0.16f to tokens.glassFresnelBottom,
-                    0.26f to auroraAccent.copy(alpha = if (tokens.isDark) 0.28f else 0.24f),
+                    0.26f to auroraAccent.copy(alpha = if (tokens.isDark) 0.28f else 0.22f),
                     0.38f to tokens.glassFresnelSide,
-                    0.50f to auroraAccent.copy(alpha = if (tokens.isDark) 0.22f else 0.20f),
+                    0.50f to auroraAccent.copy(alpha = if (tokens.isDark) 0.22f else 0.18f),
                     0.65f to tokens.glassFresnelTop,
-                    0.75f to auroraAccent.copy(alpha = if (tokens.isDark) 0.42f else 0.40f),
+                    0.75f to auroraAccent.copy(alpha = if (tokens.isDark) 0.42f else 0.36f),
                     0.85f to tokens.glassFresnelTop.copy(alpha = tokens.glassFresnelTop.alpha * 0.7f),
-                    1.00f to auroraAccent.copy(alpha = if (tokens.isDark) 0.36f else 0.34f)
+                    1.00f to auroraAccent.copy(alpha = if (tokens.isDark) 0.36f else 0.30f)
                 ),
                 center = Offset(size.width * 0.5f, size.height * 0.5f)
             )
-            val strokePx = 1.05.dp.toPx()
-            onDrawBehind {
-                drawRoundRect(brush = bgBrush, cornerRadius = cr)
-                drawRoundRect(brush = volumeBrush, cornerRadius = cr)
-                drawRoundRect(brush = fresnelBrush, cornerRadius = cr, style = Stroke(width = strokePx))
+            drawRoundRect(brush = bgBrush, cornerRadius = cr)
+            drawRoundRect(brush = volumeBrush, cornerRadius = cr)
+            drawRoundRect(brush = fresnelBrush, cornerRadius = cr, style = Stroke(width = strokePx))
+        }
+}
+
+/**
+ * 方案 A：清透深海玻璃（深色） / 纯净冰瓷白（浅色）圆角方瓷砖表面
+ * - 深色：深蓝黑清透玻璃体，零灰雾脏感，顶棱极细受光高光 + 极光动态折射描边
+ * - 浅色：纯净冰瓷白微渐变 + 柔和冷蓝投影 + 细腻极光折射边
+ * - 仅在 drawBehind 阶段读取 LocalAuroraAccentState，保证全页 120Hz 零重组流畅度
+ */
+fun Modifier.auroraSquircleTileSurface(
+    cornerRadius: Dp,
+    tokens: TaskBrainTokens,
+    elevation: Dp = if (tokens.isDark) 7.dp else 8.dp,
+    accentGlow: Boolean = false
+): Modifier = composed {
+    val auroraState = LocalAuroraAccentState.current
+    val shape = RoundedCornerShape(cornerRadius)
+    this
+        .shadow(
+            elevation = elevation,
+            shape = shape,
+            ambientColor = if (tokens.isDark) Color(0x9902050D) else Color(0x365C78B8),
+            spotColor = if (tokens.isDark) Color(0xCC010308) else Color(0x284C68A8)
+        )
+        .clip(shape)
+        .drawBehind {
+            val aurora = auroraState.value
+            val r = cornerRadius.toPx()
+            val cr = CornerRadius(r, r)
+            val strokePx = if (accentGlow) 1.25.dp.toPx() else 0.95.dp.toPx()
+            if (tokens.isDark) {
+                // 清透深海玻璃底色（剔除发灰底雾，保留极光透光质感）
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xB80E162B),
+                            Color(0xCC090E1D)
+                        )
+                    ),
+                    cornerRadius = cr
+                )
+                // 顶部极光透射内光晕
+                drawRoundRect(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.0f to aurora.copy(alpha = if (accentGlow) 0.28f else 0.14f),
+                            0.72f to Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.5f, size.height * 0.12f),
+                        radius = size.width * 0.95f
+                    ),
+                    cornerRadius = cr
+                )
+                // 极光折射描边（左上清脆高光 + 极光环绕）
+                drawRoundRect(
+                    brush = Brush.linearGradient(
+                        colorStops = arrayOf(
+                            0.00f to Color.White.copy(alpha = if (accentGlow) 0.54f else 0.34f),
+                            0.35f to aurora.copy(alpha = if (accentGlow) 0.68f else 0.40f),
+                            0.75f to aurora.copy(alpha = if (accentGlow) 0.32f else 0.16f),
+                            1.00f to Color.White.copy(alpha = 0.08f)
+                        ),
+                        start = Offset(0f, 0f),
+                        end = Offset(size.width, size.height)
+                    ),
+                    cornerRadius = cr,
+                    style = Stroke(width = strokePx)
+                )
+                // 顶棱极细镜面高光
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        colorStops = arrayOf(
+                            0.08f to Color.Transparent,
+                            0.34f to Color.White.copy(alpha = if (accentGlow) 0.52f else 0.34f),
+                            0.66f to aurora.copy(alpha = if (accentGlow) 0.62f else 0.38f),
+                            0.92f to Color.Transparent
+                        )
+                    ),
+                    start = Offset(r * 0.45f, 0.65.dp.toPx()),
+                    end = Offset(size.width - r * 0.45f, 0.65.dp.toPx()),
+                    strokeWidth = 0.9.dp.toPx()
+                )
+            } else {
+                // 纯净冰瓷白底色
+                drawRoundRect(
+                    brush = Brush.verticalGradient(
+                        colors = listOf(
+                            Color(0xF8FFFFFF),
+                            Color(0xECF3F7FF)
+                        )
+                    ),
+                    cornerRadius = cr
+                )
+                // 极轻极光呼吸反光
+                drawRoundRect(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.0f to aurora.copy(alpha = if (accentGlow) 0.14f else 0.06f),
+                            0.75f to Color.Transparent
+                        ),
+                        center = Offset(size.width * 0.5f, size.height * 0.15f),
+                        radius = size.width * 0.95f
+                    ),
+                    cornerRadius = cr
+                )
+                // 冰瓷白微棱描边
+                drawRoundRect(
+                    brush = Brush.linearGradient(
+                        colorStops = arrayOf(
+                            0.00f to Color.White,
+                            0.42f to aurora.copy(alpha = if (accentGlow) 0.42f else 0.22f),
+                            1.00f to Color(0x4095A8CC)
+                        ),
+                        start = Offset(0f, 0f),
+                        end = Offset(size.width, size.height)
+                    ),
+                    cornerRadius = cr,
+                    style = Stroke(width = strokePx)
+                )
             }
         }
+}
+
+/**
+ * 极光感应图标叶节点：仅本小图标订阅 LocalAuroraAccentState，随背景极光丝滑变色，不触发父卡片/列表重组
+ * - baseTint == null：中性功能图标，深度融合实时极光色（深色清透亮色 / 浅色高对比冷雅极光色）
+ * - baseTint != null：语义图标（完成绿/加急橙/提醒蓝等），保留语义辨识度并叠加 18% 极光环境染色
+ */
+@Composable
+fun AuroraReactiveIcon(
+    imageVector: ImageVector,
+    contentDescription: String?,
+    modifier: Modifier = Modifier,
+    baseTint: Color? = null,
+    enabled: Boolean = true
+) {
+    val tokens = LocalTaskBrainTokens.current
+    val aurora = LocalAuroraAccentState.current.value
+    val resolvedTint = remember(tokens.isDark, aurora, baseTint, enabled) {
+        val blended = if (baseTint == null) {
+            if (tokens.isDark) {
+                lerp(Color(0xFFE0EAFF), aurora, 0.58f)
+            } else {
+                lerp(Color(0xFF2D3C66), aurora, 0.62f)
+            }
+        } else {
+            lerp(baseTint, aurora, 0.18f)
+        }
+        if (enabled) blended else blended.copy(alpha = 0.40f)
+    }
+    Icon(
+        imageVector = imageVector,
+        contentDescription = contentDescription,
+        tint = resolvedTint,
+        modifier = modifier
+    )
 }
 
 
@@ -280,10 +440,10 @@ fun TaskBrainCanvas(
         label = "auroraDriftPhase"
     )
 
-    // 配合 compositionLocalOf 仅触发少数读取极光反光色的节点更新，彻底消除整页重组卡顿
-    val quantizedAccent by remember {
+    // 以 State 形式提供给绘制阶段与叶节点图标，避免整页与列表卡片随极光重组
+    val auroraAccentState = remember {
         androidx.compose.runtime.derivedStateOf {
-            val step = ((huePhaseState.value * 16f).toInt() % 16) / 16f
+            val step = ((huePhaseState.value * 24f).toInt() % 24) / 24f
             sampleAuroraHuePalette(step).third
         }
     }
@@ -391,7 +551,8 @@ fun TaskBrainCanvas(
 
         CompositionLocalProvider(
             LocalContentColor provides tokens.textPrimary,
-            LocalAuroraAccentColor provides quantizedAccent
+            LocalAuroraAccentColor provides tokens.accentBlue,
+            LocalAuroraAccentState provides auroraAccentState
         ) {
             content()
         }
@@ -710,18 +871,29 @@ fun ObsidianCard(
     content: @Composable ColumnScope.() -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
-    val auroraAccent = LocalAuroraAccentColor.current
+    val auroraState = LocalAuroraAccentState.current
     val shape = RoundedCornerShape(cornerRadius)
+    val topRimBrush = remember(borderColor, tokens.topSpecularHighlight) {
+        Brush.horizontalGradient(
+            colorStops = arrayOf(
+                0.06f to Color.Transparent,
+                0.32f to (borderColor ?: tokens.topSpecularHighlight),
+                0.68f to (borderColor ?: tokens.topSpecularHighlight),
+                0.94f to Color.Transparent
+            )
+        )
+    }
     Box(
         modifier = modifier
             .shadow(
-                elevation = if (tokens.isDark) 8.dp else 12.dp,
+                elevation = if (tokens.isDark) 8.dp else 11.dp,
                 shape = shape,
-                ambientColor = auroraAccent.copy(alpha = if (tokens.isDark) 0.24f else 0.20f),
+                ambientColor = tokens.shadowAmbient,
                 spotColor = tokens.shadowContact
             )
             .clip(shape)
-            .drawWithCache {
+            .drawBehind {
+                val auroraAccent = auroraState.value
                 val r = cornerRadius.toPx()
                 val cr = CornerRadius(r, r)
                 val fillBrush = if (containerColor != null) {
@@ -735,30 +907,20 @@ fun ObsidianCard(
                 }
                 val outerRimBrush = Brush.linearGradient(
                     colors = listOf(
-                        (borderColor ?: auroraAccent).copy(alpha = if (tokens.isDark) 0.36f else 0.30f),
+                        (borderColor ?: auroraAccent).copy(alpha = if (tokens.isDark) 0.34f else 0.26f),
                         tokens.rimBorder
                     ),
                     start = Offset(0f, 0f),
                     end = Offset(size.width, size.height)
                 )
-                val topRimBrush = Brush.horizontalGradient(
-                    colorStops = arrayOf(
-                        0.06f to Color.Transparent,
-                        0.32f to (borderColor ?: tokens.topSpecularHighlight),
-                        0.68f to (borderColor ?: tokens.topSpecularHighlight),
-                        0.94f to Color.Transparent
-                    )
+                drawRoundRect(brush = fillBrush, cornerRadius = cr)
+                drawRoundRect(brush = outerRimBrush, cornerRadius = cr, style = Stroke(width = 0.85.dp.toPx()))
+                drawLine(
+                    brush = topRimBrush,
+                    start = Offset(r * 0.7f, 0.5.dp.toPx()),
+                    end = Offset(size.width - r * 0.7f, 0.5.dp.toPx()),
+                    strokeWidth = 0.85.dp.toPx()
                 )
-                onDrawBehind {
-                    drawRoundRect(brush = fillBrush, cornerRadius = cr)
-                    drawRoundRect(brush = outerRimBrush, cornerRadius = cr, style = Stroke(width = 0.85.dp.toPx()))
-                    drawLine(
-                        brush = topRimBrush,
-                        start = Offset(r * 0.7f, 0.5.dp.toPx()),
-                        end = Offset(size.width - r * 0.7f, 0.5.dp.toPx()),
-                        strokeWidth = 0.85.dp.toPx()
-                    )
-                }
             }
     ) {
         CompositionLocalProvider(LocalContentColor provides tokens.textPrimary) {
@@ -816,7 +978,7 @@ fun ObsidianIconSquircle(
     }
 }
 
-/** 顶部 5 层菲涅尔液态水晶圆钮 */
+/** 顶部方案 A 清透深海玻璃 / 冰瓷白圆角方瓷砖按钮（图标随背景极光动态变色） */
 @Composable
 fun ObsidianGlassCircleButton(
     icon: ImageVector,
@@ -830,13 +992,13 @@ fun ObsidianGlassCircleButton(
         modifier = modifier
             .size(42.dp)
             .bounceClick(onClick = onClick)
-            .liquidGlassSurface(cornerRadius = 21.dp, tokens = tokens, elevation = if (tokens.isDark) 8.dp else 7.dp),
+            .auroraSquircleTileSurface(cornerRadius = 13.dp, tokens = tokens, elevation = if (tokens.isDark) 7.dp else 8.dp),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
+        AuroraReactiveIcon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = tint ?: tokens.textPrimary,
+            baseTint = tint,
             modifier = Modifier.size(19.dp)
         )
     }
@@ -951,12 +1113,13 @@ fun MetallicSpotlightTaskCard(
     onActivateTempFocus: () -> Unit,
     onChangeTempFocusMinutes: (Int) -> Unit,
     onClearTempFocus: () -> Unit,
+    onSwipeNextTab: () -> Unit = {},
     onLongClick: (() -> Unit)? = null,
     tagColorConfigs: Map<String, TagColorConfig> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalTaskBrainTokens.current
-    val auroraAccent = LocalAuroraAccentColor.current
+    val auroraState = LocalAuroraAccentState.current
     val view = LocalView.current
     val task = item.task
     val isUrgent = task.weight >= 90
@@ -1020,12 +1183,9 @@ fun MetallicSpotlightTaskCard(
     val swipeThresholdPx = with(density) { 96.dp.toPx() }
     var isSwipingDone by remember(task.id) { mutableStateOf(false) }
     var triggeredThresholdHaptic by remember(task.id) { mutableStateOf(false) }
-    val latestIsTempFocus by rememberUpdatedState(isTempFocusMode)
-    val latestIsFocused by rememberUpdatedState(isFocused)
+    var rawDragX by remember(task.id) { mutableFloatStateOf(0f) }
     val latestOnDone by rememberUpdatedState(onDone)
-    val latestOnActivateTempFocus by rememberUpdatedState(onActivateTempFocus)
-    val latestOnClearTempFocus by rememberUpdatedState(onClearTempFocus)
-    val latestOnToggleFocus by rememberUpdatedState(onToggleFocus)
+    val latestOnSwipeNextTab by rememberUpdatedState(onSwipeNextTab)
 
     Box(
         modifier = modifier
@@ -1054,36 +1214,6 @@ fun MetallicSpotlightTaskCard(
                     color = tokens.semanticGreen
                 )
             }
-        } else if (swipeOffsetX.value < -12f) {
-            val leftProgress = (-swipeOffsetX.value / swipeThresholdPx).coerceIn(0.14f, 0.32f)
-            val leftTint = if (isTempFocusMode) tokens.textSecondary else tokens.semanticWarning
-            Row(
-                modifier = Modifier
-                    .matchParentSize()
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(leftTint.copy(alpha = leftProgress))
-                    .padding(end = 22.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
-            ) {
-                Text(
-                    text = when {
-                        isTempFocusMode && -swipeOffsetX.value >= swipeThresholdPx -> "松手退出专注"
-                        isTempFocusMode -> "左滑退出专注"
-                        -swipeOffsetX.value >= swipeThresholdPx -> "松手紧急专注"
-                        else -> "左滑紧急专注"
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = leftTint
-                )
-                Icon(
-                    imageVector = if (isTempFocusMode) Icons.Default.Close else Icons.Default.Bolt,
-                    contentDescription = null,
-                    tint = leftTint,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
         }
 
         Box(
@@ -1091,12 +1221,13 @@ fun MetallicSpotlightTaskCard(
                 .fillMaxWidth()
                 .graphicsLayer {
                     translationX = swipeOffsetX.value
-                    rotationZ = (swipeOffsetX.value / 130f).coerceIn(-2.8f, 3.2f)
+                    rotationZ = (swipeOffsetX.value / 130f).coerceIn(0f, 3.2f)
                     alpha = focusAlpha
                 }
                 .pointerInput(task.id, isSwipingDone) {
                     detectHorizontalDragGestures(
                         onDragStart = {
+                            rawDragX = 0f
                             triggeredThresholdHaptic = false
                         },
                         onDragEnd = {
@@ -1113,38 +1244,36 @@ fun MetallicSpotlightTaskCard(
                                     swipeOffsetX.animateTo(560f, tween(200))
                                     latestOnDone()
                                 }
-                            } else if (!isSwipingDone && current <= -swipeThresholdPx) {
-                                view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            } else if (!isSwipingDone && rawDragX <= -85f) {
                                 scope.launch {
                                     swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 520f))
                                 }
-                                if (latestIsTempFocus) {
-                                    if (latestIsFocused) latestOnToggleFocus()
-                                    latestOnClearTempFocus()
-                                } else {
-                                    latestOnActivateTempFocus()
-                                }
+                                latestOnSwipeNextTab()
                             } else {
                                 scope.launch {
                                     swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = 500f))
                                 }
                             }
+                            rawDragX = 0f
                         },
                         onDragCancel = {
+                            rawDragX = 0f
                             scope.launch {
                                 swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = 500f))
                             }
                         },
                         onHorizontalDrag = { _, dragAmount ->
                             if (!isSwipingDone) {
-                                val next = (swipeOffsetX.value + dragAmount).coerceIn(
-                                    -swipeThresholdPx * 1.35f,
-                                    swipeThresholdPx * 1.45f
-                                )
-                                scope.launch { swipeOffsetX.snapTo(next) }
-                                if ((next >= swipeThresholdPx || next <= -swipeThresholdPx) && !triggeredThresholdHaptic) {
-                                    triggeredThresholdHaptic = true
-                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                rawDragX += dragAmount
+                                if (rawDragX > 0f) {
+                                    val next = rawDragX.coerceIn(0f, swipeThresholdPx * 1.45f)
+                                    scope.launch { swipeOffsetX.snapTo(next) }
+                                    if (next >= swipeThresholdPx && !triggeredThresholdHaptic) {
+                                        triggeredThresholdHaptic = true
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    }
+                                } else if (swipeOffsetX.value != 0f) {
+                                    scope.launch { swipeOffsetX.snapTo(0f) }
                                 }
                             }
                         }
@@ -1166,27 +1295,16 @@ fun MetallicSpotlightTaskCard(
                     }
                 )
                 .shadow(
-                    elevation = if (isFocused || isTempFocusMode) 16.dp else 10.dp,
+                    elevation = if (isFocused || isTempFocusMode) 14.dp else 9.dp,
                     shape = RoundedCornerShape(20.dp),
-                    ambientColor = (if (isTempFocusMode) Color(0xFF2DD4BF) else auroraAccent).copy(alpha = if (tokens.isDark) 0.42f else 0.32f),
-                    spotColor = (if (isTempFocusMode) Color(0xFF2DD4BF) else auroraAccent).copy(alpha = if (tokens.isDark) 0.34f else 0.24f)
+                    ambientColor = (if (isTempFocusMode) Color(0xFF2DD4BF) else tokens.accentBlue).copy(alpha = if (tokens.isDark) 0.36f else 0.26f),
+                    spotColor = tokens.shadowContact
                 )
                 .clip(RoundedCornerShape(20.dp))
-                .border(
-                    width = if (isTempFocusMode || isFocused) 1.15.dp else 0.95.dp,
-                    brush = Brush.linearGradient(
-                        listOf(
-                            if (isTempFocusMode) Color(0xFF2DD4BF).copy(alpha = (focusPulse + 0.28f).coerceAtMost(0.85f))
-                            else auroraAccent.copy(alpha = if (tokens.isDark) 0.50f else 0.58f),
-                            if (isTempFocusMode) auroraAccent.copy(alpha = (focusPulse + 0.16f).coerceAtMost(0.75f))
-                            else if (tokens.isDark) Color.White.copy(alpha = 0.20f)
-                            else Color.White.copy(alpha = 0.85f),
-                            auroraAccent.copy(alpha = if (tokens.isDark) 0.26f else 0.32f)
-                        )
-                    ),
-                    shape = RoundedCornerShape(20.dp)
-                )
-                .drawWithCache {
+                .drawBehind {
+                    val auroraAccent = auroraState.value
+                    val r = 20.dp.toPx()
+                    val cr = CornerRadius(r, r)
                     val bg = if (tokens.isDark) {
                         Brush.linearGradient(
                             colors = listOf(Color(0x9E1C202B), Color(0xB811141C)),
@@ -1210,6 +1328,16 @@ fun MetallicSpotlightTaskCard(
                         center = Offset(size.width * 0.18f, 0f),
                         radius = size.width * 0.85f
                     )
+                    val borderBrush = Brush.linearGradient(
+                        listOf(
+                            if (isTempFocusMode) Color(0xFF2DD4BF).copy(alpha = (focusPulse + 0.28f).coerceAtMost(0.85f))
+                            else auroraAccent.copy(alpha = if (tokens.isDark) 0.50f else 0.58f),
+                            if (isTempFocusMode) auroraAccent.copy(alpha = (focusPulse + 0.16f).coerceAtMost(0.75f))
+                            else if (tokens.isDark) Color.White.copy(alpha = 0.20f)
+                            else Color.White.copy(alpha = 0.85f),
+                            auroraAccent.copy(alpha = if (tokens.isDark) 0.26f else 0.32f)
+                        )
+                    )
                     val topArc = Brush.horizontalGradient(
                         listOf(
                             Color.Transparent,
@@ -1217,16 +1345,19 @@ fun MetallicSpotlightTaskCard(
                             Color.Transparent
                         )
                     )
-                    onDrawBehind {
-                        drawRect(brush = bg)
-                        drawRect(brush = auroraTint)
-                        drawLine(
-                            brush = topArc,
-                            start = Offset(20.dp.toPx(), 0.75.dp.toPx()),
-                            end = Offset(size.width - 20.dp.toPx(), 0.75.dp.toPx()),
-                            strokeWidth = 0.9.dp.toPx()
-                        )
-                    }
+                    drawRoundRect(brush = bg, cornerRadius = cr)
+                    drawRoundRect(brush = auroraTint, cornerRadius = cr)
+                    drawRoundRect(
+                        brush = borderBrush,
+                        cornerRadius = cr,
+                        style = Stroke(width = (if (isTempFocusMode || isFocused) 1.15.dp else 0.95.dp).toPx())
+                    )
+                    drawLine(
+                        brush = topArc,
+                        start = Offset(20.dp.toPx(), 0.75.dp.toPx()),
+                        end = Offset(size.width - 20.dp.toPx(), 0.75.dp.toPx()),
+                        strokeWidth = 0.9.dp.toPx()
+                    )
                 }
                 .padding(horizontal = 18.dp, vertical = 16.dp)
         ) {
@@ -1603,11 +1734,12 @@ fun CustomizableTaskTicketCard(
     onLongPress: (() -> Unit)? = null,
     isTempFocus: Boolean = false,
     onKeycapDoubleTap: (() -> Unit)? = null,
+    onSwipeNextTab: () -> Unit = {},
     tagColorConfigs: Map<String, TagColorConfig> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalTaskBrainTokens.current
-    val auroraAccent = LocalAuroraAccentColor.current
+    val auroraState = LocalAuroraAccentState.current
     val view = LocalView.current
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
@@ -1630,7 +1762,7 @@ fun CustomizableTaskTicketCard(
     val tearThresholdPx = with(density) { 88.dp.toPx() }
     var triggeredThresholdHaptic by remember(task.id, task.status) { mutableStateOf(false) }
     var rawDragX by remember(task.id, task.status) { mutableFloatStateOf(0f) }
-    val latestOnLeftSwipeTempFocus by rememberUpdatedState(onLeftSwipeTempFocus)
+    val latestOnSwipeNextTab by rememberUpdatedState(onSwipeNextTab)
     val latestOnReopen by rememberUpdatedState(onReopen)
     val latestOnDelete by rememberUpdatedState(onDelete)
 
@@ -1734,25 +1866,6 @@ fun CustomizableTaskTicketCard(
                     color = tokens.semanticGreen
                 )
             }
-        } else if (isTodo && swipeOffsetX.value < -12f) {
-            val leftRatio = (-swipeOffsetX.value / tearThresholdPx).coerceIn(0.10f, 0.26f)
-            Row(
-                modifier = Modifier
-                    .matchParentSize()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(tokens.semanticWarning.copy(alpha = leftRatio))
-                    .padding(end = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
-            ) {
-                Text(
-                    text = if (-swipeOffsetX.value >= tearThresholdPx) "松手紧急专注" else "左滑紧急专注",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = tokens.semanticWarning
-                )
-                Icon(Icons.Default.Bolt, null, tint = tokens.semanticWarning, modifier = Modifier.size(18.dp))
-            }
         } else if (isDone && swipeOffsetX.value > 12f) {
             Row(
                 modifier = Modifier
@@ -1814,7 +1927,12 @@ fun CustomizableTaskTicketCard(
                                         -tearThresholdPx * 1.5f,
                                         tearThresholdPx * 1.6f
                                     )
-                                    if (kotlin.math.abs(rawDragX) > 20f) {
+                                    if (isTodo && rawDragX < 0f) {
+                                        // 待办卡片取消左滑加急，向左滑动直接交由松手切下一页 Tab
+                                        if (swipeOffsetX.value != 0f) {
+                                            scope.launch { swipeOffsetX.snapTo(0f) }
+                                        }
+                                    } else if (kotlin.math.abs(rawDragX) > 20f) {
                                         change.consume()
                                         val visualX = rawDragX * 0.85f
                                         scope.launch { swipeOffsetX.snapTo(visualX) }
@@ -1827,17 +1945,18 @@ fun CustomizableTaskTicketCard(
                                 onDragEnd = {
                                     when {
                                         isTodo && swipeOffsetX.value >= tearThresholdPx -> triggerTearComplete()
-                                        isTodo && swipeOffsetX.value <= -tearThresholdPx -> {
-                                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                        isTodo && rawDragX <= -85f -> {
                                             scope.launch { swipeOffsetX.animateTo(0f, spring(0.76f, 520f)) }
-                                            latestOnLeftSwipeTempFocus()
+                                            latestOnSwipeNextTab()
                                         }
                                         isDone && swipeOffsetX.value >= tearThresholdPx -> triggerSwipeReopen()
                                         isDone && swipeOffsetX.value <= -tearThresholdPx -> triggerSwipeDelete()
                                         else -> scope.launch { swipeOffsetX.animateTo(0f, spring(0.75f, 500f)) }
                                     }
+                                    rawDragX = 0f
                                 },
                                 onDragCancel = {
+                                    rawDragX = 0f
                                     scope.launch { swipeOffsetX.animateTo(0f, spring(0.75f, 500f)) }
                                 }
                             )
@@ -1847,29 +1966,34 @@ fun CustomizableTaskTicketCard(
                 .shadow(
                     elevation = if (tokens.isDark) 6.dp else 9.dp,
                     shape = RoundedCornerShape(19.dp),
-                    ambientColor = auroraAccent.copy(alpha = if (tokens.isDark) 0.28f else 0.22f),
-                    spotColor = auroraAccent.copy(alpha = if (tokens.isDark) 0.20f else 0.16f)
+                    ambientColor = tokens.shadowAmbient,
+                    spotColor = tokens.shadowContact
                 )
                 .clip(RoundedCornerShape(19.dp))
-                .border(
-                    width = if (isFocused) 1.dp else 0.85.dp,
-                    brush = Brush.linearGradient(
-                        listOf(
-                            if (isTempFocus) Color(0xFF2DD4BF).copy(alpha = 0.55f)
-                            else auroraAccent.copy(alpha = if (isFocused) 0.52f else if (tokens.isDark) 0.30f else 0.34f),
-                            if (isFocused) Color.White.copy(alpha = if (tokens.isDark) 0.22f else 0.72f)
-                            else tokens.rimBorder
-                        )
-                    ),
-                    shape = RoundedCornerShape(19.dp)
-                )
-                .background(
-                    if (tokens.isDark) {
+                .drawBehind {
+                    val auroraAccent = auroraState.value
+                    val r = 19.dp.toPx()
+                    val cr = CornerRadius(r, r)
+                    val bgBrush = if (tokens.isDark) {
                         Brush.verticalGradient(listOf(Color(0xD812141B), Color(0xE80B0D12)))
                     } else {
                         Brush.verticalGradient(listOf(tokens.surfaceCardStart, tokens.surfaceCardEnd))
                     }
-                )
+                    val rimBrush = Brush.linearGradient(
+                        listOf(
+                            if (isTempFocus) Color(0xFF2DD4BF).copy(alpha = 0.55f)
+                            else auroraAccent.copy(alpha = if (isFocused) 0.52f else if (tokens.isDark) 0.28f else 0.30f),
+                            if (isFocused) Color.White.copy(alpha = if (tokens.isDark) 0.22f else 0.72f)
+                            else tokens.rimBorder
+                        )
+                    )
+                    drawRoundRect(brush = bgBrush, cornerRadius = cr)
+                    drawRoundRect(
+                        brush = rimBrush,
+                        cornerRadius = cr,
+                        style = Stroke(width = (if (isFocused) 1.dp else 0.85.dp).toPx())
+                    )
+                }
         ) {
             // 上半部：去锯齿大圆角半透烟熏玻璃主卡（左侧单击 0ms 展开，右侧键帽独立双击专注）
             Box(
@@ -2221,17 +2345,23 @@ private fun ExpandedGlassActionChip(
     Row(
         modifier = Modifier
             .bounceClick(onClick = onClick)
-            .clip(RoundedCornerShape(999.dp))
-            .background(
-                if (emphasized) tint.copy(alpha = if (tokens.isDark) 0.18f else 0.12f)
-                else tokens.surfaceCard.copy(alpha = if (tokens.isDark) 0.90f else 0.95f)
+            .auroraSquircleTileSurface(
+                cornerRadius = 11.dp,
+                tokens = tokens,
+                elevation = if (tokens.isDark) 4.dp else 5.dp,
+                accentGlow = emphasized
             )
             .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+        horizontalArrangement = Arrangement.spacedBy(5.dp)
     ) {
         if (icon != null) {
-            Icon(icon, contentDescription = null, tint = tint, modifier = Modifier.size(13.dp))
+            AuroraReactiveIcon(
+                imageVector = icon,
+                contentDescription = null,
+                baseTint = tint,
+                modifier = Modifier.size(14.dp)
+            )
         }
         Text(
             text = text,
@@ -2482,7 +2612,7 @@ fun PermanentQuickCaptureBar(
                 }
             }
 
-            // 3. 最右侧独立悬浮烟熏液态玻璃发送按钮（内置四色渐变 Google Gemini 四角星）
+            // 3. 最右侧独立悬浮方案 A 圆角方瓷砖发送按钮（内置四色渐变 Google Gemini 四角星）
             Box(
                 modifier = Modifier
                     .size(42.dp)
@@ -2491,10 +2621,11 @@ fun PermanentQuickCaptureBar(
                         keyboardController?.hide()
                         if (isAnalyzing) onCancelAnalyze() else onSubmit()
                     }
-                    .liquidGlassSurface(
-                        cornerRadius = 21.dp,
+                    .auroraSquircleTileSurface(
+                        cornerRadius = 13.dp,
                         tokens = tokens,
-                        elevation = if (tokens.isDark) 8.dp else 10.dp
+                        elevation = if (tokens.isDark) 8.dp else 9.dp,
+                        accentGlow = canSend
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -2508,7 +2639,7 @@ fun PermanentQuickCaptureBar(
                     GeminiFourPointStarIcon(
                         size = 20.dp,
                         modifier = Modifier.graphicsLayer {
-                            alpha = if (canSend) 1f else 0.78f
+                            alpha = if (canSend) 1f else 0.82f
                         }
                     )
                 }
@@ -2529,17 +2660,17 @@ private fun DetachedGlassIconCircle(
         modifier = Modifier
             .size(38.dp)
             .bounceClick(enabled = enabled, onClick = onClick)
-            .liquidGlassSurface(
-                cornerRadius = 19.dp,
+            .auroraSquircleTileSurface(
+                cornerRadius = 12.dp,
                 tokens = tokens,
-                elevation = if (tokens.isDark) 6.dp else 8.dp
+                elevation = if (tokens.isDark) 6.dp else 7.dp
             ),
         contentAlignment = Alignment.Center
     ) {
-        Icon(
+        AuroraReactiveIcon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (enabled) tokens.textPrimary.copy(alpha = 0.86f) else tokens.textMuted,
+            enabled = enabled,
             modifier = Modifier.size(17.dp)
         )
     }
