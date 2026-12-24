@@ -258,6 +258,97 @@ class AiClient {
         }
     }
 
+    data class ApiBalanceResult(
+        val supported: Boolean,
+        val balance: Double? = null,
+        val currency: String = "CNY",
+        val message: String
+    )
+
+    /**
+     * 查询服务商 API 账户余额：
+     * - DeepSeek / 兼容 /user/balance 协议的服务商返回实时 total_balance 与 currency
+     * - 不支持余额查询接口的服务商返回 supported = false 与友好提示
+     */
+    suspend fun fetchApiBalance(settings: SettingsState): ApiBalanceResult = withContext(Dispatchers.IO) {
+        if (settings.apiKey.isBlank() || settings.baseUrl.isBlank()) {
+            return@withContext ApiBalanceResult(supported = false, message = "请先填写 Base URL 与 API Key")
+        }
+        val base = settings.baseUrl.trim().trimEnd('/').removeSuffix("/chat/completions")
+        val balanceUrl = when {
+            base.contains("api.deepseek.com", ignoreCase = true) -> "https://api.deepseek.com/user/balance"
+            else -> "$base/user/balance"
+        }
+        runCatching {
+            val req = Request.Builder()
+                .url(balanceUrl)
+                .addHeader("Authorization", "Bearer ${settings.apiKey.trim()}")
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    return@runCatching ApiBalanceResult(
+                        supported = false,
+                        message = if (resp.code == 404 || resp.code == 405) {
+                            "当前服务商暂未开放余额查询接口"
+                        } else {
+                            "余额查询失败 (HTTP ${resp.code})"
+                        }
+                    )
+                }
+                val root = json.parseToJsonElement(raw).jsonObject
+                val infos = root["balance_infos"]?.jsonArray
+                if (infos != null && infos.isNotEmpty()) {
+                    // 优先取 CNY，其次取第一项
+                    val chosen = infos.mapNotNull { it as? JsonObject }
+                        .firstOrNull { it["currency"]?.jsonPrimitive?.contentOrNull.equals("CNY", ignoreCase = true) }
+                        ?: infos.first().jsonObject
+                    val currency = chosen["currency"]?.jsonPrimitive?.contentOrNull ?: "CNY"
+                    val total = chosen["total_balance"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
+                    if (total != null) {
+                        return@runCatching ApiBalanceResult(
+                            supported = true,
+                            balance = total,
+                            currency = currency,
+                            message = "当前余额 ${"%.2f".format(total)} $currency"
+                        )
+                    }
+                }
+                ApiBalanceResult(supported = false, message = "未解析到有效余额字段")
+            }
+        }.getOrElse { err ->
+            ApiBalanceResult(supported = false, message = "查询余额失败：${err.message ?: err.javaClass.simpleName}")
+        }
+    }
+
+    /**
+     * 探测官网 / 账号可用模型列表（OpenAI 兼容 GET /models）
+     */
+    suspend fun probeAvailableModels(settings: SettingsState): Result<List<String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (settings.baseUrl.isBlank()) throw IllegalArgumentException("请先填写 Base URL")
+            val base = settings.baseUrl.trim().trimEnd('/').removeSuffix("/chat/completions")
+            val modelsUrl = "$base/models"
+            val reqBuilder = Request.Builder().url(modelsUrl).get()
+            if (settings.apiKey.isNotBlank()) {
+                reqBuilder.addHeader("Authorization", "Bearer ${settings.apiKey.trim()}")
+            }
+            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    throw IOException("HTTP ${resp.code}: ${raw.take(180).ifBlank { "无法拉取模型列表" }}")
+                }
+                val root = json.parseToJsonElement(raw).jsonObject
+                val dataArr = root["data"]?.jsonArray
+                    ?: throw IllegalStateException("响应缺少 data 模型列表")
+                dataArr.mapNotNull { item ->
+                    (item as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull?.trim()
+                }.filter { it.isNotEmpty() }.distinct().sorted()
+            }
+        }
+    }
+
     private fun validateSettings(settings: SettingsState) {
         if (settings.baseUrl.isBlank()) throw IllegalArgumentException("请先在设置页填写 Base URL")
         if (settings.model.isBlank()) throw IllegalArgumentException("请先在设置页填写模型名称")

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
@@ -117,35 +118,40 @@ enum class AiProviderPreset(
     val displayName: String,
     val baseUrl: String,
     val defaultModel: String,
-    val modelHint: String
+    val modelHint: String,
+    val suggestedModels: List<String>
 ) {
     ZHIPU(
         id = "zhipu",
         displayName = "智谱 AI（免费起步推荐）",
         baseUrl = "https://open.bigmodel.cn/api/paas/v4",
         defaultModel = "glm-4.6v-flash",
-        modelHint = "推荐 glm-4.6v-flash，也可选 glm-4.6v-flashx / glm-5.3-flash"
+        modelHint = "推荐 glm-4.6v-flash，支持下拉选择或探测官网最新模型",
+        suggestedModels = listOf("glm-4.6v-flash", "glm-4.6v-flashx", "glm-4.5-flash", "glm-4-flash")
     ),
     VOLCENGINE(
         id = "volcengine",
         displayName = "火山方舟 / 豆包",
         baseUrl = "https://ark.cn-beijing.volces.com/api/v3",
         defaultModel = "doubao-seed-1.6-flash",
-        modelHint = "支持 doubao-seed-1.6-flash 或手动填写自定义推理接入点 ID (ep-...)"
+        modelHint = "支持下拉选择预设模型或手动填写自定义推理接入点 ID (ep-...)",
+        suggestedModels = listOf("doubao-seed-1.6-flash", "doubao-seed-1.6", "doubao-1.5-pro-32k", "doubao-1.5-vision-pro-32k")
     ),
     DEEPSEEK(
         id = "deepseek",
         displayName = "DeepSeek",
         baseUrl = "https://api.deepseek.com",
-        defaultModel = "deepseek-flash",
-        modelHint = "默认 deepseek-flash，可随时修改为 deepseek-chat 等模型"
+        defaultModel = "deepseek-chat",
+        modelHint = "支持下拉选择或探测官网动态，支持自动查询官方余额",
+        suggestedModels = listOf("deepseek-chat", "deepseek-reasoner")
     ),
     CUSTOM(
         id = "custom",
         displayName = "自定义 OpenAI 兼容",
         baseUrl = "",
         defaultModel = "",
-        modelHint = "自由填写兼容 /chat/completions 协议的 Base URL 与模型名"
+        modelHint = "自由填写兼容 /chat/completions 协议的 Base URL 与模型名",
+        suggestedModels = emptyList()
     );
 
     companion object {
@@ -210,8 +216,30 @@ data class SettingsState(
     val tempFocusDefaultMinutes: Int = 10,
     val customTags: List<String> = DEFAULT_CUSTOM_TAGS,
     val tagColorConfigs: Map<String, TagColorConfig> = DEFAULT_TAG_COLOR_CONFIGS,
-    val githubToken: String = ""
+    val githubToken: String = "",
+    val lowBalanceAlertEnabled: Boolean = true,
+    val lowBalanceThreshold: Double = 1.0,
+    val lastKnownBalance: Double? = null,
+    val lastKnownBalanceCurrency: String = "CNY",
+    val lastKnownBalanceAtMillis: Long = 0L,
+    val lowBalanceDismissedKey: String = "",
+    val modelProbeIntervalHours: Int = 24,
+    val lastModelProbeAtMillis: Long = 0L,
+    val lastModelProbeVersionCode: Int = 0,
+    val discoveredModels: List<String> = emptyList(),
+    val pendingNewModels: List<String> = emptyList()
 ) {
+    /** 当前低余额提醒抑制 Key（服务商 / 币种 / 阈值变更时会自动失效并重新提醒） */
+    val currentLowBalanceDismissKey: String
+        get() = "$providerId|$lastKnownBalanceCurrency|${"%.2f".format(lowBalanceThreshold)}"
+
+    /** 是否应弹出低余额提醒弹窗 */
+    fun shouldShowLowBalanceAlert(): Boolean {
+        val bal = lastKnownBalance ?: return false
+        if (!lowBalanceAlertEnabled) return false
+        if (bal >= lowBalanceThreshold) return false
+        return lowBalanceDismissedKey != currentLowBalanceDismissKey
+    }
     companion object {
         val DEFAULT_CUSTOM_TAGS = listOf("发邮件", "找人沟通", "电脑处理", "等回复", "外出办理", "生活随手")
 
@@ -296,6 +324,17 @@ class SettingsRepository(private val context: Context) {
         val CUSTOM_TAGS = stringPreferencesKey("custom_tags")
         val TAG_COLOR_CONFIGS = stringPreferencesKey("tag_color_configs")
         val GITHUB_TOKEN = stringPreferencesKey("github_token")
+        val LOW_BALANCE_ALERT_ENABLED = booleanPreferencesKey("low_balance_alert_enabled")
+        val LOW_BALANCE_THRESHOLD = doublePreferencesKey("low_balance_threshold")
+        val LAST_KNOWN_BALANCE = doublePreferencesKey("last_known_balance")
+        val LAST_KNOWN_BALANCE_CURRENCY = stringPreferencesKey("last_known_balance_currency")
+        val LAST_KNOWN_BALANCE_AT_MILLIS = longPreferencesKey("last_known_balance_at_millis")
+        val LOW_BALANCE_DISMISSED_KEY = stringPreferencesKey("low_balance_dismissed_key")
+        val MODEL_PROBE_INTERVAL_HOURS = intPreferencesKey("model_probe_interval_hours")
+        val LAST_MODEL_PROBE_AT_MILLIS = longPreferencesKey("last_model_probe_at_millis")
+        val LAST_MODEL_PROBE_VERSION_CODE = intPreferencesKey("last_model_probe_version_code")
+        val DISCOVERED_MODELS = stringPreferencesKey("discovered_models")
+        val PENDING_NEW_MODELS = stringPreferencesKey("pending_new_models")
     }
 
     val settingsFlow: Flow<SettingsState> = context.settingsDataStore.data.map { prefs ->
@@ -333,7 +372,20 @@ class SettingsRepository(private val context: Context) {
                 raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             } ?: SettingsState.DEFAULT_CUSTOM_TAGS,
             tagColorConfigs = decodeTagColorConfigs(prefs[Keys.TAG_COLOR_CONFIGS]),
-            githubToken = prefs[Keys.GITHUB_TOKEN] ?: ""
+            githubToken = prefs[Keys.GITHUB_TOKEN] ?: "",
+            lowBalanceAlertEnabled = prefs[Keys.LOW_BALANCE_ALERT_ENABLED] ?: true,
+            lowBalanceThreshold = (prefs[Keys.LOW_BALANCE_THRESHOLD] ?: 1.0).coerceIn(0.01, 10_000.0),
+            lastKnownBalance = prefs[Keys.LAST_KNOWN_BALANCE],
+            lastKnownBalanceCurrency = prefs[Keys.LAST_KNOWN_BALANCE_CURRENCY] ?: "CNY",
+            lastKnownBalanceAtMillis = prefs[Keys.LAST_KNOWN_BALANCE_AT_MILLIS] ?: 0L,
+            lowBalanceDismissedKey = prefs[Keys.LOW_BALANCE_DISMISSED_KEY] ?: "",
+            modelProbeIntervalHours = (prefs[Keys.MODEL_PROBE_INTERVAL_HOURS] ?: 24).coerceAtLeast(0),
+            lastModelProbeAtMillis = prefs[Keys.LAST_MODEL_PROBE_AT_MILLIS] ?: 0L,
+            lastModelProbeVersionCode = prefs[Keys.LAST_MODEL_PROBE_VERSION_CODE] ?: 0,
+            discoveredModels = prefs[Keys.DISCOVERED_MODELS]?.split(",")
+                ?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct() ?: emptyList(),
+            pendingNewModels = prefs[Keys.PENDING_NEW_MODELS]?.split(",")
+                ?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct() ?: emptyList()
         )
     }
 
@@ -499,6 +551,61 @@ class SettingsRepository(private val context: Context) {
             val current = decodeTagColorConfigs(prefs[Keys.TAG_COLOR_CONFIGS]).toMutableMap()
             current[clean] = TagColorConfig(autoColor = autoColor, palette = palette)
             prefs[Keys.TAG_COLOR_CONFIGS] = encodeTagColorConfigs(current)
+        }
+    }
+
+    suspend fun updateLowBalanceAlertEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.LOW_BALANCE_ALERT_ENABLED] = enabled
+        }
+    }
+
+    suspend fun updateLowBalanceThreshold(threshold: Double) {
+        val safe = threshold.coerceIn(0.01, 10_000.0)
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.LOW_BALANCE_THRESHOLD] = safe
+            // 用户主动修改阈值后，重置之前的「已知晓」抑制
+            prefs[Keys.LOW_BALANCE_DISMISSED_KEY] = ""
+        }
+    }
+
+    suspend fun saveBalanceSnapshot(balance: Double, currency: String, checkedAtMillis: Long) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.LAST_KNOWN_BALANCE] = balance
+            prefs[Keys.LAST_KNOWN_BALANCE_CURRENCY] = currency.ifBlank { "CNY" }
+            prefs[Keys.LAST_KNOWN_BALANCE_AT_MILLIS] = checkedAtMillis
+        }
+    }
+
+    suspend fun dismissLowBalanceAlert(dismissKey: String) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.LOW_BALANCE_DISMISSED_KEY] = dismissKey
+        }
+    }
+
+    suspend fun updateModelProbeIntervalHours(hours: Int) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.MODEL_PROBE_INTERVAL_HOURS] = hours.coerceAtLeast(0)
+        }
+    }
+
+    suspend fun saveModelProbeResult(
+        discovered: List<String>,
+        newModels: List<String>,
+        probedAtMillis: Long,
+        versionCode: Int
+    ) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.DISCOVERED_MODELS] = discovered.distinct().take(60).joinToString(",")
+            prefs[Keys.PENDING_NEW_MODELS] = newModels.distinct().take(12).joinToString(",")
+            prefs[Keys.LAST_MODEL_PROBE_AT_MILLIS] = probedAtMillis
+            prefs[Keys.LAST_MODEL_PROBE_VERSION_CODE] = versionCode
+        }
+    }
+
+    suspend fun clearPendingNewModels() {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.PENDING_NEW_MODELS] = ""
         }
     }
 

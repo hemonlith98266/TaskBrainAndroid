@@ -55,6 +55,10 @@ import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -150,7 +154,18 @@ fun SettingsScreen(
     onCheckAppUpdate: () -> Unit,
     onDownloadAndInstallUpdate: () -> Unit,
     onUpdateGithubToken: (String) -> Unit,
-    onUpdateTagColorConfig: (String, Boolean, TagCeramicPalette) -> Unit
+    onUpdateTagColorConfig: (String, Boolean, TagCeramicPalette) -> Unit,
+    isCheckingBalance: Boolean = false,
+    balanceStatusMessage: String? = null,
+    isProbingModels: Boolean = false,
+    modelProbeMessage: String? = null,
+    onCheckApiBalance: () -> Unit = {},
+    onUpdateLowBalanceAlertEnabled: (Boolean) -> Unit = {},
+    onUpdateLowBalanceThreshold: (Double) -> Unit = {},
+    onProbeOfficialModels: () -> Unit = {},
+    onUpdateModelProbeIntervalHours: (Int) -> Unit = {},
+    onApplyDiscoveredModel: (String) -> Unit = {},
+    onDismissPendingNewModels: () -> Unit = {}
 ) {
     val tokens = LocalTaskBrainTokens.current
     val context = LocalContext.current
@@ -524,7 +539,121 @@ fun SettingsScreen(
                         Text(settings.providerPreset.modelHint, style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
 
                         ObsidianTextField(baseUrl, { baseUrl = it }, "Base URL", Modifier.fillMaxWidth())
-                        ObsidianTextField(model, { model = it }, "模型名称 / 推理接入点 ID", Modifier.fillMaxWidth())
+
+                        // 模型名称输入框 + 预设/官网探测模型下拉选择
+                        var modelMenuExpanded by remember { mutableStateOf(false) }
+                        val allModelOptions = remember(settings.providerPreset, settings.discoveredModels) {
+                            (settings.discoveredModels + settings.providerPreset.suggestedModels).distinct()
+                        }
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            ObsidianTextField(
+                                value = model,
+                                onValueChange = { model = it },
+                                label = "模型名称 / 推理接入点 ID",
+                                trailingIcon = {
+                                    if (allModelOptions.isNotEmpty()) {
+                                        IconButton(onClick = { modelMenuExpanded = true }) {
+                                            Icon(
+                                                imageVector = Icons.Default.ArrowDropDown,
+                                                contentDescription = "选择模型",
+                                                tint = tokens.textSecondary
+                                            )
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            DropdownMenu(
+                                expanded = modelMenuExpanded,
+                                onDismissRequest = { modelMenuExpanded = false }
+                            ) {
+                                allModelOptions.forEach { option ->
+                                    val isNew = option in settings.pendingNewModels
+                                    DropdownMenuItem(
+                                        text = {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(option, style = MaterialTheme.typography.bodySmall)
+                                                if (isNew) {
+                                                    Text(
+                                                        "NEW",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = tokens.accentBlue,
+                                                        fontWeight = FontWeight.Bold
+                                                    )
+                                                }
+                                            }
+                                        },
+                                        onClick = {
+                                            model = option
+                                            modelMenuExpanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+
+                        // 发现官网新模型提示条（可一键切换或忽略）
+                        if (settings.pendingNewModels.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(14.dp),
+                                color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.16f else 0.10f),
+                                border = BorderStroke(0.6.dp, tokens.accentBlue.copy(alpha = 0.36f)),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(
+                                            text = "发现 ${settings.pendingNewModels.size} 个官网新模型",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = tokens.accentBlue
+                                        )
+                                        Text(
+                                            text = "忽略",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.textSecondary,
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(999.dp))
+                                                .clickable(onClick = onDismissPendingNewModels)
+                                                .padding(horizontal = 8.dp, vertical = 3.dp)
+                                        )
+                                    }
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        items(settings.pendingNewModels) { newModel ->
+                                            Surface(
+                                                modifier = Modifier.bounceClick {
+                                                    model = newModel
+                                                    onApplyDiscoveredModel(newModel)
+                                                },
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = tokens.surfaceCardElevated,
+                                                border = BorderStroke(0.6.dp, tokens.accentBlue.copy(alpha = 0.45f)),
+                                                tonalElevation = 0.dp
+                                            ) {
+                                                Text(
+                                                    text = "选用 $newModel",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = tokens.accentBlue,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
                         ObsidianTextField(
                             value = apiKey,
                             onValueChange = { apiKey = it },
@@ -602,6 +731,165 @@ fun SettingsScreen(
                                     fontWeight = FontWeight.Medium,
                                     modifier = Modifier.padding(12.dp)
                                 )
+                            }
+                        }
+
+                        // API 余额查询与低余额提醒阈值
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.50f else 0.72f),
+                            border = BorderStroke(0.6.dp, tokens.rimBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = settings.lastKnownBalance?.let {
+                                                "API 余额：${"%.2f".format(it)} ${settings.lastKnownBalanceCurrency}"
+                                            } ?: "API 余额：暂未查询",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (settings.lastKnownBalance != null && settings.lastKnownBalance < settings.lowBalanceThreshold) {
+                                                tokens.semanticUrgent
+                                            } else tokens.textPrimary
+                                        )
+                                        balanceStatusMessage?.let {
+                                            Text(it, style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                        }
+                                    }
+                                    Surface(
+                                        modifier = Modifier.bounceClick(enabled = !isCheckingBalance, onClick = onCheckApiBalance),
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = tokens.surfaceCardElevated,
+                                        border = BorderStroke(0.6.dp, tokens.rimBorderStrong),
+                                        tonalElevation = 0.dp
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            if (isCheckingBalance) {
+                                                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.6.dp, color = tokens.accentBlue)
+                                            } else {
+                                                Icon(Icons.Default.Refresh, null, tint = tokens.accentBlue, modifier = Modifier.size(13.dp))
+                                            }
+                                            Text("查余额", style = MaterialTheme.typography.labelSmall, color = tokens.accentBlue, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
+
+                                ObsidianSwitchRow(
+                                    title = "低余额打开提醒",
+                                    subtitle = "低于 ${"%.2f".format(settings.lowBalanceThreshold)} ${settings.lastKnownBalanceCurrency} 时弹窗提醒",
+                                    checked = settings.lowBalanceAlertEnabled,
+                                    onCheckedChange = onUpdateLowBalanceAlertEnabled
+                                )
+
+                                if (settings.lowBalanceAlertEnabled) {
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        items(listOf(0.5, 1.0, 2.0, 5.0, 10.0)) { th ->
+                                            val active = kotlin.math.abs(settings.lowBalanceThreshold - th) < 0.01
+                                            Surface(
+                                                modifier = Modifier.bounceClick { onUpdateLowBalanceThreshold(th) },
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = if (active) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.24f else 0.14f) else tokens.surfaceCardElevated,
+                                                border = BorderStroke(0.65.dp, if (active) tokens.accentBlue else tokens.rimBorder),
+                                                tonalElevation = 0.dp
+                                            ) {
+                                                Text(
+                                                    text = "<${if (th % 1.0 == 0.0) th.toInt() else th}",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (active) tokens.accentBlue else tokens.textSecondary,
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 官网模型动态探测与频率设置
+                        Surface(
+                            shape = RoundedCornerShape(16.dp),
+                            color = tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.50f else 0.72f),
+                            border = BorderStroke(0.6.dp, tokens.rimBorder),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "官网模型动态探测",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = tokens.textPrimary
+                                        )
+                                        Text(
+                                            text = modelProbeMessage ?: "每次新版本发布启动时也会自动顺便探测一次",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.textSecondary
+                                        )
+                                    }
+                                    Surface(
+                                        modifier = Modifier.bounceClick(enabled = !isProbingModels, onClick = onProbeOfficialModels),
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = tokens.surfaceCardElevated,
+                                        border = BorderStroke(0.6.dp, tokens.rimBorderStrong),
+                                        tonalElevation = 0.dp
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            if (isProbingModels) {
+                                                CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.6.dp, color = tokens.accentBlue)
+                                            } else {
+                                                Icon(Icons.Default.AutoAwesome, null, tint = tokens.accentBlue, modifier = Modifier.size(13.dp))
+                                            }
+                                            Text("立即探测", style = MaterialTheme.typography.labelSmall, color = tokens.accentBlue, fontWeight = FontWeight.SemiBold)
+                                        }
+                                    }
+                                }
+
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(listOf(0 to "关闭", 12 to "12h", 24 to "每天", 72 to "3天", 168 to "每周")) { (hours, label) ->
+                                        val active = settings.modelProbeIntervalHours == hours
+                                        Surface(
+                                            modifier = Modifier.bounceClick { onUpdateModelProbeIntervalHours(hours) },
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = if (active) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.24f else 0.14f) else tokens.surfaceCardElevated,
+                                            border = BorderStroke(0.65.dp, if (active) tokens.accentBlue else tokens.rimBorder),
+                                            tonalElevation = 0.dp
+                                        ) {
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (active) tokens.accentBlue else tokens.textSecondary,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                            )
+                                        }
+                                    }
+                                }
                             }
                         }
 

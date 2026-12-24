@@ -161,6 +161,21 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     private val _apiPingResult = MutableStateFlow<ApiPingResult?>(null)
     val apiPingResult: StateFlow<ApiPingResult?> = _apiPingResult.asStateFlow()
 
+    private val _isCheckingBalance = MutableStateFlow(false)
+    val isCheckingBalance: StateFlow<Boolean> = _isCheckingBalance.asStateFlow()
+
+    private val _balanceStatusMessage = MutableStateFlow<String?>(null)
+    val balanceStatusMessage: StateFlow<String?> = _balanceStatusMessage.asStateFlow()
+
+    private val _isProbingModels = MutableStateFlow(false)
+    val isProbingModels: StateFlow<Boolean> = _isProbingModels.asStateFlow()
+
+    private val _modelProbeMessage = MutableStateFlow<String?>(null)
+    val modelProbeMessage: StateFlow<String?> = _modelProbeMessage.asStateFlow()
+
+    private val _showLowBalanceDialog = MutableStateFlow(false)
+    val showLowBalanceDialog: StateFlow<Boolean> = _showLowBalanceDialog.asStateFlow()
+
     private val _updateState = MutableStateFlow(AppUpdateUiState())
     val updateState: StateFlow<AppUpdateUiState> = _updateState.asStateFlow()
 
@@ -1226,7 +1241,132 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
             val current = settingsRepo.getCurrentSettings()
             _apiPingResult.value = aiClient.testConnection(current)
             _isTestingApi.value = false
+            // 测试连通性时顺便刷新余额与可用模型
+            if (_apiPingResult.value?.success == true) {
+                checkApiBalance(manual = false)
+                probeOfficialModels(manual = false)
+            }
         }
+    }
+
+    /** 启动后自动检查：余额低提醒 + 按频率或「新版本发布首次启动」顺便探测官网模型动态 */
+    fun runStartupAiChecks() {
+        viewModelScope.launch {
+            val cur = settingsRepo.getCurrentSettings()
+            if (cur.apiKey.isBlank() || cur.baseUrl.isBlank()) return@launch
+            checkApiBalance(manual = false)
+
+            val now = System.currentTimeMillis()
+            val versionChanged = cur.lastModelProbeVersionCode != com.hemon.taskbrain.BuildConfig.VERSION_CODE
+            val intervalMs = cur.modelProbeIntervalHours * 3_600_000L
+            val intervalElapsed = cur.modelProbeIntervalHours > 0 && (now - cur.lastModelProbeAtMillis >= intervalMs)
+            if (versionChanged || intervalElapsed) {
+                probeOfficialModels(manual = false)
+            }
+        }
+    }
+
+    /** 查询 API 余额并刷新低余额弹窗状态 */
+    fun checkApiBalance(manual: Boolean = false) {
+        if (_isCheckingBalance.value) return
+        viewModelScope.launch {
+            _isCheckingBalance.value = true
+            val cur = settingsRepo.getCurrentSettings()
+            val res = aiClient.fetchApiBalance(cur)
+            _balanceStatusMessage.value = res.message
+            if (res.supported && res.balance != null) {
+                settingsRepo.saveBalanceSnapshot(res.balance, res.currency, System.currentTimeMillis())
+                val updated = settingsRepo.getCurrentSettings()
+                if (updated.shouldShowLowBalanceAlert()) {
+                    _showLowBalanceDialog.value = true
+                }
+                if (manual) emitToast(res.message)
+            } else if (manual) {
+                emitToast(res.message)
+            }
+            _isCheckingBalance.value = false
+        }
+    }
+
+    /** 探测官网 / 账号可用模型动态（对比已知模型找出新增项供用户选择） */
+    fun probeOfficialModels(manual: Boolean = false) {
+        if (_isProbingModels.value) return
+        viewModelScope.launch {
+            _isProbingModels.value = true
+            val cur = settingsRepo.getCurrentSettings()
+            val knownSet = (cur.providerPreset.suggestedModels + cur.discoveredModels).toSet()
+            aiClient.probeAvailableModels(cur).fold(
+                onSuccess = { models ->
+                    val newOnes = models.filter { it !in knownSet }
+                    settingsRepo.saveModelProbeResult(
+                        discovered = models,
+                        newModels = newOnes,
+                        probedAtMillis = System.currentTimeMillis(),
+                        versionCode = com.hemon.taskbrain.BuildConfig.VERSION_CODE
+                    )
+                    val msg = if (newOnes.isNotEmpty()) {
+                        "探测到 ${models.size} 个模型，发现 ${newOnes.size} 个新模型"
+                    } else {
+                        "已探测官网动态（共 ${models.size} 个可用模型，暂无新增）"
+                    }
+                    _modelProbeMessage.value = msg
+                    if (manual) emitToast(msg)
+                },
+                onFailure = { err ->
+                    val msg = "探测模型失败：${err.message ?: "请检查网络或 Base URL"}"
+                    _modelProbeMessage.value = msg
+                    if (manual) emitToast(msg)
+                }
+            )
+            _isProbingModels.value = false
+        }
+    }
+
+    fun updateLowBalanceAlertEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.updateLowBalanceAlertEnabled(enabled)
+            if (!enabled) _showLowBalanceDialog.value = false
+        }
+    }
+
+    fun updateLowBalanceThreshold(threshold: Double) {
+        viewModelScope.launch {
+            settingsRepo.updateLowBalanceThreshold(threshold)
+            emitToast("低余额提醒阈值已设为 ${"%.2f".format(threshold)}")
+        }
+    }
+
+    fun dismissLowBalanceAlert() {
+        viewModelScope.launch {
+            val cur = settingsRepo.getCurrentSettings()
+            settingsRepo.dismissLowBalanceAlert(cur.currentLowBalanceDismissKey)
+            _showLowBalanceDialog.value = false
+            emitToast("已知晓，当前阈值下不再重复弹出")
+        }
+    }
+
+    fun closeLowBalanceDialogTemporarily() {
+        _showLowBalanceDialog.value = false
+    }
+
+    fun updateModelProbeIntervalHours(hours: Int) {
+        viewModelScope.launch {
+            settingsRepo.updateModelProbeIntervalHours(hours)
+            emitToast(if (hours == 0) "已关闭自动探测官网模型动态" else "模型探测频率已设为每 ${hours}h")
+        }
+    }
+
+    fun applyDiscoveredModel(modelId: String) {
+        viewModelScope.launch {
+            val cur = settingsRepo.getCurrentSettings()
+            settingsRepo.updateApiConfig(cur.baseUrl, modelId, cur.apiKey)
+            settingsRepo.clearPendingNewModels()
+            emitToast("已切换模型为 $modelId")
+        }
+    }
+
+    fun dismissPendingNewModels() {
+        viewModelScope.launch { settingsRepo.clearPendingNewModels() }
     }
 
     fun exportBackupToUri(uri: Uri) {

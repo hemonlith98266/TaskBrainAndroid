@@ -31,6 +31,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
@@ -40,6 +41,7 @@ import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
@@ -202,7 +204,16 @@ class MainActivity : ComponentActivity() {
                 val pickTimeTarget by viewModel.pickTimeTargetTask.collectAsState()
                 val isTestingApi by viewModel.isTestingApi.collectAsState()
                 val apiPingResult by viewModel.apiPingResult.collectAsState()
+                val isCheckingBalance by viewModel.isCheckingBalance.collectAsState()
+                val balanceStatusMessage by viewModel.balanceStatusMessage.collectAsState()
+                val isProbingModels by viewModel.isProbingModels.collectAsState()
+                val modelProbeMessage by viewModel.modelProbeMessage.collectAsState()
+                val showLowBalanceDialog by viewModel.showLowBalanceDialog.collectAsState()
                 val updateState by viewModel.updateState.collectAsState()
+
+                LaunchedEffect(Unit) {
+                    viewModel.runStartupAiChecks()
+                }
 
                 val snackbarHostState = remember { SnackbarHostState() }
 
@@ -341,7 +352,18 @@ class MainActivity : ComponentActivity() {
                                 onCheckAppUpdate = viewModel::checkAppUpdate,
                                 onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
                                 onUpdateGithubToken = viewModel::updateGithubToken,
-                                onUpdateTagColorConfig = viewModel::updateTagColorConfig
+                                onUpdateTagColorConfig = viewModel::updateTagColorConfig,
+                                isCheckingBalance = isCheckingBalance,
+                                balanceStatusMessage = balanceStatusMessage,
+                                isProbingModels = isProbingModels,
+                                modelProbeMessage = modelProbeMessage,
+                                onCheckApiBalance = { viewModel.checkApiBalance(manual = true) },
+                                onUpdateLowBalanceAlertEnabled = viewModel::updateLowBalanceAlertEnabled,
+                                onUpdateLowBalanceThreshold = viewModel::updateLowBalanceThreshold,
+                                onProbeOfficialModels = { viewModel.probeOfficialModels(manual = true) },
+                                onUpdateModelProbeIntervalHours = viewModel::updateModelProbeIntervalHours,
+                                onApplyDiscoveredModel = viewModel::applyDiscoveredModel,
+                                onDismissPendingNewModels = viewModel::dismissPendingNewModels
                             )
                         }
                     }
@@ -461,6 +483,41 @@ class MainActivity : ComponentActivity() {
                             containerColor = tokens.surfaceCardElevated,
                             contentColor = tokens.textPrimary,
                             actionColor = tokens.accentBlue
+                        )
+                    }
+
+                    // 低余额提醒弹窗（支持「已知晓，后续不弹出」）
+                    if (showLowBalanceDialog && settings.lastKnownBalance != null) {
+                        AlertDialog(
+                            onDismissRequest = viewModel::closeLowBalanceDialogTemporarily,
+                            containerColor = tokens.surfaceCardElevated,
+                            shape = RoundedCornerShape(24.dp),
+                            title = {
+                                Text("API 余额偏低提醒", color = tokens.textPrimary, fontWeight = FontWeight.Bold)
+                            },
+                            text = {
+                                Text(
+                                    text = "当前服务商（${settings.providerPreset.displayName}）余额为 ${
+                                        "%.2f".format(settings.lastKnownBalance)
+                                    } ${settings.lastKnownBalanceCurrency}，已低于设定阈值 ${
+                                        "%.2f".format(settings.lowBalanceThreshold)
+                                    } ${settings.lastKnownBalanceCurrency}。建议及时充值以免影响 AI 解析。",
+                                    color = tokens.textSecondary
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    viewModel.closeLowBalanceDialogTemporarily()
+                                    currentRoute = AppRoute.Settings
+                                }) {
+                                    Text("去设置查看", color = tokens.accentBlue, fontWeight = FontWeight.Bold)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = viewModel::dismissLowBalanceAlert) {
+                                    Text("已知晓，不再提醒", color = tokens.textSecondary)
+                                }
+                            }
                         )
                     }
                 }
