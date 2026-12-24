@@ -69,6 +69,7 @@ import com.hemon.taskbrain.ui.components.ObsidianCard
 import com.hemon.taskbrain.ui.components.ObsidianGlassCircleButton
 import com.hemon.taskbrain.ui.components.ObsidianTextField
 import com.hemon.taskbrain.ui.components.TaskBrainCanvas
+import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
 import com.hemon.taskbrain.ui.components.bounceClick
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.ui.theme.weightLevelLabel
@@ -190,6 +191,7 @@ fun TaskDetailScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .clearFocusOnTapOutside()
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {

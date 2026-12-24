@@ -51,6 +51,7 @@ import androidx.compose.ui.unit.dp
 import com.hemon.taskbrain.ui.components.ObsidianCard
 import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
 import com.hemon.taskbrain.ui.components.ObsidianTextField
+import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
 import com.hemon.taskbrain.ui.components.bounceClick
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 
@@ -93,6 +94,7 @@ fun TagManageSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .clearFocusOnTapOutside()
                 .navigationBarsPadding()
                 .imePadding()
                 .padding(horizontal = 16.dp)

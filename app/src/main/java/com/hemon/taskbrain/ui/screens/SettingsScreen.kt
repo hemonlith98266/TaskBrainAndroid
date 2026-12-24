@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -118,6 +119,7 @@ import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
 import com.hemon.taskbrain.ui.components.ObsidianTextField
 import com.hemon.taskbrain.ui.components.TaskBrainCanvas
 import com.hemon.taskbrain.ui.components.bounceClick
+import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
 import com.hemon.taskbrain.ui.components.resolveActionDisplayLabel
 import com.hemon.taskbrain.BuildConfig
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
@@ -216,6 +218,7 @@ fun SettingsScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .clearFocusOnTapOutside()
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
@@ -238,14 +241,13 @@ fun SettingsScreen(
                 }
             }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp),
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 // ==================== 分组 1：浅/深双主题切换 ====================
+                item(key = "settings_theme") {
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         CardGroupHeader(
@@ -284,8 +286,10 @@ fun SettingsScreen(
                         }
                     }
                 }
+                }
 
                 // ==================== 分组 1.5：标签自动标色与配色（默认折叠） ====================
+                item(key = "settings_tags") {
                 val autoColorEnabledCount = settings.customTags.count { settings.resolveTagColorConfig(it).autoColor }
                 CollapsibleSettingsCard(
                     icon = Icons.Default.Tune,
@@ -384,8 +388,10 @@ fun SettingsScreen(
                             }
                         }
                 }
+                }
 
                 // ==================== 分组 2：票据卡片自定义（默认折叠） ====================
+                item(key = "settings_card_slots") {
                 CollapsibleSettingsCard(
                     icon = Icons.Default.Tune,
                     tint = tokens.accentBlue,
@@ -498,8 +504,10 @@ fun SettingsScreen(
                             }
                         }
                 }
+                }
 
                 // ==================== 分组 3：AI 大脑与多厂商预设（默认折叠） ====================
+                item(key = "settings_ai") {
                 val balSummary = settings.lastKnownBalance?.let { " · 余额 ${"%.2f".format(it)}" } ?: ""
                 val newModelSummary = if (settings.pendingNewModels.isNotEmpty()) " · 发现新模型" else ""
                 CollapsibleSettingsCard(
@@ -904,8 +912,10 @@ fun SettingsScreen(
                             onCheckedChange = onSetAutoSaveAfterAi
                         )
                 }
+                }
 
                 // ==================== 分组 4：死磕提醒与时区（默认折叠） ====================
+                item(key = "settings_reminder") {
                 CollapsibleSettingsCard(
                     icon = Icons.Default.NotificationsActive,
                     tint = tokens.semanticWarning,
@@ -1221,8 +1231,10 @@ fun SettingsScreen(
                             }
                         }
                 }
+                }
 
                 // ==================== 分组 5：后台提醒权限检查（默认折叠） ====================
+                item(key = "settings_permissions") {
                 val permOkCount = listOf(hasNotifPerm, hasExactAlarmPerm, isIgnoringBattery).count { it }
                 CollapsibleSettingsCard(
                     icon = Icons.Default.Shield,
@@ -1240,8 +1252,10 @@ fun SettingsScreen(
                             openBatteryOptimizationSettings(context)
                         }
                 }
+                }
 
                 // ==================== 分组 6：数据备份与恢复 ====================
+                item(key = "settings_backup") {
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         CardGroupHeader(
@@ -1292,8 +1306,10 @@ fun SettingsScreen(
                         }
                     }
                 }
+                }
 
                 // ==================== 分组 7：版本检测与本机在线更新 ====================
+                item(key = "settings_update") {
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         CardGroupHeader(
@@ -1443,8 +1459,7 @@ fun SettingsScreen(
                         }
                     }
                 }
-
-                Spacer(modifier = Modifier.height(24.dp))
+                }
             }
         }
     }

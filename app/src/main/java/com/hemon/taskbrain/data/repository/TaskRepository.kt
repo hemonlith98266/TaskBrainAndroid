@@ -535,9 +535,13 @@ class TaskRepository(
     /**
      * 安全撤销/恢复待办：
      * - 清空 completedAtMillis
+     * - 自动改期到「今日」（remindAtMillis 落入今天剩余窗口内，确保立即出现在今日待办；若有跨日截止时间亦同步调整至今日）
      * - 若该任务曾自动生成下一期且下一期未被用户编辑，则一并删除并取消其闹钟
      */
-    suspend fun reopenTask(taskId: Long): ReopenResult {
+    suspend fun reopenTask(
+        taskId: Long,
+        timezone: String = TimeUtils.DEFAULT_TIMEZONE
+    ): ReopenResult {
         var nextToCancel: Long? = null
         var keptEdited = false
         var reopenedRemind: Long? = null
@@ -545,7 +549,15 @@ class TaskRepository(
         database.withTransaction {
             val task = dao.getTaskById(taskId) ?: return@withTransaction
             val now = System.currentTimeMillis()
-            val nextRemind = if (task.remindAtMillis > now) task.remindAtMillis else now + 30 * 60_000L
+            val zone = TimeUtils.safeZoneId(timezone)
+            val today = java.time.Instant.ofEpochMilli(now).atZone(zone).toLocalDate()
+            val startOfToday = today.atStartOfDay(zone).toInstant().toEpochMilli()
+            val endOfToday = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+            val todayLatest = endOfToday - 60_000L
+            val nextRemind = (now + 30 * 60_000L).coerceAtMost(todayLatest)
+            val adjustedDue = task.dueAtMillis?.let { oldDue ->
+                if (oldDue < startOfToday || oldDue >= endOfToday) todayLatest else oldDue
+            }
 
             val child = dao.getNextOccurrenceByPrevId(taskId)
             if (child != null) {
@@ -563,6 +575,7 @@ class TaskRepository(
                 task.copy(
                     status = TaskStatus.TODO,
                     remindAtMillis = nextRemind,
+                    dueAtMillis = adjustedDue,
                     completedAtMillis = null,
                     nagCount = 0,
                     updatedAtMillis = now
@@ -582,9 +595,31 @@ class TaskRepository(
         return ReopenResult(reopened = false)
     }
 
+    /** 将单条任务精简归档：仅保留标题、标签、权重与完成时间，清理冗长正文与子步骤 */
     suspend fun archiveTask(taskId: Long) {
-        val task = dao.getTaskById(taskId) ?: return
-        dao.updateTask(task.copy(status = TaskStatus.ARCHIVED, updatedAtMillis = System.currentTimeMillis()))
+        database.withTransaction {
+            val task = dao.getTaskById(taskId) ?: return@withTransaction
+            val now = System.currentTimeMillis()
+            dao.deleteSubStepsForTask(taskId)
+            dao.updateTask(
+                task.copy(
+                    status = TaskStatus.ARCHIVED,
+                    nextAction = "",
+                    notes = "",
+                    dueAtMillis = null,
+                    snoozeCount = 0,
+                    nagCount = 0,
+                    isPinned = false,
+                    recurrenceRule = RecurrenceRule.NONE,
+                    seriesId = null,
+                    occurrenceAtMillis = null,
+                    recurrenceAnchorDay = null,
+                    prevOccurrenceId = null,
+                    completedAtMillis = task.completedAtMillis ?: now,
+                    updatedAtMillis = now
+                )
+            )
+        }
         scheduler.cancelTask(taskId)
         notificationHelper.cancelNotification(taskId)
     }
@@ -593,6 +628,28 @@ class TaskRepository(
         scheduler.cancelTask(taskId)
         notificationHelper.cancelNotification(taskId)
         dao.deleteTaskById(taskId)
+    }
+
+    /** 删除单条任务并返回完整快照，供底部 Snackbar 撤销恢复 */
+    suspend fun deleteTaskReturningSnapshot(taskId: Long): TaskWithSubSteps? {
+        val snapshot = dao.getTaskWithSubStepsById(taskId) ?: return null
+        scheduler.cancelTask(taskId)
+        notificationHelper.cancelNotification(taskId)
+        dao.deleteTaskById(taskId)
+        return snapshot
+    }
+
+    /** 从删除快照完整还原任务、子步骤与未来提醒闹钟 */
+    suspend fun restoreTaskSnapshot(snapshot: TaskWithSubSteps) {
+        database.withTransaction {
+            dao.insertTask(snapshot.task)
+            if (snapshot.subSteps.isNotEmpty()) {
+                dao.insertSubSteps(snapshot.subSteps)
+            }
+        }
+        if (snapshot.task.status == TaskStatus.TODO && snapshot.task.remindAtMillis > System.currentTimeMillis()) {
+            scheduler.scheduleTask(snapshot.task.id, snapshot.task.remindAtMillis)
+        }
     }
 
     /** 批量删除多条任务并同步取消对应闹钟与通知 */
@@ -606,14 +663,56 @@ class TaskRepository(
         return unique.size
     }
 
-    /** 将所有「已完成」任务一键批量归档 */
+    /** 将所有「已完成」任务一键精简归档至档案库 */
     suspend fun archiveAllDoneTasks(): Int {
         val now = System.currentTimeMillis()
-        val doneItems = dao.getAllTasksWithSubSteps().filter { it.task.status == TaskStatus.DONE }
-        doneItems.forEach { item ->
-            dao.updateTask(item.task.copy(status = TaskStatus.ARCHIVED, updatedAtMillis = now))
+        var count = 0
+        database.withTransaction {
+            val doneItems = dao.getAllTasksWithSubSteps().filter { it.task.status == TaskStatus.DONE }
+            doneItems.forEach { item ->
+                dao.deleteSubStepsForTask(item.task.id)
+                dao.updateTask(
+                    item.task.copy(
+                        status = TaskStatus.ARCHIVED,
+                        nextAction = "",
+                        notes = "",
+                        dueAtMillis = null,
+                        snoozeCount = 0,
+                        nagCount = 0,
+                        isPinned = false,
+                        recurrenceRule = RecurrenceRule.NONE,
+                        seriesId = null,
+                        occurrenceAtMillis = null,
+                        recurrenceAnchorDay = null,
+                        prevOccurrenceId = null,
+                        completedAtMillis = item.task.completedAtMillis ?: now,
+                        updatedAtMillis = now
+                    )
+                )
+            }
+            count = doneItems.size
         }
-        return doneItems.size
+        return count
+    }
+
+    /** 仅清空当前「已完成」列表（保留档案库中的历史归档） */
+    suspend fun clearDoneOnlyTasks(): Int {
+        val targets = dao.getAllTasksWithSubSteps().filter { it.task.status == TaskStatus.DONE }
+        targets.forEach { item ->
+            scheduler.cancelTask(item.task.id)
+            notificationHelper.cancelNotification(item.task.id)
+            dao.deleteTaskById(item.task.id)
+        }
+        return targets.size
+    }
+
+    /** 清空档案库中的全部已归档记录 */
+    suspend fun clearArchivedTasks(): Int {
+        val targets = dao.getAllTasksWithSubSteps().filter { it.task.status == TaskStatus.ARCHIVED }
+        targets.forEach { item ->
+            dao.deleteTaskById(item.task.id)
+        }
+        return targets.size
     }
 
     /** 清空全部「已完成 + 已归档」任务 */

@@ -90,6 +90,7 @@ import com.hemon.taskbrain.data.local.RecurrenceRule
 import com.hemon.taskbrain.ui.components.ObsidianCard
 import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
 import com.hemon.taskbrain.ui.components.bounceClick
+import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.ui.theme.weightLevelLabel
 import com.hemon.taskbrain.util.TimeUtils
@@ -146,6 +147,7 @@ fun ManualTaskSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .clearFocusOnTapOutside()
                 .imePadding()
         ) {
             // 顶部精致拖拽指示条

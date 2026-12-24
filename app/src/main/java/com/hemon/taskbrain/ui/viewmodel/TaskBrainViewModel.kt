@@ -1052,9 +1052,13 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun reopenTask(taskId: Long) {
         viewModelScope.launch {
-            val res = taskRepo.reopenTask(taskId)
+            val tz = settingsRepo.getCurrentSettings().timezone
+            val res = taskRepo.reopenTask(taskId, tz)
             if (res.reopened) {
-                emitToast(if (res.keptEditedNextOccurrence) "已恢复待办（下一期因已修改已保留）" else "已恢复为待办并重排闹钟")
+                emitToast(
+                    if (res.keptEditedNextOccurrence) "已恢复到「今日」待办（下一期因已修改已保留）"
+                    else "已恢复到「今日」待办并重排闹钟"
+                )
             }
         }
     }
@@ -1063,15 +1067,32 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             taskRepo.archiveTask(taskId)
             clearTempFocusIfMatching(taskId)
-            emitToast("已归档备忘")
+            emitToast("已精简归档至档案库")
         }
     }
 
     fun deleteTask(taskId: Long) {
         viewModelScope.launch {
-            taskRepo.deleteTask(taskId)
+            val snapshot = taskRepo.deleteTaskReturningSnapshot(taskId)
             clearTempFocusIfMatching(taskId)
-            emitToast("已删除备忘")
+            if (snapshot != null) {
+                val shortTitle = snapshot.task.title.take(14)
+                val suffix = if (snapshot.task.title.length > 14) "…" else ""
+                _messages.tryEmit(
+                    ToastBannerMessage(
+                        text = "已删除「$shortTitle$suffix」",
+                        actionLabel = "撤销",
+                        onAction = {
+                            viewModelScope.launch {
+                                taskRepo.restoreTaskSnapshot(snapshot)
+                                emitToast("已撤销删除")
+                            }
+                        }
+                    )
+                )
+            } else {
+                emitToast("已删除备忘")
+            }
         }
     }
 
@@ -1085,11 +1106,27 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    /** 一键将全部已完成任务归档 */
+    /** 一键将全部已完成任务精简归档至档案库 */
     fun archiveAllDoneTasks() {
         viewModelScope.launch {
             val count = taskRepo.archiveAllDoneTasks()
-            emitToast(if (count > 0) "已将 $count 条已完成备忘归档" else "当前没有待归档的已完成备忘")
+            emitToast(if (count > 0) "已将 $count 条已完成精简收入档案库" else "当前没有待归档的已完成备忘")
+        }
+    }
+
+    /** 仅清空当前已完成列表（保留档案库） */
+    fun clearDoneOnlyTasks() {
+        viewModelScope.launch {
+            val count = taskRepo.clearDoneOnlyTasks()
+            emitToast(if (count > 0) "已清空 $count 条已完成记录" else "已完成列表已为空")
+        }
+    }
+
+    /** 清空档案库中全部归档记录 */
+    fun clearArchivedTasks() {
+        viewModelScope.launch {
+            val count = taskRepo.clearArchivedTasks()
+            emitToast(if (count > 0) "已清空档案库中 $count 条记录" else "档案库已为空")
         }
     }
 

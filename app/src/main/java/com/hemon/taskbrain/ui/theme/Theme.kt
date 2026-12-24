@@ -8,6 +8,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
@@ -250,21 +251,24 @@ val LightTaskBrainTokens = TaskBrainTokens(
 val LocalTaskBrainTokens = staticCompositionLocalOf { DarkTaskBrainTokens }
 
 /**
- * 当前动态极光主色相，供右侧薄膜透光键帽与焦点卡克制流光同步映射
+ * 当前动态极光主色相，供右侧薄膜透光键帽与焦点卡克制流光同步映射。
+ * 必须使用 compositionLocalOf 而非 staticCompositionLocalOf，避免步进变色时触发全树重组卡顿。
  */
-val LocalAuroraAccentColor = staticCompositionLocalOf { Color(0xFF4F7CFF) }
+val LocalAuroraAccentColor = compositionLocalOf { Color(0xFF4F7CFF) }
+
+private val AuroraHueStops = listOf(
+    Triple(Color(0xFF1D4ED8), Color(0xFF4338CA), Color(0xFF2563EB)), // 钴蓝 / 靛蓝
+    Triple(Color(0xFF7C3AED), Color(0xFFBE185D), Color(0xFF9333EA)), // 紫罗兰 / 洋红
+    Triple(Color(0xFFD97706), Color(0xFFB45309), Color(0xFFF59E0B)), // 暖琥珀 / 鎏金
+    Triple(Color(0xFF4D7C0F), Color(0xFF0F766E), Color(0xFF65A30D)), // 橄榄青绿
+    Triple(Color(0xFF059669), Color(0xFF0284C7), Color(0xFF14B8A6))  // 翡翠 / 青蓝
+)
 
 /**
- * 22s 完整极光色相循环：钴蓝/靛蓝 → 紫罗兰/洋红 → 暖琥珀/鎏金 → 橄榄青绿 → 翡翠/青蓝
+ * 完整极光色相无缝循环：钴蓝/靛蓝 → 紫罗兰/洋红 → 暖琥珀/鎏金 → 橄榄青绿 → 翡翠/青蓝
  */
 fun sampleAuroraHuePalette(phase: Float): Triple<Color, Color, Color> {
-    val stops = listOf(
-        Triple(Color(0xFF1D4ED8), Color(0xFF4338CA), Color(0xFF2563EB)), // 钴蓝 / 靛蓝
-        Triple(Color(0xFF7C3AED), Color(0xFFBE185D), Color(0xFF9333EA)), // 紫罗兰 / 洋红
-        Triple(Color(0xFFD97706), Color(0xFFB45309), Color(0xFFF59E0B)), // 暖琥珀 / 鎏金
-        Triple(Color(0xFF4D7C0F), Color(0xFF0F766E), Color(0xFF65A30D)), // 橄榄青绿
-        Triple(Color(0xFF059669), Color(0xFF0284C7), Color(0xFF14B8A6))  // 翡翠 / 青蓝
-    )
+    val stops = AuroraHueStops
     val n = stops.size
     val p = ((phase % 1f) + 1f) % 1f
     val scaled = p * n

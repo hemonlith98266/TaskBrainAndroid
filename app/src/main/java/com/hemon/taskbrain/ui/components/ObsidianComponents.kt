@@ -40,6 +40,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -47,6 +48,9 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -68,6 +72,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
@@ -120,6 +125,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.VisualTransformation
@@ -145,6 +152,20 @@ import kotlinx.coroutines.withContext
 import kotlin.math.cos
 import kotlin.math.sin
 import kotlin.random.Random
+
+/**
+ * 点击空白区域自动清除焦点并收起软键盘（不拦截子组件点击与滑动）
+ */
+fun Modifier.clearFocusOnTapOutside(): Modifier = composed {
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+    pointerInput(Unit) {
+        detectTapGestures(onTap = {
+            focusManager.clearFocus()
+            keyboardController?.hide()
+        })
+    }
+}
 
 /**
  * Apple 级跟手按压缩放修饰符（0.968f + graphicsLayer 零重组）
@@ -244,7 +265,7 @@ fun TaskBrainCanvas(
         initialValue = 0f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 10_500, easing = LinearEasing),
+            animation = tween(durationMillis = 12_000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "auroraHuePhase"
@@ -253,18 +274,32 @@ fun TaskBrainCanvas(
         initialValue = 0f,
         targetValue = (2.0 * Math.PI).toFloat(),
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 7_500, easing = LinearEasing),
+            animation = tween(durationMillis = 14_000, easing = LinearEasing),
             repeatMode = RepeatMode.Restart
         ),
         label = "auroraDriftPhase"
     )
 
-    // 量化极光主色供各个模块外延反射，既能肉眼看到同步变色，又避免 120Hz 全树重组拖慢卡片展开
+    // 配合 compositionLocalOf 仅触发少数读取极光反光色的节点更新，彻底消除整页重组卡顿
     val quantizedAccent by remember {
         androidx.compose.runtime.derivedStateOf {
-            val step = ((huePhaseState.value * 24f).toInt() % 24) / 24f
+            val step = ((huePhaseState.value * 16f).toInt() % 16) / 16f
             sampleAuroraHuePalette(step).third
         }
+    }
+
+    val fadeTarget = if (tokens.isDark) Color(0xFF000000) else tokens.bgCanvasBottom
+    val fadeBrush = remember(tokens.isDark, fadeTarget) {
+        Brush.verticalGradient(
+            colorStops = arrayOf(
+                0.00f to Color.Transparent,
+                0.32f to fadeTarget.copy(alpha = if (tokens.isDark) 0.26f else 0.06f),
+                0.50f to fadeTarget.copy(alpha = if (tokens.isDark) 0.88f else 0.42f),
+                0.64f to fadeTarget.copy(alpha = if (tokens.isDark) 1.0f else 0.86f),
+                0.76f to fadeTarget,
+                1.00f to fadeTarget
+            )
+        )
     }
 
     Box(
@@ -283,11 +318,12 @@ fun TaskBrainCanvas(
             val baseAlpha = if (tokens.isDark) 0.54f else 0.38f
             val midAlpha = if (tokens.isDark) 0.38f else 0.28f
 
+            // 严格整数倍频谐波（1x/2x/3x），确保 2π -> 0 周期衔接完全平滑、零跳变
             val d1x = sin(driftPhase) * w * 0.22f
-            val d1y = cos(driftPhase * 0.9f) * h * 0.055f
-            val d2x = cos(driftPhase * 1.1f) * w * 0.24f
-            val d2y = sin(driftPhase * 0.8f) * h * 0.048f
-            val d3x = sin(driftPhase * 1.3f + 1.2f) * w * 0.18f
+            val d1y = cos(driftPhase * 2f) * h * 0.052f
+            val d2x = cos(driftPhase) * w * 0.24f
+            val d2y = sin(driftPhase * 2f + 0.9f) * h * 0.046f
+            val d3x = sin(driftPhase * 3f + 1.2f) * w * 0.17f
 
             // 光晕 1：主极光幕帘大范围左右 sweep
             drawCircle(
@@ -349,20 +385,8 @@ fun TaskBrainCanvas(
                 center = Offset(w * 0.56f + d3x, h * 0.30f + d1y * 0.5f)
             )
 
-            // 顶部至下半屏自然融进纯黑 OLED（浅色模式柔和铺展至 62%，保留清楚的极光流动）
-            val fadeTarget = if (tokens.isDark) Color(0xFF000000) else tokens.bgCanvasBottom
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.00f to Color.Transparent,
-                        0.32f to fadeTarget.copy(alpha = if (tokens.isDark) 0.26f else 0.06f),
-                        0.50f to fadeTarget.copy(alpha = if (tokens.isDark) 0.88f else 0.42f),
-                        0.64f to fadeTarget.copy(alpha = if (tokens.isDark) 1.0f else 0.86f),
-                        0.76f to fadeTarget,
-                        1.00f to fadeTarget
-                    )
-                )
-            )
+            // 顶部至下半屏自然融进纯黑 OLED（浅色模式柔和铺展至 62%，使用缓存渐变避免每帧重复分配）
+            drawRect(brush = fadeBrush)
         }
 
         CompositionLocalProvider(
@@ -1590,6 +1614,7 @@ fun CustomizableTaskTicketCard(
 
     val task = item.task
     val isTodo = task.status == TaskStatus.TODO
+    val isDone = task.status == TaskStatus.DONE
     val isOverdue = isTodo && task.remindAtMillis < System.currentTimeMillis()
 
     val focusAlpha by animateFloatAsState(
@@ -1599,13 +1624,15 @@ fun CustomizableTaskTicketCard(
     )
 
     val cardInteraction = remember { MutableInteractionSource() }
-    var isCompleting by remember(task.id) { mutableStateOf(false) }
-    val swipeOffsetX = remember(task.id) { Animatable(0f) }
-    val tearAlpha = remember(task.id) { Animatable(1f) }
+    var isCompleting by remember(task.id, task.status) { mutableStateOf(false) }
+    val swipeOffsetX = remember(task.id, task.status) { Animatable(0f) }
+    val tearAlpha = remember(task.id, task.status) { Animatable(1f) }
     val tearThresholdPx = with(density) { 88.dp.toPx() }
-    var triggeredThresholdHaptic by remember(task.id) { mutableStateOf(false) }
-    var rawDragX by remember(task.id) { mutableFloatStateOf(0f) }
+    var triggeredThresholdHaptic by remember(task.id, task.status) { mutableStateOf(false) }
+    var rawDragX by remember(task.id, task.status) { mutableFloatStateOf(0f) }
     val latestOnLeftSwipeTempFocus by rememberUpdatedState(onLeftSwipeTempFocus)
+    val latestOnReopen by rememberUpdatedState(onReopen)
+    val latestOnDelete by rememberUpdatedState(onDelete)
 
     val smartLabel = remember(timezone) { TimeUtils.computeSmartSnooze(timezone).first }
 
@@ -1642,19 +1669,45 @@ fun CustomizableTaskTicketCard(
         }
     }
 
-    fun triggerTearComplete() {
-        if (isCompleting) return
-        isCompleting = true
+    fun triggerConfirmHaptic() {
         val fb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             HapticFeedbackConstants.CONFIRM
         } else {
             HapticFeedbackConstants.LONG_PRESS
         }
         view.performHapticFeedback(fb)
+    }
+
+    fun triggerTearComplete() {
+        if (isCompleting) return
+        isCompleting = true
+        triggerConfirmHaptic()
         scope.launch {
             launch { swipeOffsetX.animateTo(560f, tween(220)) }
             tearAlpha.animateTo(0f, tween(200))
             onDone()
+        }
+    }
+
+    fun triggerSwipeReopen() {
+        if (isCompleting) return
+        isCompleting = true
+        triggerConfirmHaptic()
+        scope.launch {
+            launch { swipeOffsetX.animateTo(560f, tween(220)) }
+            tearAlpha.animateTo(0f, tween(200))
+            latestOnReopen()
+        }
+    }
+
+    fun triggerSwipeDelete() {
+        if (isCompleting) return
+        isCompleting = true
+        triggerConfirmHaptic()
+        scope.launch {
+            launch { swipeOffsetX.animateTo(-560f, tween(220)) }
+            tearAlpha.animateTo(0f, tween(200))
+            latestOnDelete()
         }
     }
 
@@ -1700,6 +1753,43 @@ fun CustomizableTaskTicketCard(
                 )
                 Icon(Icons.Default.Bolt, null, tint = tokens.semanticWarning, modifier = Modifier.size(18.dp))
             }
+        } else if (isDone && swipeOffsetX.value > 12f) {
+            Row(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(tokens.accentBlue.copy(alpha = (swipeOffsetX.value / tearThresholdPx).coerceIn(0.08f, 0.24f)))
+                    .padding(start = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(Icons.Default.Restore, null, tint = tokens.accentBlue, modifier = Modifier.size(18.dp))
+                Text(
+                    text = if (swipeOffsetX.value >= tearThresholdPx) "松手恢复到今日" else "右滑恢复待办",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = tokens.accentBlue
+                )
+            }
+        } else if (isDone && swipeOffsetX.value < -12f) {
+            val leftRatio = (-swipeOffsetX.value / tearThresholdPx).coerceIn(0.10f, 0.26f)
+            Row(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(tokens.semanticUrgent.copy(alpha = leftRatio))
+                    .padding(end = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
+            ) {
+                Text(
+                    text = if (-swipeOffsetX.value >= tearThresholdPx) "松手删除" else "左滑删除",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = tokens.semanticUrgent
+                )
+                Icon(Icons.Default.DeleteOutline, null, tint = tokens.semanticUrgent, modifier = Modifier.size(18.dp))
+            }
         }
 
         // 统一实体纸票外壳：上半部 18 齿微齿双色主票 + 聚焦时内部无缝延展的紧凑细节折页
@@ -1712,8 +1802,8 @@ fun CustomizableTaskTicketCard(
                     alpha = tearAlpha.value * focusAlpha
                 }
                 .then(
-                    if (isTodo) {
-                        Modifier.pointerInput(task.id) {
+                    if (isTodo || isDone) {
+                        Modifier.pointerInput(task.id, task.status) {
                             detectHorizontalDragGestures(
                                 onDragStart = {
                                     rawDragX = 0f
@@ -1736,12 +1826,14 @@ fun CustomizableTaskTicketCard(
                                 },
                                 onDragEnd = {
                                     when {
-                                        swipeOffsetX.value >= tearThresholdPx -> triggerTearComplete()
-                                        swipeOffsetX.value <= -tearThresholdPx -> {
+                                        isTodo && swipeOffsetX.value >= tearThresholdPx -> triggerTearComplete()
+                                        isTodo && swipeOffsetX.value <= -tearThresholdPx -> {
                                             view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
                                             scope.launch { swipeOffsetX.animateTo(0f, spring(0.76f, 520f)) }
                                             latestOnLeftSwipeTempFocus()
                                         }
+                                        isDone && swipeOffsetX.value >= tearThresholdPx -> triggerSwipeReopen()
+                                        isDone && swipeOffsetX.value <= -tearThresholdPx -> triggerSwipeDelete()
                                         else -> scope.launch { swipeOffsetX.animateTo(0f, spring(0.75f, 500f)) }
                                     }
                                 },
@@ -2155,6 +2247,7 @@ private fun ExpandedGlassActionChip(
 /**
  * 底部唯一常驻 5 层菲涅尔液态水晶「打字 / 语音 / 发图 / 文档 / AI 发送」极速输入岛
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun PermanentQuickCaptureBar(
     inputText: String,
@@ -2231,8 +2324,21 @@ fun PermanentQuickCaptureBar(
         }
 
         // 单行分离式液态玻璃底栏：左侧输入胶囊 + 明确留白 + 4 枚独立圆形玻璃钮 + 最右独立 Gemini 四色四角星发送钮
+        val focusManager = LocalFocusManager.current
+        val keyboardController = LocalSoftwareKeyboardController.current
         var isInputFocused by remember { mutableStateOf(false) }
-        val expandedInput = isInputFocused || canSend
+        val isImeVisible = WindowInsets.isImeVisible
+        var wasImeVisible by remember { mutableStateOf(false) }
+
+        // 系统返回键或键盘自带收起键关闭软键盘时，自动失焦并恢复 4 枚多媒体输入按钮
+        LaunchedEffect(isImeVisible) {
+            if (wasImeVisible && !isImeVisible && isInputFocused) {
+                focusManager.clearFocus()
+            }
+            wasImeVisible = isImeVisible
+        }
+
+        val expandedInput = isInputFocused
 
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -2316,7 +2422,18 @@ fun PermanentQuickCaptureBar(
                 }
             }
 
-            // 2. 中间明确留白分开的 4 枚独立圆形磨砂液态玻璃按钮（聚焦打字时收起以释放输入框宽度）
+            // 2. 聚焦打字时显示「收起键盘 / 切换多媒体输入」圆钮；非聚焦时完整展开 4 枚输入圆钮（含草稿文字时也可随时补语音/图片/附件）
+            AnimatedVisibility(visible = expandedInput) {
+                DetachedGlassIconCircle(
+                    icon = Icons.Default.Add,
+                    contentDescription = "收起键盘并切换语音/拍照/相册/附件",
+                    enabled = !isAnalyzing,
+                    onClick = {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                    }
+                )
+            }
             AnimatedVisibility(visible = !expandedInput) {
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -2326,25 +2443,41 @@ fun PermanentQuickCaptureBar(
                         icon = Icons.Outlined.Mic,
                         contentDescription = "语音速记",
                         enabled = !isAnalyzing && !isParsingDocs,
-                        onClick = onRequestVoice
+                        onClick = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            onRequestVoice()
+                        }
                     )
                     DetachedGlassIconCircle(
                         icon = Icons.Outlined.CameraAlt,
                         contentDescription = "拍照",
                         enabled = !isAnalyzing && !isParsingDocs,
-                        onClick = onRequestCamera
+                        onClick = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            onRequestCamera()
+                        }
                     )
                     DetachedGlassIconCircle(
                         icon = Icons.Outlined.PhotoLibrary,
                         contentDescription = "相册",
                         enabled = !isAnalyzing && !isParsingDocs,
-                        onClick = onRequestGallery
+                        onClick = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            onRequestGallery()
+                        }
                     )
                     DetachedGlassIconCircle(
                         icon = Icons.Outlined.AttachFile,
                         contentDescription = "附件",
                         enabled = !isAnalyzing && !isParsingDocs,
-                        onClick = onRequestDocument
+                        onClick = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            onRequestDocument()
+                        }
                     )
                 }
             }
@@ -2354,6 +2487,8 @@ fun PermanentQuickCaptureBar(
                 modifier = Modifier
                     .size(42.dp)
                     .bounceClick(enabled = canSend || isAnalyzing) {
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
                         if (isAnalyzing) onCancelAnalyze() else onSubmit()
                     }
                     .liquidGlassSurface(

@@ -79,6 +79,8 @@ import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.zIndex
 import com.hemon.taskbrain.data.local.SubStepEntity
@@ -96,6 +98,7 @@ import com.hemon.taskbrain.ui.components.PermanentQuickCaptureBar
 import com.hemon.taskbrain.ui.components.TaskBrainCanvas
 import com.hemon.taskbrain.ui.components.TopViewSegmentedSwitcher
 import com.hemon.taskbrain.ui.components.bounceClick
+import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
 import com.hemon.taskbrain.ui.components.liquidGlassSurface
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.ui.viewmodel.CaptureBarUiState
@@ -152,6 +155,7 @@ fun FocusScreen(
     onDeleteTasks: (Collection<Long>) -> Unit,
     onArchiveAllDone: () -> Unit,
     onClearDoneAndArchived: () -> Unit,
+    onClearArchived: () -> Unit,
     onArchiveOverdueLowPriority: () -> Unit,
     onCreateManualTask: (String, String, String, Int, String, String, String, String, Boolean) -> Unit,
     onCaptureTextChange: (String) -> Unit,
@@ -183,6 +187,11 @@ fun FocusScreen(
     }
 
     val allTodo = remember(allTasks) { allTasks.filter { it.task.status == TaskStatus.TODO } }
+    val archivedOnly = remember(allTasks) {
+        allTasks
+            .filter { it.task.status == TaskStatus.ARCHIVED }
+            .sortedByDescending { it.task.completedAtMillis ?: it.task.updatedAtMillis }
+    }
     val doneOnlyCount = remember(allTasks) { allTasks.count { it.task.status == TaskStatus.DONE } }
     val overdueCount = remember(allTodo, now) { allTodo.count { it.task.remindAtMillis < now } }
     val urgentCount = remember(allTodo) { allTodo.count { it.task.weight >= 90 } }
@@ -209,6 +218,7 @@ fun FocusScreen(
     var selectedTaskIds by remember { mutableStateOf<Set<Long>>(emptySet()) }
     var showBatchDeleteConfirm by remember { mutableStateOf(false) }
     var showClearDoneConfirm by remember { mutableStateOf(false) }
+    var showArchiveVault by remember { mutableStateOf(false) }
 
     BackHandler(enabled = isSelectionMode) {
         isSelectionMode = false
@@ -230,7 +240,7 @@ fun FocusScreen(
         when (selectedTab) {
             FocusTab.TODAY_AND_OVERDUE -> base.filter { it.task.status == TaskStatus.TODO && it.task.remindAtMillis < endOfToday }
             FocusTab.ALL_TODO -> base.filter { it.task.status == TaskStatus.TODO }
-            FocusTab.DONE_AND_ARCHIVED -> base.filter { it.task.status != TaskStatus.TODO }
+            FocusTab.DONE_AND_ARCHIVED -> base.filter { it.task.status == TaskStatus.DONE }
         }.map { it.task.id }.toSet()
     }
 
@@ -244,9 +254,16 @@ fun FocusScreen(
         selectedTaskIds = if (initialId != null) setOf(initialId) else emptySet()
     }
 
-    // 切换视图、筛选、搜索或任务消失时自动退出聚焦
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
+
+    // 切换视图、筛选、搜索或任务消失时自动退出聚焦并收起键盘
     LaunchedEffect(topSection, selectedTab, selectedTag, searchActive, selectedDate) {
         focusedTaskId = null
+        if (!searchActive) {
+            focusManager.clearFocus()
+            keyboardController?.hide()
+        }
     }
     LaunchedEffect(allTasks) {
         if (focusedTaskId != null && allTasks.none { it.task.id == focusedTaskId }) {
@@ -258,6 +275,7 @@ fun FocusScreen(
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .clearFocusOnTapOutside()
                 .statusBarsPadding()
         ) {
             // 1. 一体化杂志氛围头部：左上大标题+日期，右上两枚水晶圆钮+精巧「清单/日历」胶囊（支持左右滑动切换 今日/全部/已完）
@@ -295,7 +313,11 @@ fun FocusScreen(
                     .clickable(
                         interactionSource = remember { MutableInteractionSource() },
                         indication = null
-                    ) { focusedTaskId = null }
+                    ) {
+                        focusedTaskId = null
+                        focusManager.clearFocus()
+                        keyboardController?.hide()
+                    }
                     .padding(start = 18.dp, end = 16.dp, top = 12.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.SpaceBetween
@@ -400,6 +422,8 @@ fun FocusScreen(
                                 selectedTaskIds = selectedTaskIds,
                                 onToggleSelectTask = ::toggleSelectTask,
                                 onEnterMultiSelect = ::enterMultiSelect,
+                                archivedCount = archivedOnly.size,
+                                onOpenArchiveVault = { showArchiveVault = true },
                                 onArchiveAllDone = onArchiveAllDone,
                                 onOpenClearDoneConfirm = { showClearDoneConfirm = true },
                                 onToggleFocus = { id ->
@@ -621,8 +645,8 @@ fun FocusScreen(
             onDismissRequest = { showClearDoneConfirm = false },
             containerColor = tokens.surfaceCardElevated,
             shape = RoundedCornerShape(24.dp),
-            title = { Text("清空全部已完与归档记录？", color = tokens.textPrimary, fontWeight = FontWeight.Bold) },
-            text = { Text("将永久删除「已完」列表中的全部已完成与已归档记录，且无法恢复。", color = tokens.textSecondary) },
+            title = { Text("清空当前已完成列表？", color = tokens.textPrimary, fontWeight = FontWeight.Bold) },
+            text = { Text("仅清空「已完」列表中的待归档记录，不会影响「精简档案库」中已封存的历史档案。", color = tokens.textSecondary) },
             confirmButton = {
                 TextButton(onClick = {
                     showClearDoneConfirm = false
@@ -632,6 +656,19 @@ fun FocusScreen(
             dismissButton = {
                 TextButton(onClick = { showClearDoneConfirm = false }) { Text("取消", color = tokens.textSecondary) }
             }
+        )
+    }
+
+    if (showArchiveVault) {
+        ArchiveVaultSheet(
+            archivedTasks = archivedOnly,
+            timezone = settings.timezone,
+            onDismiss = { showArchiveVault = false },
+            onReopenTask = { id ->
+                onReopenTask(id)
+            },
+            onDeleteTask = onDeleteTask,
+            onClearArchived = onClearArchived
         )
     }
 
@@ -705,6 +742,8 @@ private fun ListSectionContent(
     selectedTaskIds: Set<Long>,
     onToggleSelectTask: (Long) -> Unit,
     onEnterMultiSelect: (Long?) -> Unit,
+    archivedCount: Int,
+    onOpenArchiveVault: () -> Unit,
     onArchiveAllDone: () -> Unit,
     onOpenClearDoneConfirm: () -> Unit,
     onToggleFocus: (Long) -> Unit,
@@ -762,16 +801,16 @@ private fun ListSectionContent(
             .filter { it.task.status == TaskStatus.TODO }
             .sortedWith(taskComparator(sortMode))
     }
-    val doneAndArchived = remember(baseFiltered) {
+    val doneOnly = remember(baseFiltered) {
         baseFiltered
-            .filter { it.task.status != TaskStatus.TODO }
+            .filter { it.task.status == TaskStatus.DONE }
             .sortedByDescending { it.task.completedAtMillis ?: it.task.updatedAtMillis }
     }
 
     val displayed = when (selectedTab) {
         FocusTab.TODAY_AND_OVERDUE -> todayAndOverdue
         FocusTab.ALL_TODO -> allTodoFiltered
-        FocusTab.DONE_AND_ARCHIVED -> doneAndArchived
+        FocusTab.DONE_AND_ARCHIVED -> doneOnly
     }
 
     // 优先检测是否处于「当前第一要务（临时专心置顶）」有效窗口内
@@ -882,7 +921,7 @@ private fun ListSectionContent(
                 }
             }
 
-            val tabCounts = listOf(todayAndOverdue.size, allTodoFiltered.size, doneAndArchived.size)
+            val tabCounts = listOf(todayAndOverdue.size, allTodoFiltered.size, doneOnly.size)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -967,7 +1006,7 @@ private fun ListSectionContent(
             val tabDisplayed = when (animatedTab) {
                 FocusTab.TODAY_AND_OVERDUE -> todayAndOverdue
                 FocusTab.ALL_TODO -> allTodoFiltered
-                FocusTab.DONE_AND_ARCHIVED -> doneAndArchived
+                FocusTab.DONE_AND_ARCHIVED -> doneOnly
             }
             val tabSpotlightItem = if (activeTempFocusItem != null && animatedTab != FocusTab.DONE_AND_ARCHIVED) {
                 activeTempFocusItem
@@ -990,11 +1029,10 @@ private fun ListSectionContent(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
 
-        // 4.5 已完 Tab 专属管理条：一键归档已完成 / 多选删除 / 清空全部
-        if (animatedTab == FocusTab.DONE_AND_ARCHIVED && tabDisplayed.isNotEmpty() && !isSelectionMode) {
+        // 4.5 已完 Tab 专属管理条：精简归档 / 档案库可视化入口 / 多选 / 清空已完成
+        if (animatedTab == FocusTab.DONE_AND_ARCHIVED && !isSelectionMode && (tabDisplayed.isNotEmpty() || archivedCount > 0)) {
             item(key = "done_manage_bar") {
-                val doneCount = tabDisplayed.count { it.task.status == TaskStatus.DONE }
-                val archivedCount = tabDisplayed.count { it.task.status == TaskStatus.ARCHIVED }
+                val doneCount = tabDisplayed.size
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1006,7 +1044,7 @@ private fun ListSectionContent(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "已完成 $doneCount · 归档 $archivedCount",
+                        text = "已完成 $doneCount · 档案 $archivedCount",
                         style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                         color = tokens.textSecondary
                     )
@@ -1032,31 +1070,47 @@ private fun ListSectionContent(
                         }
                         Box(
                             modifier = Modifier
-                                .bounceClick { onEnterMultiSelect(null) }
+                                .bounceClick(onClick = onOpenArchiveVault)
                                 .clip(RoundedCornerShape(999.dp))
-                                .background(tokens.surfaceSubtle)
+                                .background(tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.18f else 0.12f))
                                 .padding(horizontal = 9.dp, vertical = 5.dp)
                         ) {
                             Text(
-                                text = "多选",
+                                text = if (archivedCount > 0) "档案库 $archivedCount" else "档案库",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
-                                color = tokens.textPrimary
+                                color = tokens.accentBlue
                             )
                         }
-                        Box(
-                            modifier = Modifier
-                                .bounceClick(onClick = onOpenClearDoneConfirm)
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(tokens.semanticUrgent.copy(alpha = if (tokens.isDark) 0.20f else 0.12f))
-                                .padding(horizontal = 9.dp, vertical = 5.dp)
-                        ) {
-                            Text(
-                                text = "清空",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = tokens.semanticUrgent
-                            )
+                        if (doneCount > 0) {
+                            Box(
+                                modifier = Modifier
+                                    .bounceClick { onEnterMultiSelect(null) }
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(tokens.surfaceSubtle)
+                                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = "多选",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.textPrimary
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .bounceClick(onClick = onOpenClearDoneConfirm)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(tokens.semanticUrgent.copy(alpha = if (tokens.isDark) 0.20f else 0.12f))
+                                    .padding(horizontal = 9.dp, vertical = 5.dp)
+                            ) {
+                                Text(
+                                    text = "清空",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = tokens.semanticUrgent
+                                )
+                            }
                         }
                     }
                 }
@@ -1129,17 +1183,38 @@ private fun ListSectionContent(
                             else when (animatedTab) {
                                 FocusTab.TODAY_AND_OVERDUE -> "今日已清零，保持松弛"
                                 FocusTab.ALL_TODO -> "暂无待办备忘"
-                                FocusTab.DONE_AND_ARCHIVED -> "暂无已完成或归档记录"
+                                FocusTab.DONE_AND_ARCHIVED -> if (archivedCount > 0) "已完成已全部收入档案库" else "暂无已完成记录"
                             },
                             style = MaterialTheme.typography.titleMedium,
                             color = tokens.textPrimary
                         )
                         Text(
-                            text = "直接在底部液态玻璃条打字、语音或发图，AI 自动为你拆解排期",
+                            text = if (animatedTab == FocusTab.DONE_AND_ARCHIVED) {
+                                "右滑已完成卡片可一键恢复到今日，左滑可直接删除（支持撤销）"
+                            } else {
+                                "直接在底部液态玻璃条打字、语音或发图，AI 自动为你拆解排期"
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = tokens.textSecondary,
                             textAlign = TextAlign.Center
                         )
+                        if (animatedTab == FocusTab.DONE_AND_ARCHIVED && archivedCount > 0) {
+                            Spacer(Modifier.height(4.dp))
+                            Box(
+                                modifier = Modifier
+                                    .bounceClick(onClick = onOpenArchiveVault)
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.20f else 0.12f))
+                                    .padding(horizontal = 14.dp, vertical = 7.dp)
+                            ) {
+                                Text(
+                                    text = "查看精简档案库与战绩图表 ($archivedCount)",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.accentBlue
+                                )
+                            }
+                        }
                     }
                 }
             }

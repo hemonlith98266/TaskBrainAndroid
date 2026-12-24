@@ -54,6 +54,7 @@ import com.hemon.taskbrain.data.local.RecurrenceRule
 import com.hemon.taskbrain.data.local.TaskEntity
 import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
 import com.hemon.taskbrain.ui.components.ObsidianTextField
+import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
 import com.hemon.taskbrain.ui.components.PrismaticPullToScoreBadge
 import com.hemon.taskbrain.ui.components.samplePrioritySpectrum
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
@@ -357,7 +358,9 @@ private fun SingleDraftEditDialog(
         title = { Text("微调备忘细节", color = tokens.textPrimary, fontWeight = FontWeight.Bold) },
         text = {
             Column(
-                modifier = Modifier.verticalScroll(rememberScrollState()),
+                modifier = Modifier
+                    .clearFocusOnTapOutside()
+                    .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 ObsidianTextField(title, { title = it }, "锁屏短标题", Modifier.fillMaxWidth())
