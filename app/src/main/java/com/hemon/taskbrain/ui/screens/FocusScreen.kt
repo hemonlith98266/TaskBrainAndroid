@@ -398,7 +398,7 @@ fun FocusScreen(
                         ObsidianGlassCircleButton(
                             icon = if (searchActive) Icons.Default.Close else Icons.Default.Search,
                             contentDescription = "搜索",
-                            tint = if (searchActive) tokens.accentBlue else tokens.textPrimary,
+                            tint = if (searchActive) tokens.accentBlue else null,
                             onClick = { onToggleSearch(!searchActive) }
                         )
                         ObsidianGlassCircleButton(
@@ -547,120 +547,168 @@ fun FocusScreen(
                 }
             }
 
-            // 3. 多选模式下切换为液态水晶批量删除条，否则显示常驻极速输入岛
+            // 3. 多选模式下切换为两行紧凑液态水晶批量操作条（杜绝单行挤压竖排折行）
             if (isSelectionMode) {
                 val allSelected = currentVisibleIds.isNotEmpty() && selectedTaskIds.containsAll(currentVisibleIds)
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .navigationBarsPadding()
                         .padding(horizontal = 14.dp, vertical = 10.dp)
-                        .liquidGlassSurface(cornerRadius = 28.dp, tokens = tokens, elevation = 14.dp)
+                        .liquidGlassSurface(cornerRadius = 24.dp, tokens = tokens, elevation = 14.dp)
                         .padding(horizontal = 14.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .bounceClick {
-                                selectedTaskIds = if (allSelected) emptySet() else currentVisibleIds
-                            }
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(tokens.surfaceSubtle)
-                            .padding(horizontal = 12.dp, vertical = 7.dp)
-                    ) {
-                        Text(
-                            text = if (allSelected) "全不选" else "全选",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.SemiBold,
-                            color = tokens.textPrimary
-                        )
-                    }
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "已选 ${selectedTaskIds.size} 项",
-                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                            color = tokens.textPrimary
-                        )
-                        if (selectedTab != FocusTab.DONE_AND_ARCHIVED) {
-                            Text(
-                                text = "再长按拖拽可排序",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                color = tokens.textMuted
-                            )
-                        }
-                    }
-                    TextButton(
-                        onClick = {
-                            isSelectionMode = false
-                            selectedTaskIds = emptySet()
-                        }
-                    ) {
-                        Text("取消", color = tokens.textSecondary)
-                    }
-                    if (selectedTab != FocusTab.DONE_AND_ARCHIVED) {
-                        Box(
-                            modifier = Modifier
-                                .bounceClick(enabled = selectedTaskIds.isNotEmpty()) {
-                                    val toComplete = selectedTaskIds.toList()
-                                    isSelectionMode = false
-                                    selectedTaskIds = emptySet()
-                                    toComplete.forEach { onMarkDone(it) }
-                                }
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(
-                                    if (selectedTaskIds.isNotEmpty()) tokens.semanticGreen
-                                    else tokens.surfaceSubtle
-                                )
-                                .padding(horizontal = 12.dp, vertical = 8.dp)
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.Check,
-                                    contentDescription = "批量完成",
-                                    tint = if (selectedTaskIds.isNotEmpty()) Color.White else tokens.textMuted,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                                Text(
-                                    text = "完成",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (selectedTaskIds.isNotEmpty()) Color.White else tokens.textMuted
-                                )
-                            }
-                        }
-                    }
-                    Box(
-                        modifier = Modifier
-                            .bounceClick(enabled = selectedTaskIds.isNotEmpty()) {
-                                showBatchDeleteConfirm = true
-                            }
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(
-                                if (selectedTaskIds.isNotEmpty()) tokens.semanticUrgent
-                                else tokens.surfaceSubtle
-                            )
-                            .padding(horizontal = 13.dp, vertical = 8.dp)
+                    // 上行：单行状态提示 + 全选 / 取消
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.weight(1f)
                         ) {
-                            Icon(
-                                imageVector = Icons.Default.DeleteOutline,
-                                contentDescription = "批量删除",
-                                tint = if (selectedTaskIds.isNotEmpty()) Color.White else tokens.textMuted,
-                                modifier = Modifier.size(16.dp)
-                            )
                             Text(
-                                text = "删除(${selectedTaskIds.size})",
+                                text = "已选 ${selectedTaskIds.size} 项",
                                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.Bold,
-                                color = if (selectedTaskIds.isNotEmpty()) Color.White else tokens.textMuted
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.textPrimary,
+                                maxLines = 1,
+                                softWrap = false
                             )
+                            if (selectedTab != FocusTab.DONE_AND_ARCHIVED) {
+                                Text(
+                                    text = "· 长按拖拽排序",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .bounceClick {
+                                        selectedTaskIds = if (allSelected) emptySet() else currentVisibleIds
+                                    }
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(tokens.surfaceSubtle)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = if (allSelected) "全不选" else "全选",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.textPrimary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .bounceClick {
+                                        isSelectionMode = false
+                                        selectedTaskIds = emptySet()
+                                    }
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .padding(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Text(
+                                    text = "取消",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = tokens.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
+
+                    // 下行：等宽主操作大胶囊
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (selectedTab != FocusTab.DONE_AND_ARCHIVED) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .bounceClick(enabled = selectedTaskIds.isNotEmpty()) {
+                                        val toComplete = selectedTaskIds.toList()
+                                        isSelectionMode = false
+                                        selectedTaskIds = emptySet()
+                                        toComplete.forEach { onMarkDone(it) }
+                                    }
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(
+                                        if (selectedTaskIds.isNotEmpty()) tokens.semanticGreen
+                                        else tokens.surfaceSubtle
+                                    )
+                                    .padding(vertical = 10.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Check,
+                                        contentDescription = "批量完成",
+                                        tint = if (selectedTaskIds.isNotEmpty()) Color.White else tokens.textMuted,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Text(
+                                        text = "完成",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (selectedTaskIds.isNotEmpty()) Color.White else tokens.textMuted,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .bounceClick(enabled = selectedTaskIds.isNotEmpty()) {
+                                    showBatchDeleteConfirm = true
+                                }
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (selectedTaskIds.isNotEmpty()) tokens.semanticUrgent
+                                    else tokens.surfaceSubtle
+                                )
+                                .padding(vertical = 10.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.DeleteOutline,
+                                    contentDescription = "批量删除",
+                                    tint = if (selectedTaskIds.isNotEmpty()) Color.White else tokens.textMuted,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = "删除(${selectedTaskIds.size})",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selectedTaskIds.isNotEmpty()) Color.White else tokens.textMuted,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
                         }
                     }
                 }
@@ -2245,18 +2293,16 @@ private fun SelectableTaskWrapper(
                             } else Modifier
                         )
                 )
-                if (enableDragReorder) {
-                    Icon(
-                        imageVector = Icons.Default.DragHandle,
-                        contentDescription = "长按拖拽排序",
-                        tint = if (isDragging) auroraState.value else tokens.textMuted.copy(alpha = 0.65f),
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 10.dp)
-                            .size(18.dp)
-                    )
-                }
             }
+        }
+        // 拖拽手柄置于卡片外部右侧，绝不叠压在键帽数字上方
+        if (isSelectionMode && enableDragReorder) {
+            Icon(
+                imageVector = Icons.Default.DragHandle,
+                contentDescription = "长按拖拽排序",
+                tint = if (isDragging) auroraState.value else tokens.textMuted.copy(alpha = 0.60f),
+                modifier = Modifier.size(18.dp)
+            )
         }
     }
 }

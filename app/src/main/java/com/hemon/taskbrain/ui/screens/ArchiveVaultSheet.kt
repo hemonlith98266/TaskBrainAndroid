@@ -43,6 +43,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -173,7 +174,7 @@ fun ArchiveVaultSheet(
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
-        containerColor = tokens.surfaceCardElevated,
+        containerColor = tokens.bgCanvas,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
         dragHandle = null
     ) {
@@ -181,29 +182,32 @@ fun ArchiveVaultSheet(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(top = 14.dp)
+                .padding(top = 12.dp)
         ) {
             // 顶部拖动手柄
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterHorizontally)
-                    .width(38.dp)
+                    .width(36.dp)
                     .height(4.dp)
                     .clip(CircleShape)
-                    .background(tokens.textMuted.copy(alpha = 0.35f))
+                    .background(tokens.textMuted.copy(alpha = 0.32f))
             )
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(14.dp))
 
-            // 标题栏
+            // 标题栏：左侧 weight(1f) 防止右侧按钮被挤压折行
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -218,41 +222,62 @@ fun ArchiveVaultSheet(
                             text = "精简档案库",
                             style = MaterialTheme.typography.titleLarge,
                             fontWeight = FontWeight.Bold,
-                            color = tokens.textPrimary
+                            color = tokens.textPrimary,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                     Text(
                         text = "仅保留标题、标签、星级与完成日，随时回看战绩",
                         style = MaterialTheme.typography.labelSmall,
-                        color = tokens.textMuted
+                        color = tokens.textMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (totalCount > 0) {
-                        TextButton(onClick = { showClearConfirm = true }) {
+                        Box(
+                            modifier = Modifier
+                                .bounceClick { showClearConfirm = true }
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(tokens.semanticUrgent.copy(alpha = if (tokens.isDark) 0.16f else 0.10f))
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
                             Text(
                                 text = "清空",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = tokens.semanticUrgent,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
-                    IconButton(onClick = onDismiss) {
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .bounceClick(onClick = onDismiss)
+                            .clip(CircleShape)
+                            .background(tokens.surfaceSubtle),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Icon(
                             imageVector = Icons.Default.Close,
                             contentDescription = "关闭",
-                            tint = tokens.textSecondary
+                            tint = tokens.textSecondary,
+                            modifier = Modifier.size(17.dp)
                         )
                     }
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(14.dp))
 
             LazyColumn(
                 modifier = Modifier
@@ -290,14 +315,21 @@ fun ArchiveVaultSheet(
 
                 // 2. 近 28 天极光热力图
                 item(key = "archive_heatmap") {
+                    val heatmapShape = RoundedCornerShape(20.dp)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(20.dp))
-                            .background(tokens.surfaceCard.copy(alpha = if (tokens.isDark) 0.85f else 0.96f))
-                            .border(0.75.dp, tokens.rimBorder, RoundedCornerShape(20.dp))
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                            .shadow(
+                                elevation = if (tokens.isDark) 0.dp else 5.dp,
+                                shape = heatmapShape,
+                                ambientColor = tokens.shadowAmbient,
+                                spotColor = tokens.shadowContact
+                            )
+                            .clip(heatmapShape)
+                            .background(tokens.surfaceCard)
+                            .border(0.5.dp, tokens.rimBorder, heatmapShape)
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -306,13 +338,13 @@ fun ArchiveVaultSheet(
                         ) {
                             Text(
                                 text = "近 28 天推进热力图",
-                                style = MaterialTheme.typography.labelLarge,
+                                style = MaterialTheme.typography.titleSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = tokens.textPrimary
                             )
                             Text(
                                 text = "完成 $last28Total 项",
-                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                 color = auroraAccent,
                                 fontWeight = FontWeight.SemiBold
                             )
@@ -327,33 +359,36 @@ fun ArchiveVaultSheet(
                                     week.forEach { day ->
                                         val c = dateCountMap[day] ?: 0
                                         val isToday = day == today
-                                        val intensity = if (c == 0) 0f else (0.28f + 0.72f * (c.toFloat() / maxDayCount)).coerceIn(0.28f, 1f)
-                                        val cellColor = if (c == 0) {
-                                            tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.65f else 0.9f)
-                                        } else {
-                                            auroraAccent.copy(alpha = intensity)
+                                        val intensity = if (c == 0) 0f else (0.34f + 0.66f * (c.toFloat() / maxDayCount)).coerceIn(0.34f, 1f)
+                                        val cellShape = RoundedCornerShape(8.dp)
+                                        val cellModifier = when {
+                                            isToday && c > 0 -> Modifier
+                                                .background(
+                                                    Brush.linearGradient(
+                                                        listOf(Color(0xFF3B82F6), Color(0xFF6366F1))
+                                                    )
+                                                )
+                                                .border(1.dp, Color.White.copy(alpha = 0.45f), cellShape)
+                                            isToday -> Modifier
+                                                .background(tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.72f else 0.95f))
+                                                .border(1.2.dp, auroraAccent.copy(alpha = 0.6f), cellShape)
+                                            c > 0 -> Modifier.background(auroraAccent.copy(alpha = intensity))
+                                            else -> Modifier.background(tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.58f else 0.85f))
                                         }
                                         Box(
                                             modifier = Modifier
                                                 .weight(1f)
                                                 .aspectRatio(1.45f)
-                                                .clip(RoundedCornerShape(7.dp))
-                                                .background(cellColor)
-                                                .then(
-                                                    if (isToday) Modifier.border(
-                                                        1.2.dp,
-                                                        tokens.textPrimary.copy(alpha = 0.75f),
-                                                        RoundedCornerShape(7.dp)
-                                                    ) else Modifier
-                                                ),
+                                                .clip(cellShape)
+                                                .then(cellModifier),
                                             contentAlignment = Alignment.Center
                                         ) {
                                             if (c > 0) {
                                                 Text(
                                                     text = "$c",
-                                                    fontSize = 10.sp,
+                                                    fontSize = 11.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = if (intensity > 0.55f) Color.White else tokens.textPrimary
+                                                    color = if (isToday || intensity > 0.52f) Color.White else tokens.textPrimary
                                                 )
                                             }
                                         }
@@ -367,13 +402,20 @@ fun ArchiveVaultSheet(
                 // 3. 标签光谱 / 星级战绩 切换卡
                 if (totalCount > 0) {
                     item(key = "archive_insights") {
+                        val insightsShape = RoundedCornerShape(20.dp)
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clip(RoundedCornerShape(20.dp))
-                                .background(tokens.surfaceCard.copy(alpha = if (tokens.isDark) 0.85f else 0.96f))
-                                .border(0.75.dp, tokens.rimBorder, RoundedCornerShape(20.dp))
-                                .padding(14.dp),
+                                .shadow(
+                                    elevation = if (tokens.isDark) 0.dp else 5.dp,
+                                    shape = insightsShape,
+                                    ambientColor = tokens.shadowAmbient,
+                                    spotColor = tokens.shadowContact
+                                )
+                                .clip(insightsShape)
+                                .background(tokens.surfaceCard)
+                                .border(0.5.dp, tokens.rimBorder, insightsShape)
+                                .padding(16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             Row(
@@ -383,7 +425,7 @@ fun ArchiveVaultSheet(
                             ) {
                                 Text(
                                     text = if (chartMode == 0) "领域标签光谱" else "星级攻坚分布",
-                                    style = MaterialTheme.typography.labelLarge,
+                                    style = MaterialTheme.typography.titleSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = tokens.textPrimary
                                 )
@@ -391,23 +433,37 @@ fun ArchiveVaultSheet(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(999.dp))
                                         .background(tokens.surfaceSubtle)
-                                        .padding(2.dp),
+                                        .padding(3.dp),
                                     horizontalArrangement = Arrangement.spacedBy(2.dp)
                                 ) {
                                     listOf("标签", "星级").forEachIndexed { idx, label ->
                                         val active = chartMode == idx
                                         Box(
                                             modifier = Modifier
+                                                .bounceClick { chartMode = idx }
+                                                .then(
+                                                    if (active && !tokens.isDark) Modifier.shadow(
+                                                        elevation = 2.dp,
+                                                        shape = RoundedCornerShape(999.dp),
+                                                        ambientColor = tokens.shadowAmbient,
+                                                        spotColor = tokens.shadowContact
+                                                    ) else Modifier
+                                                )
                                                 .clip(RoundedCornerShape(999.dp))
-                                                .background(if (active) auroraAccent.copy(alpha = 0.22f) else Color.Transparent)
-                                                .clickable { chartMode = idx }
-                                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                                .background(
+                                                    when {
+                                                        active && tokens.isDark -> auroraAccent.copy(alpha = 0.24f)
+                                                        active -> tokens.surfaceCard
+                                                        else -> Color.Transparent
+                                                    }
+                                                )
+                                                .padding(horizontal = 12.dp, vertical = 4.dp)
                                         ) {
                                             Text(
                                                 text = label,
                                                 style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                                color = if (active) auroraAccent else tokens.textSecondary
+                                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                                color = if (active) (if (tokens.isDark) auroraAccent else tokens.textPrimary) else tokens.textSecondary
                                             )
                                         }
                                     }
@@ -445,15 +501,15 @@ fun ArchiveVaultSheet(
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .clip(RoundedCornerShape(10.dp))
-                                                .background(
-                                                    if (isSelected) color.copy(alpha = 0.16f)
-                                                    else Color.Transparent
-                                                )
-                                                .clickable {
+                                                .bounceClick {
                                                     selectedTagFilter = if (isSelected) null else tag
                                                 }
-                                                .padding(horizontal = 6.dp, vertical = 4.dp),
+                                                .clip(RoundedCornerShape(10.dp))
+                                                .background(
+                                                    if (isSelected) color.copy(alpha = 0.14f)
+                                                    else Color.Transparent
+                                                )
+                                                .padding(horizontal = 8.dp, vertical = 6.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
@@ -556,8 +612,11 @@ fun ArchiveVaultSheet(
                             Text(
                                 text = "显示全部",
                                 style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
                                 color = auroraAccent,
-                                modifier = Modifier.clickable { selectedTagFilter = null }
+                                modifier = Modifier
+                                    .bounceClick { selectedTagFilter = null }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
                             )
                         }
                     }
@@ -605,17 +664,24 @@ private fun ArchiveKpiTile(
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalTaskBrainTokens.current
+    val shape = RoundedCornerShape(18.dp)
     Column(
         modifier = modifier
-            .clip(RoundedCornerShape(16.dp))
-            .background(tokens.surfaceCard.copy(alpha = if (tokens.isDark) 0.85f else 0.96f))
-            .border(0.75.dp, tokens.rimBorder, RoundedCornerShape(16.dp))
-            .padding(horizontal = 12.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp)
+            .shadow(
+                elevation = if (tokens.isDark) 0.dp else 4.dp,
+                shape = shape,
+                ambientColor = tokens.shadowAmbient,
+                spotColor = tokens.shadowContact
+            )
+            .clip(shape)
+            .background(tokens.surfaceCard)
+            .border(0.5.dp, tokens.rimBorder, shape)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(3.dp)
     ) {
         Text(
             text = value,
-            style = MaterialTheme.typography.titleLarge.copy(fontFeatureSettings = "tnum"),
+            style = MaterialTheme.typography.headlineSmall.copy(fontFeatureSettings = "tnum"),
             fontWeight = FontWeight.Bold,
             color = accent
         )
@@ -636,14 +702,21 @@ private fun CompactArchiveRow(
 ) {
     val tokens = LocalTaskBrainTokens.current
     val scoreColor = scoreAccentColor(task.priorityScore)
+    val rowShape = RoundedCornerShape(16.dp)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(tokens.surfaceCard.copy(alpha = if (tokens.isDark) 0.72f else 0.94f))
-            .border(0.6.dp, tokens.rimBorder.copy(alpha = 0.7f), RoundedCornerShape(14.dp))
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .shadow(
+                elevation = if (tokens.isDark) 0.dp else 4.dp,
+                shape = rowShape,
+                ambientColor = tokens.shadowAmbient,
+                spotColor = tokens.shadowContact
+            )
+            .clip(rowShape)
+            .background(tokens.surfaceCard)
+            .border(0.5.dp, tokens.rimBorder, rowShape)
+            .padding(horizontal = 14.dp, vertical = 11.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
@@ -695,33 +768,33 @@ private fun CompactArchiveRow(
 
         Box(
             modifier = Modifier
-                .size(30.dp)
+                .size(34.dp)
                 .bounceClick(onClick = onReopen)
-                .clip(CircleShape)
-                .background(tokens.accentBlue.copy(alpha = 0.14f)),
+                .clip(RoundedCornerShape(10.dp))
+                .background(tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.16f else 0.11f)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.Default.Restore,
                 contentDescription = "恢复到今日",
                 tint = tokens.accentBlue,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(17.dp)
             )
         }
 
         Box(
             modifier = Modifier
-                .size(30.dp)
+                .size(34.dp)
                 .bounceClick(onClick = onDelete)
-                .clip(CircleShape)
-                .background(tokens.semanticUrgent.copy(alpha = 0.12f)),
+                .clip(RoundedCornerShape(10.dp))
+                .background(tokens.semanticUrgent.copy(alpha = if (tokens.isDark) 0.15f else 0.10f)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = Icons.Default.DeleteOutline,
                 contentDescription = "删除归档",
                 tint = tokens.semanticUrgent,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(17.dp)
             )
         }
     }

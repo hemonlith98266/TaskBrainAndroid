@@ -118,12 +118,15 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
@@ -312,10 +315,9 @@ fun Modifier.liquidGlassSurface(
 }
 
 /**
- * 方案 A：清透深海玻璃（深色） / 纯净冰瓷白（浅色）圆角方瓷砖表面
- * - 深色：深蓝黑清透玻璃体，零灰雾脏感，顶棱极细受光高光 + 极光动态折射描边
- * - 浅色：纯净冰瓷白微渐变 + 柔和冷蓝投影 + 细腻极光折射边
- * - 仅在 drawBehind 阶段读取 LocalAuroraAccentState，保证全页 120Hz 零重组流畅度
+ * 清透深海玻璃（深色） / 纯净冰瓷白（浅色）圆角方瓷砖表面
+ * - 深色：深靛蓝玻璃体 + 左上清脆镜面棱光；accentGlow = true 时呈现青蓝→霓虹紫渐变发光外框
+ * - 浅色：纯净冰瓷白微渐变 + 柔和冷蓝投影，严禁混入发灰/发黄极光脏色
  */
 fun Modifier.auroraSquircleTileSurface(
     cornerRadius: Dp,
@@ -323,118 +325,127 @@ fun Modifier.auroraSquircleTileSurface(
     elevation: Dp = if (tokens.isDark) 7.dp else 8.dp,
     accentGlow: Boolean = false
 ): Modifier = composed {
-    val auroraState = LocalAuroraAccentState.current
     val shape = RoundedCornerShape(cornerRadius)
     this
         .shadow(
-            elevation = elevation,
+            elevation = if (tokens.isDark && accentGlow) elevation + 4.dp else elevation,
             shape = shape,
-            ambientColor = if (tokens.isDark) Color(0x9902050D) else Color(0x365C78B8),
-            spotColor = if (tokens.isDark) Color(0xCC010308) else Color(0x284C68A8)
+            ambientColor = when {
+                tokens.isDark && accentGlow -> Color(0xAA4F6BFF)
+                tokens.isDark -> Color(0x9902050D)
+                else -> Color(0x385678B8)
+            },
+            spotColor = when {
+                tokens.isDark && accentGlow -> Color(0xCC9B5CFF)
+                tokens.isDark -> Color(0xCC010308)
+                else -> Color(0x284A66A8)
+            }
         )
         .clip(shape)
         .drawBehind {
-            val aurora = auroraState.value
             val r = cornerRadius.toPx()
             val cr = CornerRadius(r, r)
-            val strokePx = if (accentGlow) 1.25.dp.toPx() else 0.95.dp.toPx()
+            val strokePx = if (accentGlow) 1.45.dp.toPx() else 0.95.dp.toPx()
             if (tokens.isDark) {
-                // 清透深海玻璃底色（剔除发灰底雾，保留极光透光质感）
+                // 深海玻璃底色（纯净深靛黑）
                 drawRoundRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            Color(0xB80E162B),
-                            Color(0xCC090E1D)
+                            if (accentGlow) Color(0xD8152347) else Color(0xCC131B32),
+                            if (accentGlow) Color(0xE60B1126) else Color(0xDD0A0F1E)
                         )
                     ),
                     cornerRadius = cr
                 )
-                // 顶部极光透射内光晕
+                // 顶部柔和内光晕（青蓝→紫）
                 drawRoundRect(
                     brush = Brush.radialGradient(
                         colorStops = arrayOf(
-                            0.0f to aurora.copy(alpha = if (accentGlow) 0.28f else 0.14f),
-                            0.72f to Color.Transparent
+                            0.0f to if (accentGlow) Color(0x5538BDF8) else Color(0x2460A5FA),
+                            0.62f to if (accentGlow) Color(0x268B5CF6) else Color.Transparent,
+                            1.0f to Color.Transparent
                         ),
-                        center = Offset(size.width * 0.5f, size.height * 0.12f),
+                        center = Offset(size.width * 0.35f, size.height * 0.16f),
                         radius = size.width * 0.95f
                     ),
                     cornerRadius = cr
                 )
-                // 极光折射描边（左上清脆高光 + 极光环绕）
-                drawRoundRect(
-                    brush = Brush.linearGradient(
+                // 玻璃折射描边（accentGlow 为青→靛→霓虹紫）
+                val borderBrush = if (accentGlow) {
+                    Brush.linearGradient(
                         colorStops = arrayOf(
-                            0.00f to Color.White.copy(alpha = if (accentGlow) 0.54f else 0.34f),
-                            0.35f to aurora.copy(alpha = if (accentGlow) 0.68f else 0.40f),
-                            0.75f to aurora.copy(alpha = if (accentGlow) 0.32f else 0.16f),
+                            0.00f to Color(0xFF5EEAD4),
+                            0.32f to Color(0xFF38BDF8),
+                            0.68f to Color(0xFF8B5CF6),
+                            1.00f to Color(0xFFD946EF)
+                        ),
+                        start = Offset(0f, 0f),
+                        end = Offset(size.width, size.height)
+                    )
+                } else {
+                    Brush.linearGradient(
+                        colorStops = arrayOf(
+                            0.00f to Color.White.copy(alpha = 0.34f),
+                            0.38f to Color(0xFF60A5FA).copy(alpha = 0.28f),
+                            0.78f to Color(0xFF8B5CF6).copy(alpha = 0.16f),
                             1.00f to Color.White.copy(alpha = 0.08f)
                         ),
                         start = Offset(0f, 0f),
                         end = Offset(size.width, size.height)
-                    ),
+                    )
+                }
+                drawRoundRect(
+                    brush = borderBrush,
                     cornerRadius = cr,
                     style = Stroke(width = strokePx)
                 )
-                // 顶棱极细镜面高光
+                // 顶棱镜面高光
                 drawLine(
                     brush = Brush.horizontalGradient(
                         colorStops = arrayOf(
-                            0.08f to Color.Transparent,
-                            0.34f to Color.White.copy(alpha = if (accentGlow) 0.52f else 0.34f),
-                            0.66f to aurora.copy(alpha = if (accentGlow) 0.62f else 0.38f),
-                            0.92f to Color.Transparent
+                            0.10f to Color.Transparent,
+                            0.35f to Color.White.copy(alpha = if (accentGlow) 0.65f else 0.32f),
+                            0.65f to Color(0xFF60A5FA).copy(alpha = if (accentGlow) 0.72f else 0.26f),
+                            0.90f to Color.Transparent
                         )
                     ),
-                    start = Offset(r * 0.45f, 0.65.dp.toPx()),
-                    end = Offset(size.width - r * 0.45f, 0.65.dp.toPx()),
+                    start = Offset(r * 0.45f, 0.7.dp.toPx()),
+                    end = Offset(size.width - r * 0.45f, 0.7.dp.toPx()),
                     strokeWidth = 0.9.dp.toPx()
                 )
             } else {
-                // 纯净冰瓷白底色
+                // 纯净冰瓷白底色（彻底隔离背景极光黄绿杂色）
                 drawRoundRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(
-                            Color(0xF8FFFFFF),
-                            Color(0xECF3F7FF)
+                            Color(0xFFFFFFFF),
+                            Color(0xFFF3F6FD)
                         )
                     ),
                     cornerRadius = cr
                 )
-                // 极轻极光呼吸反光
-                drawRoundRect(
-                    brush = Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.0f to aurora.copy(alpha = if (accentGlow) 0.14f else 0.06f),
-                            0.75f to Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.5f, size.height * 0.15f),
-                        radius = size.width * 0.95f
-                    ),
-                    cornerRadius = cr
-                )
-                // 冰瓷白微棱描边
+                // 冰瓷白极细微棱描边
                 drawRoundRect(
                     brush = Brush.linearGradient(
                         colorStops = arrayOf(
                             0.00f to Color.White,
-                            0.42f to aurora.copy(alpha = if (accentGlow) 0.42f else 0.22f),
-                            1.00f to Color(0x4095A8CC)
+                            0.55f to Color(0x227B93C4),
+                            1.00f to Color(0x368BA0CC)
                         ),
                         start = Offset(0f, 0f),
                         end = Offset(size.width, size.height)
                     ),
                     cornerRadius = cr,
-                    style = Stroke(width = strokePx)
+                    style = Stroke(width = 0.9.dp.toPx())
                 )
             }
         }
 }
 
 /**
- * 极光感应图标叶节点：仅本小图标订阅 LocalAuroraAccentState，随背景极光丝滑变色，不触发父卡片/列表重组
- * - baseTint == null：中性功能图标，深度融合实时极光色（深色清透亮色 / 浅色高对比冷雅极光色）
- * - baseTint != null：语义图标（完成绿/加急橙/提醒蓝等），保留语义辨识度并叠加 18% 极光环境染色
+ * 渐变精雕图标叶节点：
+ * - baseTint == null：中性功能图标统一使用清澈对角「天蓝 → 靛蓝 → 炫紫」渐变（深/浅色均零发灰、零发黄）
+ * - baseTint != null：语义图标（完成绿 / 加急橙 / 提醒蓝等）生成同色系高光立体渐变
  */
 @Composable
 fun AuroraReactiveIcon(
@@ -445,24 +456,49 @@ fun AuroraReactiveIcon(
     enabled: Boolean = true
 ) {
     val tokens = LocalTaskBrainTokens.current
-    val aurora = LocalAuroraAccentState.current.value
-    val resolvedTint = remember(tokens.isDark, aurora, baseTint, enabled) {
-        val blended = if (baseTint == null) {
+    val gradientColors = remember(tokens.isDark, baseTint, enabled) {
+        val alphaScale = if (enabled) 1f else 0.38f
+        if (baseTint == null) {
             if (tokens.isDark) {
-                lerp(Color(0xFFE0EAFF), aurora, 0.58f)
+                listOf(
+                    Color(0xFF5CC8FF).copy(alpha = alphaScale),
+                    Color(0xFF6B8BFF).copy(alpha = alphaScale),
+                    Color(0xFFA86BFF).copy(alpha = alphaScale)
+                )
             } else {
-                lerp(Color(0xFF2D3C66), aurora, 0.62f)
+                listOf(
+                    Color(0xFF2E85FF).copy(alpha = alphaScale),
+                    Color(0xFF5669F7).copy(alpha = alphaScale),
+                    Color(0xFF8B5CF6).copy(alpha = alphaScale)
+                )
             }
         } else {
-            lerp(baseTint, aurora, 0.18f)
+            val hi = lerp(baseTint, Color.White, if (tokens.isDark) 0.26f else 0.16f)
+            val lo = lerp(baseTint, if (tokens.isDark) Color(0xFF6366F1) else Color(0xFF1E293B), 0.18f)
+            listOf(
+                hi.copy(alpha = alphaScale),
+                baseTint.copy(alpha = alphaScale),
+                lo.copy(alpha = alphaScale)
+            )
         }
-        if (enabled) blended else blended.copy(alpha = 0.40f)
     }
     Icon(
         imageVector = imageVector,
         contentDescription = contentDescription,
-        tint = resolvedTint,
+        tint = Color.White,
         modifier = modifier
+            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+            .drawWithContent {
+                drawContent()
+                drawRect(
+                    brush = Brush.linearGradient(
+                        colors = gradientColors,
+                        start = Offset(0f, 0f),
+                        end = Offset(size.width, size.height)
+                    ),
+                    blendMode = BlendMode.SrcAtop
+                )
+            }
     )
 }
 
@@ -672,6 +708,7 @@ fun GeminiFourPointStarIcon(
     modifier: Modifier = Modifier,
     size: Dp = 20.dp
 ) {
+    val isDark = LocalTaskBrainTokens.current.isDark
     Canvas(modifier = modifier.size(size)) {
         val w = this.size.width
         val h = this.size.height
@@ -689,36 +726,48 @@ fun GeminiFourPointStarIcon(
             close()
         }
 
-        // 四色叠加：上红 / 右蓝 / 下绿 / 左黄
-        drawPath(
-            path = starPath,
-            brush = Brush.linearGradient(
-                colors = listOf(Color(0xFFEA4335), Color(0xFF4285F4)),
-                start = Offset(cx, 0f),
-                end = Offset(w, cy)
+        if (isDark) {
+            // 深色模式：透亮冰青 → 蔚蓝 → 紫罗兰发光星芒
+            drawPath(
+                path = starPath,
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xFF7DD3FC), Color(0xFF38BDF8), Color(0xFF6366F1)),
+                    start = Offset(0f, 0f),
+                    end = Offset(w, h)
+                )
             )
-        )
-        drawPath(
-            path = starPath,
-            brush = Brush.linearGradient(
-                colors = listOf(Color(0xFF4285F4).copy(alpha = 0.0f), Color(0xFF34A853).copy(alpha = 0.85f)),
-                start = Offset(w, cy),
-                end = Offset(cx, h)
+        } else {
+            // 浅色模式：四色 Google Gemini 星芒（上红 / 右蓝 / 下绿 / 左黄）
+            drawPath(
+                path = starPath,
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xFFEA4335), Color(0xFF4285F4)),
+                    start = Offset(cx, 0f),
+                    end = Offset(w, cy)
+                )
             )
-        )
-        drawPath(
-            path = starPath,
-            brush = Brush.linearGradient(
-                colors = listOf(Color(0xFFFBBC05).copy(alpha = 0.90f), Color.Transparent),
-                start = Offset(0f, cy),
-                end = Offset(cx + r * 0.35f, cy)
+            drawPath(
+                path = starPath,
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xFF4285F4).copy(alpha = 0.0f), Color(0xFF34A853).copy(alpha = 0.85f)),
+                    start = Offset(w, cy),
+                    end = Offset(cx, h)
+                )
             )
-        )
+            drawPath(
+                path = starPath,
+                brush = Brush.linearGradient(
+                    colors = listOf(Color(0xFFFBBC05).copy(alpha = 0.90f), Color.Transparent),
+                    start = Offset(0f, cy),
+                    end = Offset(cx + r * 0.35f, cy)
+                )
+            )
+        }
         drawPath(
             path = starPath,
             brush = Brush.radialGradient(
                 colorStops = arrayOf(
-                    0.0f to Color.White.copy(alpha = 0.55f),
+                    0.0f to Color.White.copy(alpha = if (isDark) 0.45f else 0.55f),
                     0.5f to Color.Transparent
                 ),
                 center = Offset(cx, cy),
@@ -1903,17 +1952,6 @@ fun CustomizableTaskTicketCard(
         }.joinToString(" · ")
     }
 
-    val stampDots = remember(task.id) {
-        val rng = Random(task.id * 31L + 7L)
-        List(7) {
-            Triple(
-                (rng.nextFloat() * 2f - 1f) * 0.78f,
-                (rng.nextFloat() * 2f - 1f) * 0.78f,
-                0.7f + rng.nextFloat() * 0.8f
-            )
-        }
-    }
-
     fun triggerConfirmHaptic() {
         val fb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             HapticFeedbackConstants.CONFIRM
@@ -2228,7 +2266,7 @@ fun CustomizableTaskTicketCard(
                                 }.joinToString(" · ")
                             }
                             Text(
-                                text = if (isOverdue) "已逾期 · $compactMeta" else compactMeta,
+                                text = if (isOverdue) "逾期 ${compactMeta.removePrefix("今天 ")}" else compactMeta,
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 color = if (isOverdue) tokens.semanticUrgent else tokens.textSecondary,
                                 maxLines = 1,
@@ -2272,56 +2310,6 @@ fun CustomizableTaskTicketCard(
                         isTempFocus = isTempFocus,
                         onDoubleTap = onKeycapDoubleTap ?: { onLeftSwipeTempFocus() }
                     )
-                }
-
-                // 跨骑在左票身尾部的双环做旧红章
-                if (isTodo && task.nagCount > 0) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .padding(end = 104.dp)
-                            .size(46.dp)
-                            .graphicsLayer { rotationZ = -15f },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val center = Offset(size.width / 2f, size.height / 2f)
-                            val outerR = size.minDimension / 2f - 1.4.dp.toPx()
-                            val innerR = outerR - 4.8.dp.toPx()
-                            val stampCol = tokens.stampColor.copy(alpha = if (tokens.isDark) 0.78f else 0.72f)
-                            drawCircle(color = stampCol, radius = outerR, center = center, style = Stroke(width = 1.7.dp.toPx()))
-                            drawCircle(color = stampCol.copy(alpha = stampCol.alpha * 0.75f), radius = innerR, center = center, style = Stroke(width = 0.8.dp.toPx()))
-                            for (deg in listOf(0.0, 90.0, 180.0, 270.0)) {
-                                val rad = Math.toRadians(deg)
-                                val dotR = (outerR + innerR) / 2f
-                                drawCircle(
-                                    color = stampCol,
-                                    radius = 0.9.dp.toPx(),
-                                    center = Offset(
-                                        center.x + (dotR * cos(rad)).toFloat(),
-                                        center.y + (dotR * sin(rad)).toFloat()
-                                    )
-                                )
-                            }
-                            stampDots.forEach { (dx, dy, radDp) ->
-                                drawCircle(
-                                    color = tokens.surfaceCard.copy(alpha = 0.34f),
-                                    radius = radDp.dp.toPx(),
-                                    center = Offset(center.x + dx * outerR, center.y + dy * outerR)
-                                )
-                            }
-                        }
-                        Text(
-                            text = "催×${task.nagCount}",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontFeatureSettings = "tnum"
-                            ),
-                            color = tokens.stampColor.copy(alpha = 0.86f),
-                            maxLines = 1
-                        )
-                    }
                 }
             }
 
@@ -2732,7 +2720,7 @@ fun PermanentQuickCaptureBar(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         DetachedGlassIconCircle(
-                            icon = Icons.Outlined.Mic,
+                            icon = Icons.Default.Mic,
                             contentDescription = "语音速记",
                             enabled = !isAnalyzing && !isParsingDocs,
                             onClick = {
@@ -2742,7 +2730,7 @@ fun PermanentQuickCaptureBar(
                             }
                         )
                         DetachedGlassIconCircle(
-                            icon = Icons.Outlined.CameraAlt,
+                            icon = Icons.Default.CameraAlt,
                             contentDescription = "拍照",
                             enabled = !isAnalyzing && !isParsingDocs,
                             onClick = {
@@ -2752,7 +2740,7 @@ fun PermanentQuickCaptureBar(
                             }
                         )
                         DetachedGlassIconCircle(
-                            icon = Icons.Outlined.PhotoLibrary,
+                            icon = Icons.Default.PhotoLibrary,
                             contentDescription = "相册",
                             enabled = !isAnalyzing && !isParsingDocs,
                             onClick = {
@@ -2762,7 +2750,7 @@ fun PermanentQuickCaptureBar(
                             }
                         )
                         DetachedGlassIconCircle(
-                            icon = Icons.Outlined.AttachFile,
+                            icon = Icons.Default.AttachFile,
                             contentDescription = "附件",
                             enabled = !isAnalyzing && !isParsingDocs,
                             onClick = {
@@ -2775,7 +2763,7 @@ fun PermanentQuickCaptureBar(
                 }
             }
 
-            // 3. 最右侧独立悬浮方案 A 圆角方瓷砖发送按钮（内置四色渐变 Google Gemini 四角星）
+            // 3. 最右侧独立悬浮发光星芒圆角方瓷砖按钮（深色青紫霓虹发光框 / 浅色纯白四色星芒）
             Box(
                 modifier = Modifier
                     .size(42.dp)
@@ -2787,8 +2775,8 @@ fun PermanentQuickCaptureBar(
                     .auroraSquircleTileSurface(
                         cornerRadius = 13.dp,
                         tokens = tokens,
-                        elevation = if (tokens.isDark) 8.dp else 9.dp,
-                        accentGlow = canSend
+                        elevation = 9.dp,
+                        accentGlow = true
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -2800,9 +2788,9 @@ fun PermanentQuickCaptureBar(
                     )
                 } else {
                     GeminiFourPointStarIcon(
-                        size = 20.dp,
+                        size = 21.dp,
                         modifier = Modifier.graphicsLayer {
-                            alpha = if (canSend) 1f else 0.82f
+                            alpha = if (canSend) 1f else 0.90f
                         }
                     )
                 }
