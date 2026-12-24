@@ -84,16 +84,20 @@ object AppUpdateManager {
             }
 
             resp.use { r ->
-                if (r.code == 404) {
-                    val hint = if (token.isEmpty()) {
-                        "未找到 Release（404）：你的仓库是私有仓库，请在下方填入 GitHub 只读 Token，或将仓库改为 Public 公开"
+                if (r.code == 403 || r.code == 429) {
+                    val remaining = r.header("X-RateLimit-Remaining")
+                    val msg = if (remaining == "0") {
+                        "GitHub 公开接口请求过于频繁（匿名限流 HTTP ${r.code}），请稍后再试"
                     } else {
-                        "未找到 Release（404）：请确认 Token 拥有该仓库 Contents 只读权限，且 Releases 中已有发布版本"
+                        "GitHub 访问受限（HTTP ${r.code}），请稍后重试或检查网络"
                     }
-                    throw IllegalStateException(hint)
+                    throw IllegalStateException(msg)
                 }
-                if (r.code == 401 || r.code == 403) {
-                    throw IllegalStateException("GitHub 鉴权失败（HTTP ${r.code}），请检查 Token 是否有效")
+                if (r.code == 404) {
+                    throw IllegalStateException("未找到 Release（404）：请确认 Releases 中已有发布版本")
+                }
+                if (r.code == 401) {
+                    throw IllegalStateException("GitHub 鉴权失败（HTTP 401），已自动尝试匿名查询仍未成功")
                 }
                 if (!r.isSuccessful) {
                     throw IllegalStateException("检查更新失败（HTTP ${r.code}）")

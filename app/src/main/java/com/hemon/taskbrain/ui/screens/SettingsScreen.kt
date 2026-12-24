@@ -1303,42 +1303,9 @@ fun SettingsScreen(
                             subtitle = "当前版本 v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) · 对接 GitHub Releases"
                         )
 
-                        val hasBuiltInToken = BuildConfig.DEFAULT_GITHUB_TOKEN.isNotBlank()
-                        val hasSavedToken = settings.githubToken.isNotBlank()
-                        var showTokenEditor by remember(hasBuiltInToken, hasSavedToken) {
-                            mutableStateOf(!hasBuiltInToken && !hasSavedToken)
-                        }
-
-                        if (!showTokenEditor) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(tokens.surfaceSubtle.copy(alpha = 0.65f))
-                                    .padding(horizontal = 12.dp, vertical = 9.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = if (hasBuiltInToken && !hasSavedToken) {
-                                        "已内置更新凭证 · 免填 GitHub Token"
-                                    } else {
-                                        "已保存本机更新凭证 · 免重复填写"
-                                    },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = tokens.textSecondary
-                                )
-                                Text(
-                                    text = "修改",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = tokens.accentBlue,
-                                    modifier = Modifier
-                                        .bounceClick { showTokenEditor = true }
-                                        .padding(horizontal = 4.dp, vertical = 2.dp)
-                                )
-                            }
-                        } else {
+                        // 公开仓库已免填 Token，仅保留极轻量默认收起的高级入口（不再占位置）
+                        var showTokenEditor by remember { mutableStateOf(false) }
+                        if (showTokenEditor) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1347,16 +1314,14 @@ fun SettingsScreen(
                                 ObsidianTextField(
                                     value = githubTokenInput,
                                     onValueChange = { githubTokenInput = it },
-                                    label = "GitHub Token（私有仓库必填，公开留空）",
+                                    label = "可选 GitHub Token（防限流/私有仓）",
                                     visualTransformation = PasswordVisualTransformation(),
                                     modifier = Modifier.weight(1f)
                                 )
                                 Surface(
                                     modifier = Modifier.bounceClick {
                                         onUpdateGithubToken(githubTokenInput)
-                                        if (githubTokenInput.isNotBlank() || hasBuiltInToken) {
-                                            showTokenEditor = false
-                                        }
+                                        showTokenEditor = false
                                     },
                                     shape = RoundedCornerShape(14.dp),
                                     color = tokens.accentBlue.copy(alpha = 0.16f),
