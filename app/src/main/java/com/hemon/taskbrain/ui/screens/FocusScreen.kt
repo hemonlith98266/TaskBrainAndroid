@@ -64,6 +64,11 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tag
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
@@ -396,13 +401,13 @@ fun FocusScreen(
                 ) {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         ObsidianGlassCircleButton(
-                            icon = if (searchActive) Icons.Default.Close else Icons.Default.Search,
+                            icon = if (searchActive) Icons.Rounded.Close else Icons.Rounded.Search,
                             contentDescription = "搜索",
                             tint = if (searchActive) tokens.accentBlue else null,
                             onClick = { onToggleSearch(!searchActive) }
                         )
                         ObsidianGlassCircleButton(
-                            icon = Icons.Default.Settings,
+                            icon = Icons.Rounded.Settings,
                             contentDescription = "设置",
                             onClick = onOpenSettings
                         )
@@ -1030,7 +1035,7 @@ private fun ListSectionContent(
         }
     } else Modifier
 
-    var stackByTagInAll by remember { mutableStateOf(true) }
+    var stackByTagInAll by remember { mutableStateOf(false) }
     var expandedStackTags by remember { mutableStateOf<Set<String>>(emptySet()) }
     val tabCounts = listOf(todayAndOverdue.size, allTodoFiltered.size, doneOnly.size)
 
@@ -1108,37 +1113,37 @@ private fun ListSectionContent(
                     } else {
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(40.dp)
                                 .bounceClick(onClick = onOpenTagSheet)
                                 .auroraSquircleTileSurface(
-                                    cornerRadius = 11.dp,
+                                    cornerRadius = 10.5.dp,
                                     tokens = tokens,
-                                    elevation = if (tokens.isDark) 4.dp else 5.dp
+                                    elevation = if (tokens.isDark) 7.dp else 9.dp
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
                             AuroraReactiveIcon(
-                                imageVector = Icons.Default.Tag,
+                                imageVector = Icons.Rounded.Tag,
                                 contentDescription = "标签筛选与管理",
-                                modifier = Modifier.size(17.dp)
+                                modifier = Modifier.size(22.dp)
                             )
                         }
                     }
                     Box(
                         modifier = Modifier
-                            .size(38.dp)
+                            .size(40.dp)
                             .bounceClick(onClick = onOpenManualAdd)
                             .auroraSquircleTileSurface(
-                                cornerRadius = 11.dp,
+                                cornerRadius = 10.5.dp,
                                 tokens = tokens,
-                                elevation = if (tokens.isDark) 4.dp else 5.dp
+                                elevation = if (tokens.isDark) 7.dp else 9.dp
                             ),
                         contentAlignment = Alignment.Center
                     ) {
                         AuroraReactiveIcon(
-                            imageVector = Icons.Default.Add,
+                            imageVector = Icons.Rounded.Add,
                             contentDescription = "手动新增备忘",
-                            modifier = Modifier.size(18.dp)
+                            modifier = Modifier.size(24.dp)
                         )
                     }
                 }
