@@ -263,12 +263,36 @@ val LocalAuroraAccentColor = compositionLocalOf { Color(0xFF4F7CFF) }
  */
 val LocalAuroraAccentState = staticCompositionLocalOf<State<Color>> { mutableStateOf(Color(0xFF4F7CFF)) }
 
+/**
+ * 实时动态极光连续相位（0f..1f）：供绘制阶段按顶部/底部错相读取，零重组同步双极光色相。
+ */
+val LocalAuroraPhaseState = staticCompositionLocalOf<State<Float>> { mutableStateOf(0f) }
+
 private val AuroraHueStops = listOf(
     Triple(Color(0xFF1D4ED8), Color(0xFF4338CA), Color(0xFF2563EB)), // 钴蓝 / 靛蓝
     Triple(Color(0xFF7C3AED), Color(0xFFBE185D), Color(0xFF9333EA)), // 紫罗兰 / 洋红
     Triple(Color(0xFFD97706), Color(0xFFB45309), Color(0xFFF59E0B)), // 暖琥珀 / 鎏金
     Triple(Color(0xFF4D7C0F), Color(0xFF0F766E), Color(0xFF65A30D)), // 橄榄青绿
     Triple(Color(0xFF059669), Color(0xFF0284C7), Color(0xFF14B8A6))  // 翡翠 / 青蓝
+)
+
+/**
+ * 专供图标与玻璃棱光的高饱和宝石渐变色盘（与背景 5 段极光严格同相位，彻底剔除浅色发褐/发脏）
+ */
+private val AuroraIconDarkStops = listOf(
+    Triple(Color(0xFF5EEAD4), Color(0xFF38BDF8), Color(0xFF818CF8)), // 冰青 → 天蓝 → 靛紫
+    Triple(Color(0xFF60A5FA), Color(0xFFA855F7), Color(0xFFF472B6)), // 钴蓝 → 紫罗兰 → 霓虹粉
+    Triple(Color(0xFFFDE047), Color(0xFFFB923C), Color(0xFFF43F5E)), // 鎏金 → 琥珀橙 → 珊瑚红
+    Triple(Color(0xFF6EE7B7), Color(0xFF14B8A6), Color(0xFF38BDF8)), // 翡翠 → 碧青 → 晴空蓝
+    Triple(Color(0xFF5EEAD4), Color(0xFF0EA5E9), Color(0xFFA78BFA))  // 翠青 → 蔚蓝 → 浅紫
+)
+
+private val AuroraIconLightStops = listOf(
+    Triple(Color(0xFF0284C7), Color(0xFF3B82F6), Color(0xFF7C3AED)), // 晴空蓝 → 皇家蓝 → 炫紫
+    Triple(Color(0xFF4F46E5), Color(0xFF9333EA), Color(0xFFEC4899)), // 靛蓝 → 紫罗兰 → 玫红
+    Triple(Color(0xFFF59E0B), Color(0xFFEA580C), Color(0xFFE11D48)), // 暖金 → 焦糖橙 → 绯红
+    Triple(Color(0xFF059669), Color(0xFF0D9488), Color(0xFF0284C7)), // 祖母绿 → 孔雀青 → 湖蓝
+    Triple(Color(0xFF0D9488), Color(0xFF2563EB), Color(0xFF7C3AED))  // 碧玉青 → 宝石蓝 → 紫罗兰
 )
 
 /**
@@ -285,6 +309,26 @@ fun sampleAuroraHuePalette(phase: Float): Triple<Color, Color, Color> {
     val a = stops[idx]
     val b = stops[next]
     return Triple(
+        androidx.compose.ui.graphics.lerp(a.first, b.first, frac),
+        androidx.compose.ui.graphics.lerp(a.second, b.second, frac),
+        androidx.compose.ui.graphics.lerp(a.third, b.third, frac)
+    )
+}
+
+/**
+ * 采样与当前极光相位同步的 3 色宝石渐变（仅在绘制阶段调用，零重组）
+ */
+fun sampleAuroraIconGradient(phase: Float, isDark: Boolean): List<Color> {
+    val stops = if (isDark) AuroraIconDarkStops else AuroraIconLightStops
+    val n = stops.size
+    val p = ((phase % 1f) + 1f) % 1f
+    val scaled = p * n
+    val idx = scaled.toInt().coerceIn(0, n - 1)
+    val next = (idx + 1) % n
+    val frac = scaled - idx
+    val a = stops[idx]
+    val b = stops[next]
+    return listOf(
         androidx.compose.ui.graphics.lerp(a.first, b.first, frac),
         androidx.compose.ui.graphics.lerp(a.second, b.second, frac),
         androidx.compose.ui.graphics.lerp(a.third, b.third, frac)
