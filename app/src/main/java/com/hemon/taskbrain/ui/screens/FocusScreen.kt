@@ -86,7 +86,6 @@ import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
 import com.hemon.taskbrain.data.settings.CardQuickAction
 import com.hemon.taskbrain.data.settings.SettingsState
-import com.hemon.taskbrain.ui.components.ArtisticProgressTicket
 import com.hemon.taskbrain.ui.components.CustomizableTaskTicketCard
 import com.hemon.taskbrain.ui.components.MetallicSpotlightTaskCard
 import com.hemon.taskbrain.ui.components.ObsidianCard
@@ -735,10 +734,6 @@ private fun ListSectionContent(
         FocusTab.DONE_AND_ARCHIVED -> doneAndArchived
     }
 
-    val nextUpcoming = remember(allTodo) { allTodo.minByOrNull { it.task.remindAtMillis } }
-    val nextTitle = nextUpcoming?.task?.title ?: "当前待办已清零"
-    val nextTime = nextUpcoming?.let { TimeUtils.formatFriendly(it.task.remindAtMillis, settings.timezone) }.orEmpty()
-
     // 优先检测是否处于「当前第一要务（临时专心置顶）」有效窗口内
     val activeTempFocusItem = remember(allTodo, settings.tempFocusTaskId, settings.tempFocusUntilMillis, nowMillis) {
         if (settings.hasActiveTempFocus(nowMillis)) {
@@ -822,22 +817,6 @@ private fun ListSectionContent(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 1. 实体电影票锯齿进度条（利落直线分界，点击亦可退出聚焦）
-        item(key = "progress_ticket") {
-            ArtisticProgressTicket(
-                doneCount = doneOnlyCount,
-                todoCount = allTodo.size,
-                nextReminderTitle = nextTitle,
-                nextReminderTime = nextTime,
-                modifier = Modifier.clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null
-                ) {
-                    if (hasFocus) onClearFocus()
-                }
-            )
-        }
-
         // 3. 条件浮现「傻瓜救场」菲涅尔液态玻璃胶囊（待办 >= 5 或 逾期 >= 2 时出现）
         if (showRescueCapsule) {
             item(key = "rescue_capsule") {
