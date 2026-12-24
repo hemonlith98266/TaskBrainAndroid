@@ -12,16 +12,16 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
@@ -256,14 +256,15 @@ fun TaskDetailScreen(
                 }
             }
 
-            Column(
+            LazyColumn(
                 modifier = Modifier
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp),
+                    .imePadding(),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 // 62° 双光带各向异性金属拉丝状态卡（复刻标杆 05_钱包-账户列表）
+                item(key = "detail_hero") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -335,8 +336,10 @@ fun TaskDetailScreen(
                         }
                     }
                 }
+                }
 
                 // 分组 1：核心信息、标签与权重
+                item(key = "detail_core") {
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("核心信息", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
@@ -579,8 +582,10 @@ fun TaskDetailScreen(
                         }
                     }
                 }
+                }
 
                 // 分组 2：时间与重复周期
+                item(key = "detail_schedule") {
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("提醒与周期 ($timezone)", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
@@ -629,8 +634,10 @@ fun TaskDetailScreen(
                         ObsidianTextField(dueTimeText, { dueTimeText = it }, "硬截止时间（选填，留空）", Modifier.fillMaxWidth())
                     }
                 }
+                }
 
                 // 分组 3：执行子步骤
+                item(key = "detail_substeps") {
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
@@ -731,8 +738,10 @@ fun TaskDetailScreen(
                         }
                     }
                 }
+                }
 
                 // 分组 4：背景备注
+                item(key = "detail_notes") {
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("背景与关键信息", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
@@ -747,7 +756,10 @@ fun TaskDetailScreen(
                         )
                     }
                 }
+                }
 
+                item(key = "detail_actions") {
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(
                     onClick = {
                         onSave(
@@ -840,8 +852,8 @@ fun TaskDetailScreen(
                         }
                     }
                 }
-
-                Spacer(modifier = Modifier.height(24.dp))
+                }
+                }
             }
         }
     }

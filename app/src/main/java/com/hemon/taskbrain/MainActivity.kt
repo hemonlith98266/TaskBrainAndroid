@@ -297,8 +297,11 @@ class MainActivity : ComponentActivity() {
                         }
 
                         is AppRoute.Detail -> {
+                            val initialDetail = remember(route.taskId) {
+                                tasks.firstOrNull { it.task.id == route.taskId }
+                            }
                             val detailFlow = remember(route.taskId) { viewModel.observeTask(route.taskId) }
-                            val detailItem by detailFlow.collectAsState(initial = null)
+                            val detailItem by detailFlow.collectAsState(initial = initialDetail)
                             TaskDetailScreen(
                                 taskWithSubSteps = detailItem,
                                 timezone = settings.timezone,

@@ -190,7 +190,7 @@ fun ArchiveVaultSheet(
                     .width(38.dp)
                     .height(4.dp)
                     .clip(CircleShape)
-                    .background(tokens.textTertiary.copy(alpha = 0.35f))
+                    .background(tokens.textMuted.copy(alpha = 0.35f))
             )
 
             Spacer(Modifier.height(12.dp))
@@ -224,7 +224,7 @@ fun ArchiveVaultSheet(
                     Text(
                         text = "仅保留标题、标签、星级与完成日，随时回看战绩",
                         style = MaterialTheme.typography.labelSmall,
-                        color = tokens.textTertiary
+                        color = tokens.textMuted
                     )
                 }
 
@@ -576,7 +576,7 @@ fun ArchiveVaultSheet(
                             Text(
                                 text = "暂无归档记录，在「已完」页点「归档已完」即可收入这里",
                                 style = MaterialTheme.typography.bodySmall,
-                                color = tokens.textTertiary
+                                color = tokens.textMuted
                             )
                         }
                     }
@@ -673,7 +673,7 @@ private fun CompactArchiveRow(
                 Text(
                     text = dateLabel,
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                    color = tokens.textTertiary
+                    color = tokens.textMuted
                 )
                 Text(
                     text = "S${task.priorityScore}",
