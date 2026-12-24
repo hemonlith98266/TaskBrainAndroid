@@ -55,7 +55,16 @@ import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
@@ -276,15 +285,14 @@ fun SettingsScreen(
                     }
                 }
 
-                // ==================== 分组 1.5：标签自动标色与配色 ====================
-                ObsidianCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        CardGroupHeader(
-                            icon = Icons.Default.Tune,
-                            tint = tokens.accentBlue,
-                            title = "标签自动标色与配色",
-                            subtitle = "独立控制每个常用标签是否自动标色及柔和陶瓷色板"
-                        )
+                // ==================== 分组 1.5：标签自动标色与配色（默认折叠） ====================
+                val autoColorEnabledCount = settings.customTags.count { settings.resolveTagColorConfig(it).autoColor }
+                CollapsibleSettingsCard(
+                    icon = Icons.Default.Tune,
+                    tint = tokens.accentBlue,
+                    title = "标签自动标色与配色",
+                    subtitle = "共 ${settings.customTags.size} 个标签 · 已启用自动标色 $autoColorEnabledCount 个"
+                ) {
                         settings.customTags.forEach { tag ->
                             val cfg = settings.resolveTagColorConfig(tag)
                             val previewColor = Color(if (tokens.isDark) cfg.palette.darkColorHex else cfg.palette.lightColorHex)
@@ -375,24 +383,15 @@ fun SettingsScreen(
                                 }
                             }
                         }
-                    }
                 }
 
-                // ==================== 分组 2：票据卡片自定义（所见即所得预览 + 3 套预设） ====================
-                ObsidianCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .bounceClick { pickingSlotIndex = 2 }
-                        ) {
-                            CardGroupHeader(
-                                icon = Icons.Default.Tune,
-                                tint = tokens.accentBlue,
-                                title = "任务卡片快捷按钮",
-                                subtitle = "点此处或下方虚线按钮，自由替换卡片上的常用操作"
-                            )
-                        }
+                // ==================== 分组 2：票据卡片自定义（默认折叠） ====================
+                CollapsibleSettingsCard(
+                    icon = Icons.Default.Tune,
+                    tint = tokens.accentBlue,
+                    title = "任务卡片快捷按钮",
+                    subtitle = "当前：完成 · ${settings.cardSlot2.label} · ${settings.cardSlot3.label}"
+                ) {
 
                         // 所见即所得实时预览票据卡
                         Surface(
@@ -498,18 +497,17 @@ fun SettingsScreen(
                                 }
                             }
                         }
-                    }
                 }
 
-                // ==================== 分组 3：AI 大脑与多厂商预设 ====================
-                ObsidianCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        CardGroupHeader(
-                            icon = Icons.Default.AutoAwesome,
-                            tint = tokens.accentBlue,
-                            title = "AI 模型配置",
-                            subtitle = "选择 AI 服务商并填写 API Key，用于自动拆解备忘与文档"
-                        )
+                // ==================== 分组 3：AI 大脑与多厂商预设（默认折叠） ====================
+                val balSummary = settings.lastKnownBalance?.let { " · 余额 ${"%.2f".format(it)}" } ?: ""
+                val newModelSummary = if (settings.pendingNewModels.isNotEmpty()) " · 发现新模型" else ""
+                CollapsibleSettingsCard(
+                    icon = Icons.Default.AutoAwesome,
+                    tint = tokens.accentBlue,
+                    title = "AI 模型配置",
+                    subtitle = "${shortPresetTitle(settings.providerPreset)} · ${settings.model.ifBlank { "未配置" }}$balSummary$newModelSummary"
+                ) {
 
                         val presetPairs = listOf(
                             AiProviderPreset.ZHIPU to AiProviderPreset.VOLCENGINE,
@@ -905,18 +903,15 @@ fun SettingsScreen(
                             checked = settings.autoSaveAfterAi,
                             onCheckedChange = onSetAutoSaveAfterAi
                         )
-                    }
                 }
 
-                // ==================== 分组 4：死磕提醒与时区 ====================
-                ObsidianCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        CardGroupHeader(
-                            icon = Icons.Default.NotificationsActive,
-                            tint = tokens.semanticWarning,
-                            title = "提醒与时区",
-                            subtitle = "自定义重复提醒间隔、专注时长与所在时区"
-                        )
+                // ==================== 分组 4：死磕提醒与时区（默认折叠） ====================
+                CollapsibleSettingsCard(
+                    icon = Icons.Default.NotificationsActive,
+                    tint = tokens.semanticWarning,
+                    title = "提醒与时区",
+                    subtitle = "重复 ${settings.nagIntervalMinutes}m · 专注 ${settings.tempFocusDefaultMinutes}m · ${settings.reminderSoundMode.label}"
+                ) {
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1225,18 +1220,16 @@ fun SettingsScreen(
                                 }
                             }
                         }
-                    }
                 }
 
-                // ==================== 分组 5：后台提醒权限检查 ====================
-                ObsidianCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                        CardGroupHeader(
-                            icon = Icons.Default.Shield,
-                            tint = tokens.semanticGreen,
-                            title = "后台提醒权限检查",
-                            subtitle = "全部开启后，锁屏与后台状态下也能准时响铃提醒"
-                        )
+                // ==================== 分组 5：后台提醒权限检查（默认折叠） ====================
+                val permOkCount = listOf(hasNotifPerm, hasExactAlarmPerm, isIgnoringBattery).count { it }
+                CollapsibleSettingsCard(
+                    icon = Icons.Default.Shield,
+                    tint = if (permOkCount == 3) tokens.semanticGreen else tokens.semanticWarning,
+                    title = "后台提醒权限检查",
+                    subtitle = if (permOkCount == 3) "全部已开启 (3/3) · 锁屏准时响铃" else "已开启 $permOkCount/3 项 · 点此展开修复"
+                ) {
                         HealthCheckRow("通知权限（Android 13+）", "允许显示锁屏提醒与快捷操作按钮", hasNotifPerm) {
                             openNotificationSettings(context)
                         }
@@ -1246,7 +1239,6 @@ fun SettingsScreen(
                         HealthCheckRow("关闭省电限制", "防止系统息屏后在后台清理应用", isIgnoringBattery) {
                             openBatteryOptimizationSettings(context)
                         }
-                    }
                 }
 
                 // ==================== 分组 6：数据备份与恢复 ====================
@@ -1692,6 +1684,58 @@ private fun shortPresetTitle(preset: AiProviderPreset): String = when (preset) {
     AiProviderPreset.VOLCENGINE -> "火山方舟 / 豆包"
     AiProviderPreset.DEEPSEEK -> "DeepSeek"
     AiProviderPreset.CUSTOM -> "自定义 OpenAI"
+}
+
+@Composable
+private fun CollapsibleSettingsCard(
+    icon: ImageVector,
+    tint: Color,
+    title: String,
+    subtitle: String,
+    initiallyExpanded: Boolean = false,
+    content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
+) {
+    val tokens = LocalTaskBrainTokens.current
+    var expanded by remember { mutableStateOf(initiallyExpanded) }
+    ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+        Column {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable(
+                        interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                        indication = null
+                    ) { expanded = !expanded },
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                ObsidianIconSquircle(icon = icon, tint = tint, size = 38.dp, iconSize = 20.dp)
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
+                    Text(subtitle, style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary, maxLines = 1)
+                }
+                Icon(
+                    imageVector = if (expanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (expanded) "收起" else "展开",
+                    tint = tokens.textSecondary,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = 460f)) + fadeIn(tween(150)),
+                exit = shrinkVertically(spring(dampingRatio = 0.90f, stiffness = 520f)) + fadeOut(tween(110))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    content = content
+                )
+            }
+        }
+    }
 }
 
 @Composable
