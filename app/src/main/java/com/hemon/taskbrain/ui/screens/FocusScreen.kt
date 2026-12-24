@@ -53,10 +53,13 @@ import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tag
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -940,14 +943,17 @@ private fun ListSectionContent(
         }
     } else Modifier
 
+    var stackByTagInAll by remember { mutableStateOf(true) }
+    var expandedStackTags by remember { mutableStateOf<Set<String>>(emptySet()) }
+    val tabCounts = listOf(todayAndOverdue.size, allTodoFiltered.size, doneOnly.size)
+
     Column(modifier = Modifier.fillMaxSize()) {
-        // 固定顶部操作区（救场胶囊 + 三态 Tab 栏）：即使「全部」列表铺满全屏，依然随时有顺手的大面积左右滑动切换区
+        // 精简顶部工具区（救场胶囊 + 排序/堆叠/标签/新增）；「今日/全部/已完」下沉至底部拇指区
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(tabSwipeModifier)
-                .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (showRescueCapsule) {
                 Row(
@@ -975,38 +981,40 @@ private fun ListSectionContent(
                 }
             }
 
-            val tabCounts = listOf(todayAndOverdue.size, allTodoFiltered.size, doneOnly.size)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    FocusTab.entries.forEachIndexed { idx, tab ->
+                    BorderlessFilterItem(
+                        label = if (sortMode == TaskSortMode.WEIGHT_DESC) "按权重" else "按时间",
+                        selected = false,
+                        icon = Icons.Default.SwapVert,
+                        onClick = onToggleSort
+                    )
+                    if (selectedTab == FocusTab.ALL_TODO && selectedTag == null && query.isEmpty()) {
                         BorderlessFilterItem(
-                            label = "${tab.label} ${tabCounts[idx]}",
-                            selected = selectedTab == tab,
-                            onClick = { onSelectTab(tab) }
+                            label = if (stackByTagInAll) "已堆叠" else "平铺",
+                            selected = stackByTagInAll,
+                            onClick = {
+                                listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                stackByTagInAll = !stackByTagInAll
+                            }
                         )
                     }
                 }
 
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    BorderlessFilterItem(
-                        label = if (sortMode == TaskSortMode.WEIGHT_DESC) "权重" else "时间",
-                        selected = false,
-                        icon = Icons.Default.SwapVert,
-                        onClick = onToggleSort
-                    )
                     if (selectedTag != null) {
                         BorderlessFilterItem(
-                            label = "#${selectedTag.take(3)}",
+                            label = "#${selectedTag.take(4)}",
                             selected = true,
                             onClick = onOpenTagSheet
                         )
@@ -1296,7 +1304,143 @@ private fun ListSectionContent(
                 tabRemainingList
             }
             val canDragReorder = isSelectionMode && animatedTab != FocusTab.DONE_AND_ARCHIVED && orderedTicketList.size > 1
+            val useTagStacks = animatedTab == FocusTab.ALL_TODO && stackByTagInAll && selectedTag == null && query.isEmpty() && !isSelectionMode
 
+            if (useTagStacks) {
+                // 方案 4A：「全部」页按主标签自动收纳为票夹卡堆（>=2条才合堆，单条与无标签保持平铺不藏任务）
+                val groupedByTag = orderedTicketList.groupBy { it.task.tagList.firstOrNull().orEmpty() }
+                val stackableGroups = groupedByTag.entries
+                    .filter { it.key.isNotEmpty() && it.value.size >= 2 }
+                    .sortedByDescending { it.value.maxOf { t -> t.task.weight } }
+                val flatItems = orderedTicketList.filter { item ->
+                    val tag = item.task.tagList.firstOrNull().orEmpty()
+                    tag.isEmpty() || (groupedByTag[tag]?.size ?: 0) < 2
+                }
+
+                stackableGroups.forEach { (tagName, groupItems) ->
+                    val isExpanded = tagName in expandedStackTags
+                    if (!isExpanded) {
+                        item(key = "stack_collapsed_$tagName") {
+                            TagTaskStackCard(
+                                tagName = tagName,
+                                items = groupItems,
+                                timezone = settings.timezone,
+                                tagColorConfig = settings.tagColorConfigs[tagName],
+                                onExpand = {
+                                    listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    expandedStackTags = expandedStackTags + tagName
+                                }
+                            )
+                        }
+                    } else {
+                        item(key = "stack_header_$tagName") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .bounceClick {
+                                        listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        expandedStackTags = expandedStackTags - tagName
+                                    }
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.56f else 0.72f))
+                                    .padding(horizontal = 12.dp, vertical = 7.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "#$tagName · ${groupItems.size} 条",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.accentBlue
+                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = "收起卡堆",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.textSecondary
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowUp,
+                                        contentDescription = "收起卡堆",
+                                        tint = tokens.textSecondary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                        items(groupItems, key = { it.task.id }) { item ->
+                            val isItemFocused = focusedTaskId == item.task.id
+                            val isItemTempFocus = isTempFocusActive && activeTempFocusItem?.task?.id == item.task.id
+                            val isItemDimmed = when {
+                                tabHasManualFocus -> !isItemFocused
+                                isTempFocusActive -> true
+                                else -> false
+                            }
+                            CustomizableTaskTicketCard(
+                                item = item,
+                                timezone = settings.timezone,
+                                isFocused = isItemFocused,
+                                isDimmed = isItemDimmed,
+                                slot2Action = settings.cardSlot2,
+                                slot3Action = settings.cardSlot3,
+                                onToggleFocus = { onToggleFocus(item.task.id) },
+                                onLeftSwipeTempFocus = { onActivateTempFocus(item.task.id, null) },
+                                onClick = { onOpenTaskDetail(item.task.id) },
+                                onDone = { onMarkDone(item.task.id) },
+                                onExecuteCustomAction = { action -> onExecuteCustomAction(item, action) },
+                                onToggleSubStep = onToggleSubStep,
+                                onReopen = { onReopenTask(item.task.id) },
+                                onDelete = { onDeleteTask(item.task.id) },
+                                onLongPress = { onEnterMultiSelect(item.task.id) },
+                                isTempFocus = isItemTempFocus,
+                                onKeycapDoubleTap = {
+                                    if (isItemTempFocus) onClearTempFocus()
+                                    else onActivateTempFocus(item.task.id, null)
+                                },
+                                enableRightSwipe = false,
+                                tagColorConfigs = settings.tagColorConfigs
+                            )
+                        }
+                    }
+                }
+
+                items(flatItems, key = { it.task.id }) { item ->
+                    val isItemFocused = focusedTaskId == item.task.id
+                    val isItemTempFocus = isTempFocusActive && activeTempFocusItem?.task?.id == item.task.id
+                    val isItemDimmed = when {
+                        tabHasManualFocus -> !isItemFocused
+                        isTempFocusActive -> true
+                        else -> false
+                    }
+                    CustomizableTaskTicketCard(
+                        item = item,
+                        timezone = settings.timezone,
+                        isFocused = isItemFocused,
+                        isDimmed = isItemDimmed,
+                        slot2Action = settings.cardSlot2,
+                        slot3Action = settings.cardSlot3,
+                        onToggleFocus = { onToggleFocus(item.task.id) },
+                        onLeftSwipeTempFocus = { onActivateTempFocus(item.task.id, null) },
+                        onClick = { onOpenTaskDetail(item.task.id) },
+                        onDone = { onMarkDone(item.task.id) },
+                        onExecuteCustomAction = { action -> onExecuteCustomAction(item, action) },
+                        onToggleSubStep = onToggleSubStep,
+                        onReopen = { onReopenTask(item.task.id) },
+                        onDelete = { onDeleteTask(item.task.id) },
+                        onLongPress = { onEnterMultiSelect(item.task.id) },
+                        isTempFocus = isItemTempFocus,
+                        onKeycapDoubleTap = {
+                            if (isItemTempFocus) onClearTempFocus()
+                            else onActivateTempFocus(item.task.id, null)
+                        },
+                        enableRightSwipe = false,
+                        tagColorConfigs = settings.tagColorConfigs
+                    )
+                }
+            } else {
             items(orderedTicketList, key = { it.task.id }) { item ->
                 val isItemFocused = !isSelectionMode && focusedTaskId == item.task.id
                 val isItemTempFocus = isTempFocusActive && activeTempFocusItem?.task?.id == item.task.id
@@ -1388,8 +1532,190 @@ private fun ListSectionContent(
                     )
                 }
             }
+            }
         }
     }
+        }
+
+        // 方案 1A：底部悬浮三态胶囊切换条（紧贴输入岛正上方，单手拇指 0 伸展秒切，支持轻点与左右轻扫）
+        if (!isSelectionMode) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(tabSwipeModifier)
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .liquidGlassSurface(cornerRadius = 999.dp, tokens = tokens, elevation = if (tokens.isDark) 6.dp else 7.dp)
+                    .padding(horizontal = 5.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                FocusTab.entries.forEachIndexed { idx, tab ->
+                    val active = selectedTab == tab
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .bounceClick {
+                                if (!active) {
+                                    listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    onClearFocus()
+                                    onSelectTab(tab)
+                                }
+                            }
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                if (active) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.24f else 0.14f)
+                                else Color.Transparent
+                            )
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "${tab.label} ${tabCounts[idx]}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) tokens.accentBlue else tokens.textSecondary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 方案 4A：Wallet 票夹式标签收纳卡堆（错层双底卡露边 + 首条高优任务预览 + 数量角标，轻点原地展开）
+ */
+@Composable
+private fun TagTaskStackCard(
+    tagName: String,
+    items: List<TaskWithSubSteps>,
+    timezone: String,
+    tagColorConfig: com.hemon.taskbrain.data.settings.TagColorConfig?,
+    onExpand: () -> Unit
+) {
+    val tokens = LocalTaskBrainTokens.current
+    val topTask = items.first().task
+    val accentColor = remember(tagColorConfig, tokens.isDark, tokens.accentBlue) {
+        tagColorConfig?.palette?.let { p ->
+            Color(if (tokens.isDark) p.darkColorHex else p.lightColorHex)
+        } ?: tokens.accentBlue
+    }
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .bounceClick(onClick = onExpand)
+            .padding(bottom = 10.dp)
+    ) {
+        // 第三层错位底票
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .padding(horizontal = 14.dp)
+                .graphicsLayer { translationY = 10.dp.toPx() }
+                .clip(RoundedCornerShape(19.dp))
+                .background(tokens.surfaceCard.copy(alpha = if (tokens.isDark) 0.42f else 0.56f))
+                .border(0.7.dp, accentColor.copy(alpha = 0.20f), RoundedCornerShape(19.dp))
+        )
+        // 第二层错位底票
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .padding(horizontal = 7.dp)
+                .graphicsLayer { translationY = 5.dp.toPx() }
+                .clip(RoundedCornerShape(19.dp))
+                .background(tokens.surfaceCard.copy(alpha = if (tokens.isDark) 0.68f else 0.78f))
+                .border(0.75.dp, accentColor.copy(alpha = 0.28f), RoundedCornerShape(19.dp))
+        )
+        // 顶层主票面
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .shadow(
+                    elevation = if (tokens.isDark) 7.dp else 9.dp,
+                    shape = RoundedCornerShape(19.dp),
+                    ambientColor = tokens.shadowAmbient,
+                    spotColor = tokens.shadowContact
+                )
+                .clip(RoundedCornerShape(19.dp))
+                .background(
+                    if (tokens.isDark) {
+                        Brush.verticalGradient(listOf(Color(0xE0131722), Color(0xEC0B0E15)))
+                    } else {
+                        Brush.verticalGradient(listOf(tokens.surfaceCardStart, tokens.surfaceCardEnd))
+                    }
+                )
+                .border(0.9.dp, accentColor.copy(alpha = if (tokens.isDark) 0.42f else 0.34f), RoundedCornerShape(19.dp))
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(accentColor.copy(alpha = if (tokens.isDark) 0.20f else 0.13f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = "#$tagName",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = accentColor
+                        )
+                    }
+                    Text(
+                        text = "${items.size} 条待办",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = tokens.textSecondary
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "展开",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = accentColor
+                    )
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowDown,
+                        contentDescription = "展开卡堆",
+                        tint = accentColor,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            Text(
+                text = topTask.title,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = tokens.textPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            val secondTitle = items.getOrNull(1)?.task?.title
+            Text(
+                text = if (secondTitle != null) {
+                    "下一条：$secondTitle"
+                } else {
+                    com.hemon.taskbrain.util.TimeUtils.formatFriendly(topTask.remindAtMillis, timezone)
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = tokens.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

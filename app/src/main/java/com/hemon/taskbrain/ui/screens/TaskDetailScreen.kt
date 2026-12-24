@@ -18,9 +18,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -53,7 +54,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -256,48 +257,51 @@ fun TaskDetailScreen(
                 }
             }
 
-            LazyColumn(
+            // 固定 5 张表单卡含 4 个 Material3 TextField：使用 verticalScroll 一次性建好绝不回收重建，彻底根治详情页滚动掉帧
+            Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .imePadding(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 28.dp),
+                    .verticalScroll(rememberScrollState())
+                    .imePadding()
+                    .padding(start = 16.dp, end = 16.dp, top = 2.dp, bottom = 28.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // 62° 双光带各向异性金属拉丝状态卡（复刻标杆 05_钱包-账户列表）
-                item(key = "detail_hero") {
+                // 62° 双光带各向异性金属拉丝状态卡（使用 drawWithCache 缓存渐变刷，滚动零内存分配）
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(24.dp))
                         .background(Brush.linearGradient(metallicGradient))
-                        .drawBehind {
-                            drawRect(
-                                brush = Brush.linearGradient(
-                                    colorStops = arrayOf(
-                                        0.00f to Color.Transparent,
-                                        0.26f to Color.White.copy(alpha = 0.04f),
-                                        0.38f to Color.White.copy(alpha = 0.16f),
-                                        0.48f to Color.White.copy(alpha = 0.03f),
-                                        0.58f to Color.White.copy(alpha = 0.11f),
-                                        0.68f to Color.Transparent,
-                                        1.00f to Color.Black.copy(alpha = 0.14f)
-                                    ),
-                                    start = Offset(0f, 0f),
-                                    end = Offset(size.width, size.height * 0.54f)
+                        .drawWithCache {
+                            val sheenBrush = Brush.linearGradient(
+                                colorStops = arrayOf(
+                                    0.00f to Color.Transparent,
+                                    0.26f to Color.White.copy(alpha = 0.04f),
+                                    0.38f to Color.White.copy(alpha = 0.16f),
+                                    0.48f to Color.White.copy(alpha = 0.03f),
+                                    0.58f to Color.White.copy(alpha = 0.11f),
+                                    0.68f to Color.Transparent,
+                                    1.00f to Color.Black.copy(alpha = 0.14f)
+                                ),
+                                start = Offset(0f, 0f),
+                                end = Offset(size.width, size.height * 0.54f)
+                            )
+                            val topLineBrush = Brush.horizontalGradient(
+                                listOf(
+                                    Color.White.copy(alpha = 0.08f),
+                                    Color.White.copy(alpha = 0.42f),
+                                    Color.White.copy(alpha = 0.08f)
                                 )
                             )
-                            drawLine(
-                                brush = Brush.horizontalGradient(
-                                    listOf(
-                                        Color.White.copy(alpha = 0.08f),
-                                        Color.White.copy(alpha = 0.42f),
-                                        Color.White.copy(alpha = 0.08f)
-                                    )
-                                ),
-                                start = Offset(24.dp.toPx(), 0.6.dp.toPx()),
-                                end = Offset(size.width - 24.dp.toPx(), 0.6.dp.toPx()),
-                                strokeWidth = 1.dp.toPx()
-                            )
+                            onDrawBehind {
+                                drawRect(brush = sheenBrush)
+                                drawLine(
+                                    brush = topLineBrush,
+                                    start = Offset(24.dp.toPx(), 0.6.dp.toPx()),
+                                    end = Offset(size.width - 24.dp.toPx(), 0.6.dp.toPx()),
+                                    strokeWidth = 1.dp.toPx()
+                                )
+                            }
                         }
                         .padding(18.dp)
                 ) {
@@ -336,13 +340,12 @@ fun TaskDetailScreen(
                         }
                     }
                 }
-                }
 
                 // 分组 1：核心信息、标签与权重
-                item(key = "detail_core") {
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Column {
                         Text("核心信息", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
+                        Spacer(Modifier.height(12.dp))
                         ObsidianTextField(title, { title = it }, "锁屏短标题", Modifier.fillMaxWidth())
 
                         val trimmedTitle = title.trim()
@@ -352,6 +355,8 @@ fun TaskDetailScreen(
                         val showReplanBanner = (titleChanged && dismissedReplanForTitle != trimmedTitle) || replanUndoSnapshot != null
 
                         AnimatedVisibility(visible = showReplanBanner) {
+                            Column {
+                            Spacer(Modifier.height(12.dp))
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.14f else 0.08f),
@@ -541,7 +546,9 @@ fun TaskDetailScreen(
                                     }
                                 }
                             }
+                            }
                         }
+                        Spacer(Modifier.height(12.dp))
                         ObsidianTextField(
                             value = nextAction,
                             onValueChange = { nextAction = it },
@@ -550,12 +557,14 @@ fun TaskDetailScreen(
                             maxLines = 3,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        Spacer(Modifier.height(12.dp))
                         ObsidianTextField(
                             value = tagsText,
                             onValueChange = { tagsText = it },
                             label = "标签（逗号分隔，如 工作,财务）",
                             modifier = Modifier.fillMaxWidth()
                         )
+                        Spacer(Modifier.height(12.dp))
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             Text("权重调节（≥90 闹钟强催）", style = MaterialTheme.typography.bodySmall, color = tokens.textSecondary)
                             Text(
@@ -582,10 +591,8 @@ fun TaskDetailScreen(
                         }
                     }
                 }
-                }
 
                 // 分组 2：时间与重复周期
-                item(key = "detail_schedule") {
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("提醒与周期 ($timezone)", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
@@ -634,10 +641,8 @@ fun TaskDetailScreen(
                         ObsidianTextField(dueTimeText, { dueTimeText = it }, "硬截止时间（选填，留空）", Modifier.fillMaxWidth())
                     }
                 }
-                }
 
                 // 分组 3：执行子步骤
-                item(key = "detail_substeps") {
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
@@ -738,10 +743,8 @@ fun TaskDetailScreen(
                         }
                     }
                 }
-                }
 
                 // 分组 4：背景备注
-                item(key = "detail_notes") {
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("背景与关键信息", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
@@ -756,9 +759,7 @@ fun TaskDetailScreen(
                         )
                     }
                 }
-                }
 
-                item(key = "detail_actions") {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Button(
                     onClick = {
@@ -851,7 +852,6 @@ fun TaskDetailScreen(
                             }
                         }
                     }
-                }
                 }
                 }
             }

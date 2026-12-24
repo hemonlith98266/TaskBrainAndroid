@@ -4,9 +4,13 @@ import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Build
 import android.view.HapticFeedbackConstants
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -450,14 +454,16 @@ fun TaskBrainCanvas(
 
     val fadeTarget = if (tokens.isDark) Color(0xFF000000) else tokens.bgCanvasBottom
     val fadeBrush = remember(tokens.isDark, fadeTarget) {
+        // 上下双端透出极光、中央舞台自然沉淀为纯黑 OLED（浅色则为纯净浅底）
         Brush.verticalGradient(
             colorStops = arrayOf(
                 0.00f to Color.Transparent,
-                0.32f to fadeTarget.copy(alpha = if (tokens.isDark) 0.26f else 0.06f),
-                0.50f to fadeTarget.copy(alpha = if (tokens.isDark) 0.88f else 0.42f),
-                0.64f to fadeTarget.copy(alpha = if (tokens.isDark) 1.0f else 0.86f),
-                0.76f to fadeTarget,
-                1.00f to fadeTarget
+                0.28f to fadeTarget.copy(alpha = if (tokens.isDark) 0.28f else 0.10f),
+                0.44f to fadeTarget.copy(alpha = if (tokens.isDark) 0.96f else 0.78f),
+                0.54f to fadeTarget,
+                0.65f to fadeTarget.copy(alpha = if (tokens.isDark) 0.96f else 0.80f),
+                0.80f to fadeTarget.copy(alpha = if (tokens.isDark) 0.42f else 0.26f),
+                1.00f to fadeTarget.copy(alpha = if (tokens.isDark) 0.14f else 0.12f)
             )
         )
     }
@@ -472,11 +478,14 @@ fun TaskBrainCanvas(
             val driftPhase = driftPhaseState.value
             val (cPrimary, cSecondary, cAccent) = sampleAuroraHuePalette(huePhase)
             val (_, _, cWave) = sampleAuroraHuePalette((huePhase + 0.35f) % 1f)
+            // 底部错色极光（与顶部固定错开 +0.42 周期，冷暖/邻近色呼应且绝不撞色）
+            val (bPrimary, bSecondary, _) = sampleAuroraHuePalette((huePhase + 0.42f) % 1f)
 
             val w = size.width
             val h = size.height
             val baseAlpha = if (tokens.isDark) 0.54f else 0.38f
             val midAlpha = if (tokens.isDark) 0.38f else 0.28f
+            val bottomAlpha = if (tokens.isDark) 0.38f else 0.26f
 
             // 严格整数倍频谐波（1x/2x/3x），确保 2π -> 0 周期衔接完全平滑、零跳变
             val d1x = sin(driftPhase) * w * 0.22f
@@ -485,7 +494,7 @@ fun TaskBrainCanvas(
             val d2y = sin(driftPhase * 2f + 0.9f) * h * 0.046f
             val d3x = sin(driftPhase * 3f + 1.2f) * w * 0.17f
 
-            // 光晕 1：主极光幕帘大范围左右 sweep
+            // 光晕 1：顶部主极光幕帘大范围左右 sweep
             drawCircle(
                 brush = Brush.radialGradient(
                     colorStops = arrayOf(
@@ -500,7 +509,7 @@ fun TaskBrainCanvas(
                 center = Offset(w * 0.25f + d1x, h * 0.06f + d1y)
             )
 
-            // 光晕 2：次色相反向呼应流动
+            // 光晕 2：顶部次色相反向呼应流动
             drawCircle(
                 brush = Brush.radialGradient(
                     colorStops = arrayOf(
@@ -515,7 +524,7 @@ fun TaskBrainCanvas(
                 center = Offset(w * 0.80f + d2x, h * 0.10f + d2y)
             )
 
-            // 光晕 3：高光芯部居中飘荡
+            // 光晕 3：顶部高光芯部居中飘荡
             drawCircle(
                 brush = Brush.radialGradient(
                     colorStops = arrayOf(
@@ -530,7 +539,7 @@ fun TaskBrainCanvas(
                 center = Offset(w * 0.50f - d1x * 0.7f, h * 0.18f - d2y)
             )
 
-            // 光晕 4：中上部流动反波，强化「极光流动」层次感
+            // 光晕 4：中上部流动反波
             drawCircle(
                 brush = Brush.radialGradient(
                     colorStops = arrayOf(
@@ -545,7 +554,37 @@ fun TaskBrainCanvas(
                 center = Offset(w * 0.56f + d3x, h * 0.30f + d1y * 0.5f)
             )
 
-            // 顶部至下半屏自然融进纯黑 OLED（浅色模式柔和铺展至 62%，使用缓存渐变避免每帧重复分配）
+            // 光晕 5：底部主错色极光（托起底部三态栏与方案 A 玻璃方瓷砖）
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0.00f to bPrimary.copy(alpha = bottomAlpha),
+                        0.48f to bPrimary.copy(alpha = bottomAlpha * 0.36f),
+                        1.00f to Color.Transparent
+                    ),
+                    center = Offset(w * 0.76f - d1x * 0.85f, h * 0.94f - d1y * 0.7f),
+                    radius = w * 0.92f
+                ),
+                radius = w * 0.92f,
+                center = Offset(w * 0.76f - d1x * 0.85f, h * 0.94f - d1y * 0.7f)
+            )
+
+            // 光晕 6：底部次错色极光反向呼吸
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0.00f to bSecondary.copy(alpha = bottomAlpha * 0.86f),
+                        0.52f to bSecondary.copy(alpha = bottomAlpha * 0.28f),
+                        1.00f to Color.Transparent
+                    ),
+                    center = Offset(w * 0.22f - d2x * 0.75f, h * 0.90f + d2y * 0.7f),
+                    radius = w * 0.84f
+                ),
+                radius = w * 0.84f,
+                center = Offset(w * 0.22f - d2x * 0.75f, h * 0.90f + d2y * 0.7f)
+            )
+
+            // 上下双端自然沉淀为中央纯黑 OLED（缓存渐变，零帧分配）
             drawRect(brush = fadeBrush)
         }
 
@@ -2400,8 +2439,7 @@ fun PermanentQuickCaptureBar(
             .fillMaxWidth()
             .navigationBarsPadding()
             .imePadding()
-            .padding(horizontal = 14.dp, vertical = 10.dp)
-            .animateContentSize(animationSpec = spring(dampingRatio = 0.84f, stiffness = 440f)),
+            .padding(horizontal = 14.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (imageUris.isNotEmpty() || attachedDocs.isNotEmpty() || isParsingDocs) {
@@ -2543,63 +2581,73 @@ fun PermanentQuickCaptureBar(
                 }
             }
 
-            // 2. 聚焦打字时显示「收起键盘 / 切换多媒体输入」圆钮；非聚焦时完整展开 4 枚输入圆钮（含草稿文字时也可随时补语音/图片/附件）
-            AnimatedVisibility(visible = expandedInput) {
-                DetachedGlassIconCircle(
-                    icon = Icons.Default.Add,
-                    contentDescription = "收起键盘并切换语音/拍照/相册/附件",
-                    enabled = !isAnalyzing,
-                    onClick = {
-                        focusManager.clearFocus()
-                        keyboardController?.hide()
+            // 2. 单槽位 AnimatedContent 平滑切换「收起键盘(+)」与「4枚多媒体按钮」，彻底消除双 AnimatedVisibility 退出尾帧 7dp 间距跳变卡顿
+            AnimatedContent(
+                targetState = expandedInput,
+                transitionSpec = {
+                    (fadeIn(tween(150, easing = FastOutSlowInEasing)) +
+                        scaleIn(initialScale = 0.92f, animationSpec = tween(150, easing = FastOutSlowInEasing))) togetherWith
+                        (fadeOut(tween(95)) + scaleOut(targetScale = 0.92f, animationSpec = tween(95))) using
+                        SizeTransform(clip = false) { _, _ -> tween(190, easing = FastOutSlowInEasing) }
+                },
+                label = "captureBarToolsSwitch"
+            ) { isExpanded ->
+                if (isExpanded) {
+                    DetachedGlassIconCircle(
+                        icon = Icons.Default.Add,
+                        contentDescription = "收起键盘并切换语音/拍照/相册/附件",
+                        enabled = !isAnalyzing,
+                        onClick = {
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                        }
+                    )
+                } else {
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        DetachedGlassIconCircle(
+                            icon = Icons.Outlined.Mic,
+                            contentDescription = "语音速记",
+                            enabled = !isAnalyzing && !isParsingDocs,
+                            onClick = {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                                onRequestVoice()
+                            }
+                        )
+                        DetachedGlassIconCircle(
+                            icon = Icons.Outlined.CameraAlt,
+                            contentDescription = "拍照",
+                            enabled = !isAnalyzing && !isParsingDocs,
+                            onClick = {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                                onRequestCamera()
+                            }
+                        )
+                        DetachedGlassIconCircle(
+                            icon = Icons.Outlined.PhotoLibrary,
+                            contentDescription = "相册",
+                            enabled = !isAnalyzing && !isParsingDocs,
+                            onClick = {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                                onRequestGallery()
+                            }
+                        )
+                        DetachedGlassIconCircle(
+                            icon = Icons.Outlined.AttachFile,
+                            contentDescription = "附件",
+                            enabled = !isAnalyzing && !isParsingDocs,
+                            onClick = {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                                onRequestDocument()
+                            }
+                        )
                     }
-                )
-            }
-            AnimatedVisibility(visible = !expandedInput) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    DetachedGlassIconCircle(
-                        icon = Icons.Outlined.Mic,
-                        contentDescription = "语音速记",
-                        enabled = !isAnalyzing && !isParsingDocs,
-                        onClick = {
-                            focusManager.clearFocus()
-                            keyboardController?.hide()
-                            onRequestVoice()
-                        }
-                    )
-                    DetachedGlassIconCircle(
-                        icon = Icons.Outlined.CameraAlt,
-                        contentDescription = "拍照",
-                        enabled = !isAnalyzing && !isParsingDocs,
-                        onClick = {
-                            focusManager.clearFocus()
-                            keyboardController?.hide()
-                            onRequestCamera()
-                        }
-                    )
-                    DetachedGlassIconCircle(
-                        icon = Icons.Outlined.PhotoLibrary,
-                        contentDescription = "相册",
-                        enabled = !isAnalyzing && !isParsingDocs,
-                        onClick = {
-                            focusManager.clearFocus()
-                            keyboardController?.hide()
-                            onRequestGallery()
-                        }
-                    )
-                    DetachedGlassIconCircle(
-                        icon = Icons.Outlined.AttachFile,
-                        contentDescription = "附件",
-                        enabled = !isAnalyzing && !isParsingDocs,
-                        onClick = {
-                            focusManager.clearFocus()
-                            keyboardController?.hide()
-                            onRequestDocument()
-                        }
-                    )
                 }
             }
 
