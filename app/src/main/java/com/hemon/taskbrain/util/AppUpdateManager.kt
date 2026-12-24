@@ -10,6 +10,9 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.hemon.taskbrain.BuildConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.contentOrNull
@@ -224,6 +227,31 @@ object AppUpdateManager {
 
     const val EXTRA_APK_PATH = "extra_apk_path"
 
+    private val _pendingConfirmIntent = MutableSharedFlow<Intent>(extraBufferCapacity = 1)
+    val pendingConfirmIntent: SharedFlow<Intent> = _pendingConfirmIntent.asSharedFlow()
+
+    /** 优先交由前台 MainActivity 拉起 PackageInstaller 确认弹窗，避免 Android 14/15 后台拉起拦截导致转圈 */
+    fun dispatchInstallConfirmIntent(context: Context, confirmIntent: Intent) {
+        if (_pendingConfirmIntent.subscriptionCount.value > 0 && _pendingConfirmIntent.tryEmit(confirmIntent)) {
+            return
+        }
+        confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(confirmIntent) }
+    }
+
+    /** 在外部浏览器打开 GitHub Release 页面作为最终兜底 */
+    fun openReleaseInBrowser(context: Context, url: String): Boolean {
+        val trimmed = url.trim()
+        if (trimmed.isBlank()) return false
+        return runCatching {
+            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(trimmed)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        }.getOrDefault(false)
+    }
+
     /** 使用系统标准 ACTION_VIEW 调起安装包（作为 PackageInstaller 受限时的兜底方案） */
     fun launchFallbackInstaller(context: Context, apkFile: File): Boolean {
         if (!apkFile.exists()) return false
@@ -263,8 +291,15 @@ object AppUpdateManager {
 
         val sessionOk = runCatching {
             val installer = context.packageManager.packageInstaller
+            // 清理此前失败或挂起的残留 Session，防止国产 ROM 锁死校验队列
+            runCatching {
+                installer.mySessions.forEach { info ->
+                    runCatching { installer.abandonSession(info.sessionId) }
+                }
+            }
             val params = PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_FULL_INSTALL).apply {
                 setAppPackageName(context.packageName)
+                setSize(apkFile.length())
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                     setRequireUserAction(PackageInstaller.SessionParams.USER_ACTION_REQUIRED)
                 }

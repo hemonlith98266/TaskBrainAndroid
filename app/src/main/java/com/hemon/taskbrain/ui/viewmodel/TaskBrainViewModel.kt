@@ -90,6 +90,7 @@ data class AppUpdateUiState(
     val isDownloading: Boolean = false,
     val downloadProgress: Float = 0f,
     val info: AppUpdateInfo? = null,
+    val downloadedApkPath: String? = null,
     val statusMessage: String? = null
 )
 
@@ -575,7 +576,8 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                         it.copy(
                             isDownloading = false,
                             downloadProgress = 1f,
-                            statusMessage = "下载完成，已调起系统安装器（如系统安装器较慢可稍候或回到桌面查看）"
+                            downloadedApkPath = apkFile.absolutePath,
+                            statusMessage = "下载完成，已拉起安装确认（若系统安装器转圈，可点下方「标准安装器重试」或「浏览器打开 Release」）"
                         )
                     }
                     val started = runCatching { AppUpdateManager.installApk(app, apkFile) }.getOrDefault(false)
@@ -592,6 +594,42 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                     }
                 }
             )
+        }
+    }
+
+    /** 使用系统标准 ACTION_VIEW 安装器重新拉起已下载 APK */
+    fun retryFallbackInstall() {
+        val path = _updateState.value.downloadedApkPath ?: return
+        val apkFile = java.io.File(path)
+        if (!apkFile.exists()) {
+            emitToast("安装包缓存已清理，请重新点击下载安装")
+            _updateState.update { it.copy(downloadedApkPath = null) }
+            return
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            !app.packageManager.canRequestPackageInstalls()
+        ) {
+            val permIntent = android.content.Intent(
+                android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                android.net.Uri.parse("package:${app.packageName}")
+            ).apply { addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) }
+            runCatching { app.startActivity(permIntent) }
+            emitToast("请先开启「允许安装未知应用」权限")
+            return
+        }
+        val ok = AppUpdateManager.launchFallbackInstaller(app, apkFile)
+        if (!ok) {
+            emitToast("拉起系统安装器失败，请尝试在浏览器打开 Release 下载")
+        }
+    }
+
+    /** 在外部浏览器打开当前 Release 页面下载安装 */
+    fun openReleaseInBrowser() {
+        val info = _updateState.value.info
+        val targetUrl = info?.htmlUrl?.takeIf { it.isNotBlank() }
+            ?: info?.apkDownloadUrl.orEmpty()
+        if (targetUrl.isBlank() || !AppUpdateManager.openReleaseInBrowser(app, targetUrl)) {
+            emitToast("请先点击「检查新版本」获取 Release 链接")
         }
     }
 

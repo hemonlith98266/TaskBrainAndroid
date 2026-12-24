@@ -65,6 +65,7 @@ import com.hemon.taskbrain.ui.screens.TaskDetailScreen
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.ui.theme.TaskBrainTheme
 import com.hemon.taskbrain.ui.viewmodel.TaskBrainViewModel
+import com.hemon.taskbrain.util.AppUpdateManager
 import com.hemon.taskbrain.util.DocumentExtractor
 import com.hemon.taskbrain.util.ImageCompressor
 import kotlinx.coroutines.flow.collectLatest
@@ -215,6 +216,17 @@ class MainActivity : ComponentActivity() {
                     viewModel.runStartupAiChecks()
                 }
 
+                LaunchedEffect(Unit) {
+                    AppUpdateManager.pendingConfirmIntent.collect { confirmIntent ->
+                        runCatching {
+                            this@MainActivity.startActivity(confirmIntent)
+                        }.onFailure {
+                            confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            runCatching { startActivity(confirmIntent) }
+                        }
+                    }
+                }
+
                 val snackbarHostState = remember { SnackbarHostState() }
 
                 LaunchedEffect(Unit) {
@@ -355,6 +367,8 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onCheckAppUpdate = viewModel::checkAppUpdate,
                                 onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
+                                onRetryFallbackInstall = viewModel::retryFallbackInstall,
+                                onOpenReleaseInBrowser = viewModel::openReleaseInBrowser,
                                 onUpdateGithubToken = viewModel::updateGithubToken,
                                 onUpdateTagColorConfig = viewModel::updateTagColorConfig,
                                 isCheckingBalance = isCheckingBalance,

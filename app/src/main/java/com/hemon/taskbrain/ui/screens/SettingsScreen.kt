@@ -164,6 +164,8 @@ fun SettingsScreen(
     onImportBackup: () -> Unit,
     onCheckAppUpdate: () -> Unit,
     onDownloadAndInstallUpdate: () -> Unit,
+    onRetryFallbackInstall: () -> Unit = {},
+    onOpenReleaseInBrowser: () -> Unit = {},
     onUpdateGithubToken: (String) -> Unit,
     onUpdateTagColorConfig: (String, Boolean, TagCeramicPalette) -> Unit,
     isCheckingBalance: Boolean = false,
@@ -1454,6 +1456,58 @@ fun SettingsScreen(
                                         maxLines = 1,
                                         softWrap = false
                                     )
+                                }
+                            }
+                        }
+
+                        if (!updateState.isDownloading && (updateState.downloadedApkPath != null || updateState.info?.hasUpdate == true)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                                if (updateState.downloadedApkPath != null) {
+                                    Surface(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .bounceClick { onRetryFallbackInstall() },
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = tokens.accentBlue.copy(alpha = 0.12f),
+                                        border = BorderStroke(0.75.dp, tokens.accentBlue.copy(alpha = 0.42f)),
+                                        tonalElevation = 0.dp
+                                    ) {
+                                        Box(
+                                            modifier = Modifier.padding(vertical = 10.dp, horizontal = 10.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "标准安装器重试",
+                                                style = MaterialTheme.typography.labelMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = tokens.accentBlue,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
+                                    }
+                                }
+                                Surface(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .bounceClick { onOpenReleaseInBrowser() },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = tokens.surfaceSubtle,
+                                    border = BorderStroke(0.75.dp, tokens.rimBorderStrong),
+                                    tonalElevation = 0.dp
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(vertical = 10.dp, horizontal = 10.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "浏览器打开 Release",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = tokens.textSecondary,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
                                 }
                             }
                         }
