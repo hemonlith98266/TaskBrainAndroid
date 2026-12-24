@@ -1,12 +1,21 @@
 package com.hemon.taskbrain.ui.screens
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -36,9 +45,12 @@ import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material.icons.rounded.ChevronLeft
+import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -64,6 +76,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -81,16 +94,24 @@ import com.hemon.taskbrain.data.local.RecurrenceRule
 import com.hemon.taskbrain.data.local.SubStepEntity
 import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
+import com.hemon.taskbrain.ui.components.GeminiFourPointStarIcon
 import com.hemon.taskbrain.ui.components.ObsidianCard
 import com.hemon.taskbrain.ui.components.ObsidianGlassCircleButton
 import com.hemon.taskbrain.ui.components.ObsidianTextField
 import com.hemon.taskbrain.ui.components.TaskBrainCanvas
+import com.hemon.taskbrain.ui.components.auroraSquircleTileSurface
 import com.hemon.taskbrain.ui.components.bounceClick
 import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.ui.theme.weightLevelLabel
 import com.hemon.taskbrain.util.TimeUtils
 import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.LocalDate
+import java.time.LocalDateTime
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import kotlin.math.roundToInt
 
 private data class ReplanUndoSnapshot(
@@ -176,6 +197,7 @@ fun TaskDetailScreen(
     var replanError by remember(task.id) { mutableStateOf<String?>(null) }
     var dismissedReplanForTitle by remember(task.id) { mutableStateOf<String?>(null) }
     var replanUndoSnapshot by remember(task.id) { mutableStateOf<ReplanUndoSnapshot?>(null) }
+    var expandedTimePicker by remember(task.id) { mutableStateOf<String?>(null) }
 
     LaunchedEffect(task.remindAtMillis) {
         remindTimeText = TimeUtils.formatDateTime(task.remindAtMillis, timezone)
@@ -256,12 +278,20 @@ fun TaskDetailScreen(
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     if (task.status == TaskStatus.TODO) {
-                        ObsidianGlassCircleButton(
-                            icon = Icons.Default.PlayArrow,
-                            contentDescription = "进入单步引导",
-                            tint = tokens.accentBlue,
-                            onClick = { onStartStepGuide(task.id) }
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .bounceClick(onClick = { onStartStepGuide(task.id) })
+                                .auroraSquircleTileSurface(
+                                    cornerRadius = 11.dp,
+                                    tokens = tokens,
+                                    elevation = if (tokens.isDark) 8.dp else 10.dp,
+                                    geminiNeonBorder = true
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            GeminiFourPointStarIcon(size = 24.dp)
+                        }
                     }
                     ObsidianGlassCircleButton(
                         icon = Icons.Default.Save,
@@ -711,10 +741,17 @@ fun TaskDetailScreen(
                             )
                         }
 
-                        ObsidianTextField(
-                            value = remindTimeText,
-                            onValueChange = { remindTimeText = it },
+                        ObsidianDateTimeDropdownField(
                             label = "提醒时间",
+                            value = remindTimeText,
+                            placeholder = "点击选择提醒日期与时间",
+                            timezone = timezone,
+                            expanded = expandedTimePicker == "remind",
+                            allowClear = false,
+                            onToggleExpand = {
+                                expandedTimePicker = if (expandedTimePicker == "remind") null else "remind"
+                            },
+                            onSelectDateTime = { remindTimeText = it },
                             modifier = Modifier.fillMaxWidth()
                         )
 
@@ -807,10 +844,17 @@ fun TaskDetailScreen(
                             }
                         }
 
-                        ObsidianTextField(
-                            value = dueTimeText,
-                            onValueChange = { dueTimeText = it },
+                        ObsidianDateTimeDropdownField(
                             label = "硬截止时间（选填）",
+                            value = dueTimeText,
+                            placeholder = "点击选择硬截止日期与时间",
+                            timezone = timezone,
+                            expanded = expandedTimePicker == "due",
+                            allowClear = true,
+                            onToggleExpand = {
+                                expandedTimePicker = if (expandedTimePicker == "due") null else "due"
+                            },
+                            onSelectDateTime = { dueTimeText = it },
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
@@ -1197,6 +1241,390 @@ private fun DetailQuickPill(
                 maxLines = 1,
                 softWrap = false
             )
+        }
+    }
+}
+
+/**
+ * 与 ObsidianTextField / ObsidianCard 视觉完全统一的内联下拉日期时间选择器：
+ * - 收起态：与黑曜/冰瓷输入框一致的圆角玻璃框 + 旋转箭头（选填项支持一键清空）
+ * - 展开态：直接卡片内展开迷你月历 + 快捷时刻 + 小时/分钟胶囊条，无系统原生弹窗割裂感
+ */
+@Composable
+private fun ObsidianDateTimeDropdownField(
+    label: String,
+    value: String,
+    placeholder: String,
+    timezone: String,
+    expanded: Boolean,
+    allowClear: Boolean,
+    onToggleExpand: () -> Unit,
+    onSelectDateTime: (String) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalTaskBrainTokens.current
+    val zone = remember(timezone) { TimeUtils.safeZoneId(timezone) }
+    val today = remember(zone) { LocalDate.now(zone) }
+    val parsedDateTime = remember(value, timezone) {
+        val millis = TimeUtils.parseDateTimeMillis(value, timezone)
+        if (millis != null) {
+            Instant.ofEpochMilli(millis).atZone(zone).toLocalDateTime()
+        } else {
+            LocalDateTime.now(zone).withSecond(0).withNano(0)
+        }
+    }
+    var visibleMonth by remember(parsedDateTime.year, parsedDateTime.monthValue) {
+        mutableStateOf(YearMonth.of(parsedDateTime.year, parsedDateTime.monthValue))
+    }
+    val monthFormatter = remember { DateTimeFormatter.ofPattern("yyyy年M月", Locale.CHINA) }
+    val arrowRotation by animateFloatAsState(
+        targetValue = if (expanded) 180f else 0f,
+        animationSpec = tween(durationMillis = 180),
+        label = "dateDropdownArrow"
+    )
+
+    fun emitDateTime(date: LocalDate, hour: Int, minute: Int) {
+        val zdt = LocalDateTime.of(date.year, date.monthValue, date.dayOfMonth, hour, minute).atZone(zone)
+        onSelectDateTime(TimeUtils.formatDateTime(zdt.toInstant().toEpochMilli(), timezone))
+    }
+
+    val shape = RoundedCornerShape(16.dp)
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.54f else 0.72f))
+            .border(
+                width = if (expanded) 1.dp else 0.75.dp,
+                color = if (expanded) tokens.accentBlue.copy(alpha = 0.65f) else tokens.rimBorder.copy(alpha = 0.80f),
+                shape = shape
+            )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(onClick = onToggleExpand)
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                    color = if (expanded) tokens.accentBlue else tokens.textSecondary
+                )
+                Text(
+                    text = value.ifBlank { placeholder },
+                    style = MaterialTheme.typography.bodyLarge.copy(
+                        fontSize = 16.sp,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    fontWeight = if (value.isNotBlank()) FontWeight.Medium else FontWeight.Normal,
+                    color = if (value.isNotBlank()) tokens.textPrimary else tokens.textMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (allowClear && value.isNotBlank()) {
+                Box(
+                    modifier = Modifier
+                        .size(28.dp)
+                        .clip(CircleShape)
+                        .clickable { onSelectDateTime("") },
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "清空时间",
+                        tint = tokens.textMuted,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(4.dp))
+            }
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = if (expanded) "收起日期选择" else "展开日期选择",
+                tint = if (expanded) tokens.accentBlue else tokens.textSecondary,
+                modifier = Modifier
+                    .size(20.dp)
+                    .rotate(arrowRotation)
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically(tween(200)) + fadeIn(tween(160)),
+            exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
+        ) {
+            val hourListState = rememberLazyListState()
+            val minuteOptions = remember { listOf(0, 5, 10, 15, 20, 25, 30, 35, 40, 45, 50, 55) }
+            val minuteListState = rememberLazyListState()
+            LaunchedEffect(expanded) {
+                if (expanded) {
+                    hourListState.scrollToItem((parsedDateTime.hour - 2).coerceAtLeast(0))
+                    val nearestMinIdx = (parsedDateTime.minute / 5).coerceIn(0, minuteOptions.lastIndex)
+                    minuteListState.scrollToItem((nearestMinIdx - 2).coerceAtLeast(0))
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 12.dp, end = 12.dp, bottom = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                HorizontalDivider(color = tokens.rimBorder.copy(alpha = 0.55f), thickness = 0.6.dp)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        IconButton(
+                            onClick = { visibleMonth = visibleMonth.minusMonths(1) },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Rounded.ChevronLeft, "上月", tint = tokens.textSecondary, modifier = Modifier.size(18.dp))
+                        }
+                        Text(
+                            text = visibleMonth.format(monthFormatter),
+                            style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.SemiBold,
+                            color = tokens.textPrimary
+                        )
+                        IconButton(
+                            onClick = { visibleMonth = visibleMonth.plusMonths(1) },
+                            modifier = Modifier.size(30.dp)
+                        ) {
+                            Icon(Icons.Rounded.ChevronRight, "下月", tint = tokens.textSecondary, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.20f else 0.12f))
+                            .clickable {
+                                visibleMonth = YearMonth.from(today)
+                                emitDateTime(today, parsedDateTime.hour, parsedDateTime.minute)
+                            }
+                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = "今天",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tokens.accentBlue
+                        )
+                    }
+                }
+
+                Row(modifier = Modifier.fillMaxWidth()) {
+                    listOf("一", "二", "三", "四", "五", "六", "日").forEach { w ->
+                        Text(
+                            text = w,
+                            modifier = Modifier.weight(1f),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = tokens.textMuted,
+                            textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                        )
+                    }
+                }
+
+                val firstOfMonth = visibleMonth.atDay(1)
+                val leadingBlanks = (firstOfMonth.dayOfWeek.value - 1).coerceIn(0, 6)
+                val daysInMonth = visibleMonth.lengthOfMonth()
+                val rows = (leadingBlanks + daysInMonth + 6) / 7
+                val selectedDate = parsedDateTime.toLocalDate()
+
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    for (row in 0 until rows) {
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            for (col in 0 until 7) {
+                                val dayNum = row * 7 + col - leadingBlanks + 1
+                                if (dayNum in 1..daysInMonth) {
+                                    val cellDate = visibleMonth.atDay(dayNum)
+                                    val isSelected = value.isNotBlank() && cellDate == selectedDate
+                                    val isToday = cellDate == today
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(34.dp)
+                                            .padding(horizontal = 2.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                            .then(
+                                                when {
+                                                    isSelected -> Modifier.background(tokens.accentBlue)
+                                                    isToday -> Modifier
+                                                        .background(tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.16f else 0.10f))
+                                                        .border(0.8.dp, tokens.accentBlue.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                                    else -> Modifier
+                                                }
+                                            )
+                                            .clickable {
+                                                emitDateTime(cellDate, parsedDateTime.hour, parsedDateTime.minute)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = dayNum.toString(),
+                                            style = MaterialTheme.typography.labelMedium.copy(
+                                                fontSize = 13.sp,
+                                                fontFeatureSettings = "tnum"
+                                            ),
+                                            fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Medium,
+                                            color = when {
+                                                isSelected -> tokens.onAccent
+                                                isToday -> tokens.accentBlue
+                                                else -> tokens.textPrimary
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    Spacer(modifier = Modifier.weight(1f).height(34.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = tokens.rimBorder.copy(alpha = 0.45f), thickness = 0.6.dp)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(9 to 0, 9 to 30, 14 to 0, 18 to 0, 20 to 0).forEach { (h, m) ->
+                        val active = value.isNotBlank() && parsedDateTime.hour == h && parsedDateTime.minute == m
+                        val labelText = "%02d:%02d".format(h, m)
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (active) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.24f else 0.15f)
+                                    else tokens.pillTrack.copy(alpha = if (tokens.isDark) 0.65f else 0.78f)
+                                )
+                                .border(
+                                    width = if (active) 0.9.dp else 0.5.dp,
+                                    color = if (active) tokens.accentBlue.copy(alpha = 0.6f) else tokens.rimBorder.copy(alpha = 0.55f),
+                                    shape = RoundedCornerShape(10.dp)
+                                )
+                                .clickable { emitDateTime(selectedDate, h, m) }
+                                .padding(vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = labelText,
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp, fontFeatureSettings = "tnum"),
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) tokens.accentBlue else tokens.textSecondary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "时",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.textMuted,
+                        modifier = Modifier.width(18.dp)
+                    )
+                    LazyRow(
+                        state = hourListState,
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items((0..23).toList()) { h ->
+                            val active = value.isNotBlank() && parsedDateTime.hour == h
+                            Box(
+                                modifier = Modifier
+                                    .width(38.dp)
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (active) tokens.accentBlue else tokens.pillTrack.copy(alpha = 0.60f))
+                                    .clickable { emitDateTime(selectedDate, h, parsedDateTime.minute) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "%02d".format(h),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, fontFeatureSettings = "tnum"),
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (active) tokens.onAccent else tokens.textPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = "分",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.textMuted,
+                        modifier = Modifier.width(18.dp)
+                    )
+                    LazyRow(
+                        state = minuteListState,
+                        modifier = Modifier.weight(1f),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(minuteOptions) { m ->
+                            val active = value.isNotBlank() && parsedDateTime.minute == m
+                            Box(
+                                modifier = Modifier
+                                    .width(38.dp)
+                                    .height(30.dp)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(if (active) tokens.accentBlue else tokens.pillTrack.copy(alpha = 0.60f))
+                                    .clickable { emitDateTime(selectedDate, parsedDateTime.hour, m) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "%02d".format(m),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp, fontFeatureSettings = "tnum"),
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (active) tokens.onAccent else tokens.textPrimary
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(tokens.accentBlue)
+                            .bounceClick(onClick = onToggleExpand)
+                            .padding(horizontal = 16.dp, vertical = 6.dp)
+                    ) {
+                        Text(
+                            text = "完成",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tokens.onAccent
+                        )
+                    }
+                }
+            }
         }
     }
 }
