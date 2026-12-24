@@ -1113,7 +1113,7 @@ fun MetallicSpotlightTaskCard(
     onActivateTempFocus: () -> Unit,
     onChangeTempFocusMinutes: (Int) -> Unit,
     onClearTempFocus: () -> Unit,
-    onSwipeNextTab: () -> Unit = {},
+    enableRightSwipe: Boolean = true,
     onLongClick: (() -> Unit)? = null,
     tagColorConfigs: Map<String, TagColorConfig> = emptyMap(),
     modifier: Modifier = Modifier
@@ -1185,7 +1185,6 @@ fun MetallicSpotlightTaskCard(
     var triggeredThresholdHaptic by remember(task.id) { mutableStateOf(false) }
     var rawDragX by remember(task.id) { mutableFloatStateOf(0f) }
     val latestOnDone by rememberUpdatedState(onDone)
-    val latestOnSwipeNextTab by rememberUpdatedState(onSwipeNextTab)
 
     Box(
         modifier = modifier
@@ -1224,61 +1223,60 @@ fun MetallicSpotlightTaskCard(
                     rotationZ = (swipeOffsetX.value / 130f).coerceIn(0f, 3.2f)
                     alpha = focusAlpha
                 }
-                .pointerInput(task.id, isSwipingDone) {
-                    detectHorizontalDragGestures(
-                        onDragStart = {
-                            rawDragX = 0f
-                            triggeredThresholdHaptic = false
-                        },
-                        onDragEnd = {
-                            val current = swipeOffsetX.value
-                            if (!isSwipingDone && current >= swipeThresholdPx) {
-                                isSwipingDone = true
-                                val fb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                                    HapticFeedbackConstants.CONFIRM
-                                } else {
-                                    HapticFeedbackConstants.LONG_PRESS
-                                }
-                                view.performHapticFeedback(fb)
-                                scope.launch {
-                                    swipeOffsetX.animateTo(560f, tween(200))
-                                    latestOnDone()
-                                }
-                            } else if (!isSwipingDone && rawDragX <= -85f) {
-                                scope.launch {
-                                    swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 520f))
-                                }
-                                latestOnSwipeNextTab()
-                            } else {
-                                scope.launch {
-                                    swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = 500f))
-                                }
-                            }
-                            rawDragX = 0f
-                        },
-                        onDragCancel = {
-                            rawDragX = 0f
-                            scope.launch {
-                                swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = 500f))
-                            }
-                        },
-                        onHorizontalDrag = { _, dragAmount ->
-                            if (!isSwipingDone) {
-                                rawDragX += dragAmount
-                                if (rawDragX > 0f) {
-                                    val next = rawDragX.coerceIn(0f, swipeThresholdPx * 1.45f)
-                                    scope.launch { swipeOffsetX.snapTo(next) }
-                                    if (next >= swipeThresholdPx && !triggeredThresholdHaptic) {
-                                        triggeredThresholdHaptic = true
-                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                .then(
+                    if (enableRightSwipe) {
+                        Modifier.pointerInput(task.id, isSwipingDone) {
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    rawDragX = 0f
+                                    triggeredThresholdHaptic = false
+                                },
+                                onDragEnd = {
+                                    val current = swipeOffsetX.value
+                                    if (!isSwipingDone && current >= swipeThresholdPx) {
+                                        isSwipingDone = true
+                                        val fb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                            HapticFeedbackConstants.CONFIRM
+                                        } else {
+                                            HapticFeedbackConstants.LONG_PRESS
+                                        }
+                                        view.performHapticFeedback(fb)
+                                        scope.launch {
+                                            swipeOffsetX.animateTo(560f, tween(200))
+                                            latestOnDone()
+                                        }
+                                    } else {
+                                        scope.launch {
+                                            swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = 500f))
+                                        }
                                     }
-                                } else if (swipeOffsetX.value != 0f) {
-                                    scope.launch { swipeOffsetX.snapTo(0f) }
+                                    rawDragX = 0f
+                                },
+                                onDragCancel = {
+                                    rawDragX = 0f
+                                    scope.launch {
+                                        swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = 500f))
+                                    }
+                                },
+                                onHorizontalDrag = { _, dragAmount ->
+                                    if (!isSwipingDone) {
+                                        rawDragX = (rawDragX + dragAmount).coerceAtLeast(0f)
+                                        if (rawDragX > 20f) {
+                                            val next = ((rawDragX - 20f) * 0.9f).coerceIn(0f, swipeThresholdPx * 1.45f)
+                                            scope.launch { swipeOffsetX.snapTo(next) }
+                                            if (next >= swipeThresholdPx && !triggeredThresholdHaptic) {
+                                                triggeredThresholdHaptic = true
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            }
+                                        } else if (swipeOffsetX.value != 0f) {
+                                            scope.launch { swipeOffsetX.snapTo(0f) }
+                                        }
+                                    }
                                 }
-                            }
+                            )
                         }
-                    )
-                }
+                    } else Modifier
+                )
                 .combinedClickable(
                     interactionSource = cardInteraction,
                     indication = null,
@@ -1734,7 +1732,7 @@ fun CustomizableTaskTicketCard(
     onLongPress: (() -> Unit)? = null,
     isTempFocus: Boolean = false,
     onKeycapDoubleTap: (() -> Unit)? = null,
-    onSwipeNextTab: () -> Unit = {},
+    enableRightSwipe: Boolean = true,
     tagColorConfigs: Map<String, TagColorConfig> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
@@ -1762,7 +1760,6 @@ fun CustomizableTaskTicketCard(
     val tearThresholdPx = with(density) { 88.dp.toPx() }
     var triggeredThresholdHaptic by remember(task.id, task.status) { mutableStateOf(false) }
     var rawDragX by remember(task.id, task.status) { mutableFloatStateOf(0f) }
-    val latestOnSwipeNextTab by rememberUpdatedState(onSwipeNextTab)
     val latestOnReopen by rememberUpdatedState(onReopen)
     val latestOnDelete by rememberUpdatedState(onDelete)
 
@@ -1915,24 +1912,20 @@ fun CustomizableTaskTicketCard(
                     alpha = tearAlpha.value * focusAlpha
                 }
                 .then(
-                    if (isTodo || isDone) {
-                        Modifier.pointerInput(task.id, task.status) {
+                    if ((isTodo && enableRightSwipe) || isDone) {
+                        Modifier.pointerInput(task.id, task.status, enableRightSwipe) {
                             detectHorizontalDragGestures(
                                 onDragStart = {
                                     rawDragX = 0f
                                     triggeredThresholdHaptic = false
                                 },
                                 onHorizontalDrag = { change, dragAmount ->
-                                    rawDragX = (rawDragX + dragAmount).coerceIn(
-                                        -tearThresholdPx * 1.5f,
-                                        tearThresholdPx * 1.6f
-                                    )
-                                    if (isTodo && rawDragX < 0f) {
-                                        // 待办卡片取消左滑加急，向左滑动直接交由松手切下一页 Tab
-                                        if (swipeOffsetX.value != 0f) {
-                                            scope.launch { swipeOffsetX.snapTo(0f) }
-                                        }
-                                    } else if (kotlin.math.abs(rawDragX) > 20f) {
+                                    rawDragX = if (isTodo) {
+                                        (rawDragX + dragAmount).coerceIn(0f, tearThresholdPx * 1.6f)
+                                    } else {
+                                        (rawDragX + dragAmount).coerceIn(-tearThresholdPx * 1.5f, tearThresholdPx * 1.6f)
+                                    }
+                                    if (kotlin.math.abs(rawDragX) > 22f) {
                                         change.consume()
                                         val visualX = rawDragX * 0.85f
                                         scope.launch { swipeOffsetX.snapTo(visualX) }
@@ -1940,15 +1933,13 @@ fun CustomizableTaskTicketCard(
                                             triggeredThresholdHaptic = true
                                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                         }
+                                    } else if (swipeOffsetX.value != 0f) {
+                                        scope.launch { swipeOffsetX.snapTo(0f) }
                                     }
                                 },
                                 onDragEnd = {
                                     when {
-                                        isTodo && swipeOffsetX.value >= tearThresholdPx -> triggerTearComplete()
-                                        isTodo && rawDragX <= -85f -> {
-                                            scope.launch { swipeOffsetX.animateTo(0f, spring(0.76f, 520f)) }
-                                            latestOnSwipeNextTab()
-                                        }
+                                        isTodo && enableRightSwipe && swipeOffsetX.value >= tearThresholdPx -> triggerTearComplete()
                                         isDone && swipeOffsetX.value >= tearThresholdPx -> triggerSwipeReopen()
                                         isDone && swipeOffsetX.value <= -tearThresholdPx -> triggerSwipeDelete()
                                         else -> scope.launch { swipeOffsetX.animateTo(0f, spring(0.75f, 500f)) }

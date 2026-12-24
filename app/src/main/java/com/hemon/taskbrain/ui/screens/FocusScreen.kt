@@ -1,10 +1,17 @@
 package com.hemon.taskbrain.ui.screens
 
 import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -65,9 +72,15 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -77,12 +90,16 @@ import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.zIndex
+import com.hemon.taskbrain.ui.theme.LocalAuroraAccentState
+import com.hemon.taskbrain.ui.theme.sampleAuroraHuePalette
 import com.hemon.taskbrain.data.local.SubStepEntity
 import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
@@ -549,6 +566,41 @@ fun FocusScreen(
                     ) {
                         Text("取消", color = tokens.textSecondary)
                     }
+                    if (selectedTab != FocusTab.DONE_AND_ARCHIVED) {
+                        Box(
+                            modifier = Modifier
+                                .bounceClick(enabled = selectedTaskIds.isNotEmpty()) {
+                                    val toComplete = selectedTaskIds.toList()
+                                    isSelectionMode = false
+                                    selectedTaskIds = emptySet()
+                                    toComplete.forEach { onMarkDone(it) }
+                                }
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(
+                                    if (selectedTaskIds.isNotEmpty()) tokens.semanticGreen
+                                    else tokens.surfaceSubtle
+                                )
+                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = "批量完成",
+                                    tint = if (selectedTaskIds.isNotEmpty()) Color.White else tokens.textMuted,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Text(
+                                    text = "完成",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (selectedTaskIds.isNotEmpty()) Color.White else tokens.textMuted
+                                )
+                            }
+                        }
+                    }
                     Box(
                         modifier = Modifier
                             .bounceClick(enabled = selectedTaskIds.isNotEmpty()) {
@@ -559,7 +611,7 @@ fun FocusScreen(
                                 if (selectedTaskIds.isNotEmpty()) tokens.semanticUrgent
                                 else tokens.surfaceSubtle
                             )
-                            .padding(horizontal = 14.dp, vertical = 8.dp)
+                            .padding(horizontal = 13.dp, vertical = 8.dp)
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
@@ -1027,20 +1079,12 @@ private fun ListSectionContent(
                 tabSpotlightItem?.task?.id == focusedTaskId || tabRemainingList.any { it.task.id == focusedTaskId }
             )
             val isAllTab = animatedTab == FocusTab.ALL_TODO
-            val swipeToNextTab: () -> Unit = {
-                val tabs = FocusTab.entries
-                val curIdx = selectedTab.ordinal
-                if (curIdx < tabs.lastIndex) {
-                    listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                    onClearFocus()
-                    onSelectTab(tabs[curIdx + 1])
-                }
-            }
+            val allowRightSwipeComplete = animatedTab == FocusTab.TODAY_AND_OVERDUE
+            val density = LocalDensity.current
+            val fallbackSwapPx = with(density) { 86.dp.toPx() }
             LazyColumn(
                 state = tabListState,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(tabSwipeModifier),
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     start = if (isAllTab) 20.dp else 18.dp,
                     end = if (isAllTab) 20.dp else 18.dp,
@@ -1144,8 +1188,10 @@ private fun ListSectionContent(
                 val isSpotFocused = !isSelectionMode && focusedTaskId == tabSpotlightItem.task.id
                 val isSpotTempFocus = isTempFocusActive && activeTempFocusItem?.task?.id == tabSpotlightItem.task.id
                 SelectableTaskWrapper(
+                    taskId = tabSpotlightItem.task.id,
                     isSelectionMode = isSelectionMode,
                     isSelected = tabSpotlightItem.task.id in selectedTaskIds,
+                    isOtherDragging = draggingTaskId != null && draggingTaskId != tabSpotlightItem.task.id,
                     onToggleSelect = { onToggleSelectTask(tabSpotlightItem.task.id) }
                 ) {
                     MetallicSpotlightTaskCard(
@@ -1172,7 +1218,7 @@ private fun ListSectionContent(
                         onActivateTempFocus = { onActivateTempFocus(tabSpotlightItem.task.id, null) },
                         onChangeTempFocusMinutes = { min -> onActivateTempFocus(tabSpotlightItem.task.id, min) },
                         onClearTempFocus = onClearTempFocus,
-                        onSwipeNextTab = swipeToNextTab,
+                        enableRightSwipe = allowRightSwipeComplete,
                         onLongClick = { onEnterMultiSelect(tabSpotlightItem.task.id) },
                         tagColorConfigs = settings.tagColorConfigs
                     )
@@ -1260,13 +1306,16 @@ private fun ListSectionContent(
                     else -> false
                 }
                 val isThisDragging = draggingTaskId == item.task.id
+                val isOtherDragging = draggingTaskId != null && !isThisDragging
                 SelectableTaskWrapper(
+                    taskId = item.task.id,
                     isSelectionMode = isSelectionMode,
                     isSelected = item.task.id in selectedTaskIds,
                     onToggleSelect = { onToggleSelectTask(item.task.id) },
                     enableDragReorder = canDragReorder,
                     isDragging = isThisDragging,
-                    dragOffsetY = if (isThisDragging) dragOffsetY else 0f,
+                    isOtherDragging = isOtherDragging,
+                    dragOffsetYProvider = { if (draggingTaskId == item.task.id) dragOffsetY else 0f },
                     onDragStart = {
                         draggingTaskId = item.task.id
                         dragOffsetY = 0f
@@ -1276,19 +1325,22 @@ private fun ListSectionContent(
                         if (draggingTaskId == item.task.id) {
                             dragOffsetY += deltaY
                             val currentIdx = localDragOrder.indexOf(item.task.id)
-                            val threshold = 170f
-                            if (currentIdx >= 0 && dragOffsetY > threshold && currentIdx < localDragOrder.lastIndex) {
+                            val visibleItem = tabListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == item.task.id }
+                            val stepPx = (visibleItem?.size?.toFloat() ?: fallbackSwapPx) * 0.72f
+                            if (currentIdx >= 0 && dragOffsetY > stepPx && currentIdx < localDragOrder.lastIndex) {
                                 localDragOrder = localDragOrder.toMutableList().also {
                                     val moved = it.removeAt(currentIdx)
                                     it.add(currentIdx + 1, moved)
                                 }
-                                dragOffsetY -= threshold
-                            } else if (currentIdx > 0 && dragOffsetY < -threshold) {
+                                dragOffsetY -= stepPx
+                                listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                            } else if (currentIdx > 0 && dragOffsetY < -stepPx) {
                                 localDragOrder = localDragOrder.toMutableList().also {
                                     val moved = it.removeAt(currentIdx)
                                     it.add(currentIdx - 1, moved)
                                 }
-                                dragOffsetY += threshold
+                                dragOffsetY += stepPx
+                                listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                             }
                         }
                     },
@@ -1296,7 +1348,7 @@ private fun ListSectionContent(
                         val finalOrder = localDragOrder
                         val idx = finalOrder.indexOf(item.task.id)
                         if (idx >= 0) {
-                            val aboveId = finalOrder.getOrNull(idx - 1) ?: spotlightItem?.task?.id
+                            val aboveId = finalOrder.getOrNull(idx - 1) ?: tabSpotlightItem?.task?.id
                             val belowId = finalOrder.getOrNull(idx + 1)
                             onReorderTask(item.task.id, aboveId, belowId)
                         }
@@ -1331,7 +1383,7 @@ private fun ListSectionContent(
                             if (isItemTempFocus) onClearTempFocus()
                             else onActivateTempFocus(item.task.id, null)
                         },
-                        onSwipeNextTab = swipeToNextTab,
+                        enableRightSwipe = allowRightSwipeComplete,
                         tagColorConfigs = settings.tagColorConfigs
                     )
                 }
@@ -1648,13 +1700,15 @@ private fun CalendarSectionContent(
  */
 @Composable
 private fun SelectableTaskWrapper(
+    taskId: Long,
     isSelectionMode: Boolean,
     isSelected: Boolean,
     onToggleSelect: () -> Unit,
     modifier: Modifier = Modifier,
     enableDragReorder: Boolean = false,
     isDragging: Boolean = false,
-    dragOffsetY: Float = 0f,
+    isOtherDragging: Boolean = false,
+    dragOffsetYProvider: () -> Float = { 0f },
     onDragStart: () -> Unit = {},
     onDragDelta: (Float) -> Unit = {},
     onDragEnd: () -> Unit = {},
@@ -1662,16 +1716,59 @@ private fun SelectableTaskWrapper(
     content: @Composable () -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
+    val auroraState = LocalAuroraAccentState.current
     val view = LocalView.current
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
+    val latestOnDragDelta by rememberUpdatedState(onDragDelta)
+    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
+    val latestOnDragCancel by rememberUpdatedState(onDragCancel)
+    val latestOnToggleSelect by rememberUpdatedState(onToggleSelect)
+
+    val liftScale by animateFloatAsState(
+        targetValue = when {
+            isDragging -> 1.038f
+            isOtherDragging -> 0.972f
+            else -> 1f
+        },
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 460f),
+        label = "dragLiftScale"
+    )
+    val dimAlpha by animateFloatAsState(
+        targetValue = if (isOtherDragging) 0.34f else 1f,
+        animationSpec = tween(durationMillis = 160),
+        label = "dragDimAlpha"
+    )
+    // 仅在拖拽中启用极光流光相位（纯绘制层驱动，零重组卡顿）
+    val flowPhaseState = if (isDragging) {
+        rememberInfiniteTransition(label = "dragAuroraFlow").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "dragAuroraPhase"
+        )
+    } else null
+
+    val blurModifier = if (isOtherDragging && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Modifier.blur(2.5.dp)
+    } else Modifier
+
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .zIndex(if (isDragging) 10f else 0f)
+            .zIndex(if (isDragging) 12f else 0f)
+            .then(blurModifier)
             .graphicsLayer {
-                translationY = dragOffsetY
-                scaleX = if (isDragging) 1.02f else 1f
-                scaleY = if (isDragging) 1.02f else 1f
-                alpha = if (isDragging) 0.94f else 1f
+                // 仅在渲染层读取位移，手指滑动全程零重组
+                translationY = dragOffsetYProvider()
+                scaleX = liftScale
+                scaleY = liftScale
+                alpha = dimAlpha
+                shadowElevation = if (isDragging) 24.dp.toPx() else 0f
+                shape = RoundedCornerShape(20.dp)
+                clip = false
             },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (isSelectionMode) 10.dp else 0.dp)
@@ -1700,7 +1797,52 @@ private fun SelectableTaskWrapper(
                 }
             }
         }
-        Box(modifier = Modifier.weight(1f)) {
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .then(
+                    if (isDragging) {
+                        Modifier.drawWithContent {
+                            drawContent()
+                            val aurora = auroraState.value
+                            val phase = flowPhaseState?.value ?: 0f
+                            val (c1, c2, c3) = sampleAuroraHuePalette(phase)
+                            val (_, _, c4) = sampleAuroraHuePalette((phase + 0.45f) % 1f)
+                            val r = 19.dp.toPx()
+                            val cr = CornerRadius(r, r)
+                            // 柔和外扩极光晕光 + 高亮极光流光边框（严格贴合圆角卡片不旋转变形）
+                            drawRoundRect(
+                                brush = Brush.sweepGradient(
+                                    colorStops = arrayOf(
+                                        0.00f to aurora.copy(alpha = 0.42f),
+                                        0.25f to c1.copy(alpha = 0.36f),
+                                        0.50f to c2.copy(alpha = 0.40f),
+                                        0.75f to c4.copy(alpha = 0.38f),
+                                        1.00f to aurora.copy(alpha = 0.42f)
+                                    ),
+                                    center = Offset(size.width * 0.5f, size.height * 0.5f)
+                                ),
+                                cornerRadius = cr,
+                                style = Stroke(width = 4.5.dp.toPx())
+                            )
+                            drawRoundRect(
+                                brush = Brush.sweepGradient(
+                                    colorStops = arrayOf(
+                                        0.00f to aurora.copy(alpha = 0.96f),
+                                        0.25f to c1.copy(alpha = 0.92f),
+                                        0.50f to c3.copy(alpha = 0.95f),
+                                        0.75f to c4.copy(alpha = 0.90f),
+                                        1.00f to aurora.copy(alpha = 0.96f)
+                                    ),
+                                    center = Offset(size.width * 0.5f, size.height * 0.5f)
+                                ),
+                                cornerRadius = cr,
+                                style = Stroke(width = 1.8.dp.toPx())
+                            )
+                        }
+                    } else Modifier
+                )
+        ) {
             content()
             // 多选模式下拦截整张卡片点击，单击直接切换选中态；再次长按拖拽可自由排序
             if (isSelectionMode) {
@@ -1710,22 +1852,22 @@ private fun SelectableTaskWrapper(
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
-                            onClick = onToggleSelect
+                            onClick = { latestOnToggleSelect() }
                         )
                         .then(
                             if (enableDragReorder) {
-                                Modifier.pointerInput(Unit) {
+                                Modifier.pointerInput(taskId, enableDragReorder) {
                                     detectDragGesturesAfterLongPress(
                                         onDragStart = {
                                             view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                            onDragStart()
+                                            latestOnDragStart()
                                         },
                                         onDrag = { change, dragAmount ->
                                             change.consume()
-                                            onDragDelta(dragAmount.y)
+                                            latestOnDragDelta(dragAmount.y)
                                         },
-                                        onDragEnd = onDragEnd,
-                                        onDragCancel = onDragCancel
+                                        onDragEnd = { latestOnDragEnd() },
+                                        onDragCancel = { latestOnDragCancel() }
                                     )
                                 }
                             } else Modifier
@@ -1735,7 +1877,7 @@ private fun SelectableTaskWrapper(
                     Icon(
                         imageVector = Icons.Default.DragHandle,
                         contentDescription = "长按拖拽排序",
-                        tint = if (isDragging) tokens.accentBlue else tokens.textMuted.copy(alpha = 0.65f),
+                        tint = if (isDragging) auroraState.value else tokens.textMuted.copy(alpha = 0.65f),
                         modifier = Modifier
                             .align(Alignment.CenterEnd)
                             .padding(end = 10.dp)
