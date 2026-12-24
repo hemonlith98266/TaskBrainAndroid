@@ -318,6 +318,7 @@ class NotificationHelper(private val context: Context) {
 
         val notification = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFF4F7CFF.toInt())
             .setContentTitle(contentTitle)
             .setContentText(firstLine)
             .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
@@ -332,9 +333,9 @@ class NotificationHelper(private val context: Context) {
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(false)
             .setContentIntent(openPendingIntent)
-            .addAction(0, "✅ 已完成", donePi)
-            .addAction(0, "⏰ +1小时", snooze1hPi)
-            .addAction(0, "☀️ 明早9:30", morningPi)
+            .addAction(0, "已完成", donePi)
+            .addAction(0, "+1小时", snooze1hPi)
+            .addAction(0, "明早9:30", morningPi)
             .build()
 
         runCatching {
@@ -359,7 +360,8 @@ class NotificationHelper(private val context: Context) {
 
         val notification = NotificationCompat.Builder(context, CHANNEL_INFO)
             .setSmallIcon(R.drawable.ic_notification)
-            .setContentTitle("✅ 已完成 · $taskTitle")
+            .setColor(0xFF4F7CFF.toInt())
+            .setContentTitle("已完成 · $taskTitle")
             .setContentText("已自动排好下一期：$nextText")
             .setOnlyAlertOnce(true)
             .setSilent(true)

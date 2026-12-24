@@ -4,7 +4,8 @@
     android:height="24dp"
     android:viewportWidth="24"
     android:viewportHeight="24">
+    <!-- 叮咚记 4 角星芒单色状态栏小图标（2dp 安全留白） -->
     <path
         android:fillColor="#FFFFFF"
-        android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM10,17l-5,-5 1.41,-1.41L10,14.17l7.59,-7.59L19,8l-9,9z" />
+        android:pathData="M12,2.2 C12.55,7.35 16.65,11.45 21.8,12 C16.65,12.55 12.55,16.65 12,21.8 C11.45,16.65 7.35,12.55 2.2,12 C7.35,11.45 11.45,7.35 12,2.2 Z" />
 </vector>
