@@ -97,6 +97,7 @@ import com.hemon.taskbrain.data.settings.CardPreset
 import com.hemon.taskbrain.data.settings.CardQuickAction
 import com.hemon.taskbrain.data.settings.ReminderSoundMode
 import com.hemon.taskbrain.data.settings.SettingsState
+import com.hemon.taskbrain.data.settings.TagCeramicPalette
 import com.hemon.taskbrain.data.settings.ThemeMode
 import com.hemon.taskbrain.ui.components.ObsidianCard
 import com.hemon.taskbrain.ui.components.ObsidianGlassCircleButton
@@ -148,7 +149,8 @@ fun SettingsScreen(
     onImportBackup: () -> Unit,
     onCheckAppUpdate: () -> Unit,
     onDownloadAndInstallUpdate: () -> Unit,
-    onUpdateGithubToken: (String) -> Unit
+    onUpdateGithubToken: (String) -> Unit,
+    onUpdateTagColorConfig: (String, Boolean, TagCeramicPalette) -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
     val context = LocalContext.current
@@ -251,6 +253,108 @@ fun SettingsScreen(
                                             color = if (selected) tokens.accentBlue else tokens.textPrimary,
                                             maxLines = 1,
                                             softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ==================== 分组 1.5：标签自动标色与配色 ====================
+                ObsidianCard(modifier = Modifier.fillMaxWidth()) {
+                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        CardGroupHeader(
+                            icon = Icons.Default.Tune,
+                            tint = tokens.accentBlue,
+                            title = "标签自动标色与配色",
+                            subtitle = "独立控制每个常用标签是否自动标色及柔和陶瓷色板"
+                        )
+                        settings.customTags.forEach { tag ->
+                            val cfg = settings.resolveTagColorConfig(tag)
+                            val previewColor = Color(if (tokens.isDark) cfg.palette.darkColorHex else cfg.palette.lightColorHex)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.52f else 0.72f))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(10.dp)
+                                                .clip(CircleShape)
+                                                .background(if (cfg.autoColor) previewColor else tokens.textMuted.copy(alpha = 0.45f))
+                                        )
+                                        Text(
+                                            text = tag,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = tokens.textPrimary
+                                        )
+                                        if (tag == "发邮件") {
+                                            Text(
+                                                text = "AI优先",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = previewColor
+                                            )
+                                        }
+                                    }
+                                    Switch(
+                                        checked = cfg.autoColor,
+                                        onCheckedChange = { enabled ->
+                                            onUpdateTagColorConfig(tag, enabled, cfg.palette)
+                                        },
+                                        colors = SwitchDefaults.colors(
+                                            checkedThumbColor = Color.White,
+                                            checkedTrackColor = previewColor
+                                        )
+                                    )
+                                }
+                                if (cfg.autoColor) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        TagCeramicPalette.entries.forEach { pal ->
+                                            val palColor = Color(if (tokens.isDark) pal.darkColorHex else pal.lightColorHex)
+                                            val selected = cfg.palette == pal
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(26.dp)
+                                                    .bounceClick {
+                                                        onUpdateTagColorConfig(tag, true, pal)
+                                                    }
+                                                    .clip(CircleShape)
+                                                    .background(palColor.copy(alpha = if (selected) 1f else 0.45f)),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (selected) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Check,
+                                                        contentDescription = pal.label,
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(14.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.weight(1f))
+                                        Text(
+                                            text = cfg.palette.label,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = previewColor
                                         )
                                     }
                                 }

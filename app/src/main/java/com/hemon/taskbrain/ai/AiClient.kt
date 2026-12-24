@@ -174,6 +174,59 @@ class AiClient {
         }
     }
 
+    /** 详情页 AI 智能重排结果（仅含首行动作 / 子步骤 / 备注，绝不覆盖时间、权重、周期或标签） */
+    data class ReplanDraftResult(
+        val nextAction: String,
+        val subSteps: List<String>,
+        val notes: String
+    )
+
+    /**
+     * Prompt C：详情页修改标题后的 AI 智能重排
+     */
+    suspend fun replanTaskContent(
+        settings: SettingsState,
+        oldTitle: String,
+        newTitle: String,
+        oldNextAction: String,
+        oldNotes: String,
+        completedSteps: List<String>,
+        pendingSteps: List<String>
+    ): Result<ReplanDraftResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            validateSettings(settings)
+            val raw = executeChatCompletion(
+                settings = settings,
+                systemPrompt = AiPromptBuilder.buildReplanSystemPrompt(),
+                userText = AiPromptBuilder.buildReplanUserPrompt(
+                    oldTitle = oldTitle,
+                    newTitle = newTitle,
+                    oldNextAction = oldNextAction,
+                    oldNotes = oldNotes,
+                    completedSteps = completedSteps,
+                    pendingSteps = pendingSteps
+                ),
+                imageDataUrls = emptyList(),
+                maxTokens = 512,
+                trackAsParseCall = false
+            )
+            val cleaned = extractJsonObject(raw)
+            val obj = json.parseToJsonElement(cleaned).jsonObject
+            val nextAction = obj["next_action"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val notes = obj["notes"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+            val steps = obj["sub_steps"]?.jsonArray
+                ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
+                ?.filter { it.isNotEmpty() }
+                ?.take(6)
+                .orEmpty()
+            ReplanDraftResult(
+                nextAction = nextAction,
+                subSteps = steps,
+                notes = notes
+            )
+        }
+    }
+
     /**
      * 一键测试 API 连通性
      */

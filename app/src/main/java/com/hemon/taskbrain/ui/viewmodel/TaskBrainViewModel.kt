@@ -22,6 +22,7 @@ import com.hemon.taskbrain.data.settings.CardPreset
 import com.hemon.taskbrain.data.settings.CardQuickAction
 import com.hemon.taskbrain.data.settings.ReminderSoundMode
 import com.hemon.taskbrain.data.settings.SettingsState
+import com.hemon.taskbrain.data.settings.TagCeramicPalette
 import com.hemon.taskbrain.data.settings.ThemeMode
 import com.hemon.taskbrain.util.AppUpdateInfo
 import com.hemon.taskbrain.util.AppUpdateManager
@@ -206,6 +207,13 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
             }
             val suffix = if (cleaned > 0) "（已同步清理 $cleaned 条任务）" else ""
             emitToast("已移除标签 #$tag$suffix")
+        }
+    }
+
+    /** 更新标签的自动标色开关与陶瓷配色 */
+    fun updateTagColorConfig(tag: String, autoColor: Boolean, palette: TagCeramicPalette) {
+        viewModelScope.launch {
+            settingsRepo.updateTagColorConfig(tag, autoColor, palette)
         }
     }
 
@@ -837,13 +845,24 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
             val curSettings = settingsRepo.getCurrentSettings()
             val durationMin = (minutes ?: curSettings.tempFocusDefaultMinutes).coerceIn(5, 120)
             val untilMillis = System.currentTimeMillis() + durationMin * 60_000L
-            settingsRepo.setTempFocus(taskId, untilMillis)
+            val allTodosBefore = taskRepo.getAllTodoTasks()
+            val targetTask = allTodosBefore.firstOrNull { it.id == taskId }
+            val savedWeight = if (curSettings.tempFocusTaskId == taskId && curSettings.tempFocusSavedWeight != null) {
+                curSettings.tempFocusSavedWeight
+            } else {
+                targetTask?.weight
+            }
+            // 若此前已在专注另一个任务，先恢复原任务的权重分
+            if (curSettings.tempFocusTaskId != null && curSettings.tempFocusTaskId != taskId && curSettings.tempFocusSavedWeight != null) {
+                taskRepo.updateTaskWeight(curSettings.tempFocusTaskId, curSettings.tempFocusSavedWeight)
+            }
+            settingsRepo.setTempFocus(taskId, untilMillis, savedWeight)
             val updatedSettings = settingsRepo.getCurrentSettings()
             val todos = taskRepo.getAllTodoTasks()
             app.reminderScheduler.rescheduleAllTodo(todos, updatedSettings)
             _topSection.value = TopSection.LIST
             _selectedTab.value = FocusTab.TODAY_AND_OVERDUE
-            val title = todos.firstOrNull { it.id == taskId }?.title.orEmpty()
+            val title = targetTask?.title.orEmpty()
             val label = if (title.isNotBlank()) "「$title」" else "该任务"
             emitToast("此刻 $label · ${durationMin}m 后提醒")
         }
@@ -851,7 +870,13 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun clearTempFocus(showToast: Boolean = true) {
         viewModelScope.launch {
+            val cur = settingsRepo.getCurrentSettings()
+            val prevId = cur.tempFocusTaskId
+            val prevWeight = cur.tempFocusSavedWeight
             settingsRepo.clearTempFocus()
+            if (prevId != null && prevWeight != null) {
+                taskRepo.updateTaskWeight(prevId, prevWeight)
+            }
             app.reminderScheduler.cancelTempFocus()
             val cleared = settingsRepo.getCurrentSettings()
             app.reminderScheduler.rescheduleAllTodo(taskRepo.getAllTodoTasks(), cleared)
@@ -869,7 +894,11 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     private suspend fun clearTempFocusIfMatching(taskId: Long) {
         val cur = settingsRepo.getCurrentSettings()
         if (cur.tempFocusTaskId == taskId) {
+            val prevWeight = cur.tempFocusSavedWeight
             settingsRepo.clearTempFocus()
+            if (prevWeight != null) {
+                taskRepo.updateTaskWeight(taskId, prevWeight)
+            }
             app.reminderScheduler.cancelTempFocus()
             val cleared = settingsRepo.getCurrentSettings()
             app.reminderScheduler.rescheduleAllTodo(taskRepo.getAllTodoTasks(), cleared)
@@ -923,7 +952,8 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         remindTimeText: String,
         dueTimeText: String,
         tagsText: String,
-        recurrenceRule: String
+        recurrenceRule: String,
+        draftSubSteps: List<Pair<String, Boolean>>? = null
     ) {
         viewModelScope.launch {
             val tz = settingsRepo.getCurrentSettings().timezone
@@ -951,7 +981,45 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                 recurrenceRule = recurrenceRule,
                 timezone = tz
             )
+            if (draftSubSteps != null) {
+                taskRepo.replaceSubStepsForTask(taskId, draftSubSteps)
+            }
             emitToast("已保存并同步闹钟")
+        }
+    }
+
+    /** 详情页标题变更后的 AI 智能重排（仅返回草稿，绝不直接落库，绝不篡改时间/周期/权重/标签） */
+    suspend fun replanTaskDraft(
+        oldTitle: String,
+        newTitle: String,
+        oldNextAction: String,
+        oldNotes: String,
+        completedSteps: List<String>,
+        pendingSteps: List<String>
+    ): Result<com.hemon.taskbrain.ai.AiClient.ReplanDraftResult> {
+        val currentSettings = settingsRepo.getCurrentSettings()
+        return aiClient.replanTaskContent(
+            settings = currentSettings,
+            oldTitle = oldTitle,
+            newTitle = newTitle,
+            oldNextAction = oldNextAction,
+            oldNotes = oldNotes,
+            completedSteps = completedSteps,
+            pendingSteps = pendingSteps
+        )
+    }
+
+    /** 两段长按拖拽排序完成后的自动重算（遵循 B 规则：显式时间绝不覆盖） */
+    fun reorderTaskByNeighbors(taskId: Long, aboveId: Long?, belowId: Long?) {
+        viewModelScope.launch {
+            val all = tasks.value.map { it.task }
+            val above = aboveId?.let { id -> all.firstOrNull { it.id == id } }
+            val below = belowId?.let { id -> all.firstOrNull { it.id == id } }
+            val preservedExplicit = taskRepo.reorderTaskWithAutoRecalc(taskId, above, below)
+            emitToast(
+                if (preservedExplicit) "已调整顺序并重算权重（保留原定时间）"
+                else "已调整顺序，同步重算权重与建议提醒时间"
+            )
         }
     }
 

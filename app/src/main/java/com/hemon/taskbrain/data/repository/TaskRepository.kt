@@ -860,6 +860,86 @@ class TaskRepository(
         dao.deleteSubStepById(stepId)
     }
 
+    /** 仅更新任务权重分（不篡改提醒时间、硬截止时间与重复周期） */
+    suspend fun updateTaskWeight(taskId: Long, weight: Int) {
+        val existing = dao.getTaskById(taskId) ?: return
+        val clamped = weight.coerceIn(0, 100)
+        if (existing.weight == clamped) return
+        dao.updateTask(existing.copy(weight = clamped, updatedAtMillis = System.currentTimeMillis()))
+    }
+
+    /** 替换任务全部子步骤（保留用户选择留存的已完成项） */
+    suspend fun replaceSubStepsForTask(taskId: Long, steps: List<Pair<String, Boolean>>) {
+        database.withTransaction {
+            dao.deleteSubStepsForTask(taskId)
+            val entities = steps
+                .map { (content, isDone) -> content.trim() to isDone }
+                .filter { (content, _) -> content.isNotEmpty() }
+                .mapIndexed { idx, (content, isDone) ->
+                    SubStepEntity(
+                        taskId = taskId,
+                        content = content,
+                        isDone = isDone,
+                        sortOrder = idx
+                    )
+                }
+            if (entities.isNotEmpty()) {
+                dao.insertSubSteps(entities)
+            }
+        }
+    }
+
+    /**
+     * 两段长按拖拽排序后的自动重算（遵循 B 规则：显式时间绝不覆盖）：
+     * - 返回 true 表示任务含显式时间或硬截止，仅重算权重分
+     * - 返回 false 表示为 AI/弹性排期任务，同时重算权重分与建议提醒时间并同步闹钟
+     */
+    suspend fun reorderTaskWithAutoRecalc(
+        taskId: Long,
+        aboveTask: TaskEntity?,
+        belowTask: TaskEntity?
+    ): Boolean {
+        val existing = dao.getTaskById(taskId) ?: return true
+        val newWeight = when {
+            aboveTask != null && belowTask != null -> {
+                val mid = (aboveTask.weight + belowTask.weight) / 2
+                if (mid == belowTask.weight && aboveTask.weight > belowTask.weight) {
+                    (belowTask.weight + 1).coerceAtMost(aboveTask.weight)
+                } else mid
+            }
+            aboveTask == null && belowTask != null -> (belowTask.weight + 5).coerceAtMost(99)
+            aboveTask != null && belowTask == null -> (aboveTask.weight - 5).coerceAtLeast(15)
+            else -> existing.weight
+        }.coerceIn(0, 100)
+
+        val preserveExplicitTime = existing.isExplicitTime || existing.dueAtMillis != null
+        val newRemindMillis = if (preserveExplicitTime) {
+            existing.remindAtMillis
+        } else {
+            val now = System.currentTimeMillis()
+            val candidate = when {
+                aboveTask != null && belowTask != null -> (aboveTask.remindAtMillis + belowTask.remindAtMillis) / 2L
+                aboveTask == null && belowTask != null -> (belowTask.remindAtMillis - 15 * 60_000L).coerceAtLeast(now + 5 * 60_000L)
+                aboveTask != null && belowTask == null -> aboveTask.remindAtMillis + 30 * 60_000L
+                else -> existing.remindAtMillis
+            }
+            candidate.coerceAtLeast(now + 60_000L)
+        }
+
+        val remindChanged = !preserveExplicitTime && newRemindMillis != existing.remindAtMillis
+        val updated = existing.copy(
+            weight = newWeight,
+            remindAtMillis = newRemindMillis,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        dao.updateTask(updated)
+        if (remindChanged && updated.status == TaskStatus.TODO) {
+            notificationHelper.cancelNotification(taskId)
+            scheduler.scheduleTask(taskId, newRemindMillis)
+        }
+        return preserveExplicitTime
+    }
+
     /** 导出全量本地数据为 JSON 字符串（不含 API Key） */
     suspend fun exportBackupJson(): String {
         val all = dao.getAllTasksWithSubSteps()

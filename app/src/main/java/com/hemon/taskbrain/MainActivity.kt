@@ -279,7 +279,8 @@ class MainActivity : ComponentActivity() {
                                 onSubmitCapture = viewModel::submitAiCapture,
                                 onCancelAnalyze = viewModel::cancelActiveAiParse,
                                 onDismissPickTime = viewModel::dismissPickTimeDialog,
-                                onApplyPickedTime = viewModel::applyPickedTime
+                                onApplyPickedTime = viewModel::applyPickedTime,
+                                onReorderTask = viewModel::reorderTaskByNeighbors
                             )
                         }
 
@@ -295,6 +296,7 @@ class MainActivity : ComponentActivity() {
                                     viewModel.startStepGuide(id)
                                 },
                                 onSave = viewModel::updateTaskDetails,
+                                onReplanDraft = viewModel::replanTaskDraft,
                                 onToggleSubStep = viewModel::toggleSubStep,
                                 onAddSubStep = viewModel::addSubStep,
                                 onDeleteSubStep = viewModel::deleteSubStep,
@@ -338,7 +340,8 @@ class MainActivity : ComponentActivity() {
                                 },
                                 onCheckAppUpdate = viewModel::checkAppUpdate,
                                 onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
-                                onUpdateGithubToken = viewModel::updateGithubToken
+                                onUpdateGithubToken = viewModel::updateGithubToken,
+                                onUpdateTagColorConfig = viewModel::updateTagColorConfig
                             )
                         }
                     }

@@ -72,6 +72,14 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.view.HapticFeedbackConstants
+import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
+import androidx.compose.material.icons.filled.DragHandle
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.zIndex
 import com.hemon.taskbrain.data.local.SubStepEntity
 import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
@@ -157,7 +165,8 @@ fun FocusScreen(
     onSubmitCapture: () -> Unit,
     onCancelAnalyze: () -> Unit,
     onDismissPickTime: () -> Unit,
-    onApplyPickedTime: (Long, String) -> Unit
+    onApplyPickedTime: (Long, String) -> Unit,
+    onReorderTask: (Long, Long?, Long?) -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
     var liveNowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -378,7 +387,8 @@ fun FocusScreen(
                                 onDeleteTask = { id ->
                                     if (focusedTaskId == id) focusedTaskId = null
                                     onDeleteTask(id)
-                                }
+                                },
+                                onReorderTask = onReorderTask
                             )
                         }
 
@@ -451,12 +461,20 @@ fun FocusScreen(
                             color = tokens.textPrimary
                         )
                     }
-                    Text(
-                        text = "已选 ${selectedTaskIds.size} 项",
-                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                        color = tokens.textSecondary,
-                        modifier = Modifier.weight(1f)
-                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "已选 ${selectedTaskIds.size} 项",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            color = tokens.textPrimary
+                        )
+                        if (selectedTab != FocusTab.DONE_AND_ARCHIVED) {
+                            Text(
+                                text = "再长按拖拽可排序",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = tokens.textMuted
+                            )
+                        }
+                    }
                     TextButton(
                         onClick = {
                             isSelectionMode = false
@@ -663,11 +681,22 @@ private fun ListSectionContent(
     onActivateTempFocus: (Long, Int?) -> Unit,
     onClearTempFocus: () -> Unit,
     onReopenTask: (Long) -> Unit,
-    onDeleteTask: (Long) -> Unit
+    onDeleteTask: (Long) -> Unit,
+    onReorderTask: (Long, Long?, Long?) -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
     val listState = rememberLazyListState()
     val query = searchQuery.trim().lowercase()
+    var draggingTaskId by remember { mutableStateOf<Long?>(null) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var localDragOrder by remember { mutableStateOf<List<Long>>(emptyList()) }
+    LaunchedEffect(isSelectionMode) {
+        if (!isSelectionMode) {
+            draggingTaskId = null
+            dragOffsetY = 0f
+            localDragOrder = emptyList()
+        }
+    }
 
     val baseFiltered = remember(allTasks, selectedTag, query) {
         allTasks.filter { item ->
@@ -986,7 +1015,8 @@ private fun ListSectionContent(
                         onActivateTempFocus = { onActivateTempFocus(spotlightItem.task.id, null) },
                         onChangeTempFocusMinutes = { min -> onActivateTempFocus(spotlightItem.task.id, min) },
                         onClearTempFocus = onClearTempFocus,
-                        onLongClick = { onEnterMultiSelect(spotlightItem.task.id) }
+                        onLongClick = { onEnterMultiSelect(spotlightItem.task.id) },
+                        tagColorConfigs = settings.tagColorConfigs
                     )
                 }
             }
@@ -1032,17 +1062,74 @@ private fun ListSectionContent(
                 }
             }
         } else {
-            items(remainingTicketList, key = { it.task.id }) { item ->
+            val orderedTicketList = if (isSelectionMode && localDragOrder.isNotEmpty()) {
+                val map = remainingTicketList.associateBy { it.task.id }
+                val fromOrder = localDragOrder.mapNotNull { map[it] }
+                val missing = remainingTicketList.filter { it.task.id !in localDragOrder }
+                fromOrder + missing
+            } else {
+                remainingTicketList
+            }
+            val canDragReorder = isSelectionMode && selectedTab != FocusTab.DONE_AND_ARCHIVED && orderedTicketList.size > 1
+
+            items(orderedTicketList, key = { it.task.id }) { item ->
                 val isItemFocused = !isSelectionMode && focusedTaskId == item.task.id
+                val isItemTempFocus = isTempFocusActive && activeTempFocusItem?.task?.id == item.task.id
                 val isItemDimmed = if (isSelectionMode) false else when {
                     hasManualFocus -> !isItemFocused
                     isTempFocusActive -> true
                     else -> false
                 }
+                val isThisDragging = draggingTaskId == item.task.id
                 SelectableTaskWrapper(
                     isSelectionMode = isSelectionMode,
                     isSelected = item.task.id in selectedTaskIds,
-                    onToggleSelect = { onToggleSelectTask(item.task.id) }
+                    onToggleSelect = { onToggleSelectTask(item.task.id) },
+                    enableDragReorder = canDragReorder,
+                    isDragging = isThisDragging,
+                    dragOffsetY = if (isThisDragging) dragOffsetY else 0f,
+                    onDragStart = {
+                        draggingTaskId = item.task.id
+                        dragOffsetY = 0f
+                        localDragOrder = orderedTicketList.map { it.task.id }
+                    },
+                    onDragDelta = { deltaY ->
+                        if (draggingTaskId == item.task.id) {
+                            dragOffsetY += deltaY
+                            val currentIdx = localDragOrder.indexOf(item.task.id)
+                            val threshold = 170f
+                            if (currentIdx >= 0 && dragOffsetY > threshold && currentIdx < localDragOrder.lastIndex) {
+                                localDragOrder = localDragOrder.toMutableList().also {
+                                    val moved = it.removeAt(currentIdx)
+                                    it.add(currentIdx + 1, moved)
+                                }
+                                dragOffsetY -= threshold
+                            } else if (currentIdx > 0 && dragOffsetY < -threshold) {
+                                localDragOrder = localDragOrder.toMutableList().also {
+                                    val moved = it.removeAt(currentIdx)
+                                    it.add(currentIdx - 1, moved)
+                                }
+                                dragOffsetY += threshold
+                            }
+                        }
+                    },
+                    onDragEnd = {
+                        val finalOrder = localDragOrder
+                        val idx = finalOrder.indexOf(item.task.id)
+                        if (idx >= 0) {
+                            val aboveId = finalOrder.getOrNull(idx - 1) ?: spotlightItem?.task?.id
+                            val belowId = finalOrder.getOrNull(idx + 1)
+                            onReorderTask(item.task.id, aboveId, belowId)
+                        }
+                        draggingTaskId = null
+                        dragOffsetY = 0f
+                        localDragOrder = emptyList()
+                    },
+                    onDragCancel = {
+                        draggingTaskId = null
+                        dragOffsetY = 0f
+                        localDragOrder = emptyList()
+                    }
                 ) {
                     CustomizableTaskTicketCard(
                         item = item,
@@ -1059,7 +1146,13 @@ private fun ListSectionContent(
                         onToggleSubStep = onToggleSubStep,
                         onReopen = { onReopenTask(item.task.id) },
                         onDelete = { onDeleteTask(item.task.id) },
-                        onLongPress = { onEnterMultiSelect(item.task.id) }
+                        onLongPress = { onEnterMultiSelect(item.task.id) },
+                        isTempFocus = isItemTempFocus,
+                        onKeycapDoubleTap = {
+                            if (isItemTempFocus) onClearTempFocus()
+                            else onActivateTempFocus(item.task.id, null)
+                        },
+                        tagColorConfigs = settings.tagColorConfigs
                     )
                 }
             }
@@ -1316,8 +1409,10 @@ private fun CalendarSectionContent(
                 }
             }
         } else {
+            val activeCalTempFocusId = if (settings.hasActiveTempFocus(System.currentTimeMillis())) settings.tempFocusTaskId else null
             items(selectedDayTasks, key = { it.task.id }) { item ->
                 val isItemFocused = focusedTaskId == item.task.id
+                val isItemTempFocus = activeCalTempFocusId == item.task.id
                 CustomizableTaskTicketCard(
                     item = item,
                     timezone = settings.timezone,
@@ -1332,7 +1427,10 @@ private fun CalendarSectionContent(
                     onExecuteCustomAction = { action -> onExecuteCustomAction(item, action) },
                     onToggleSubStep = onToggleSubStep,
                     onReopen = { onReopenTask(item.task.id) },
-                    onDelete = { onDeleteTask(item.task.id) }
+                    onDelete = { onDeleteTask(item.task.id) },
+                    isTempFocus = isItemTempFocus,
+                    onKeycapDoubleTap = { onActivateTempFocus(item.task.id, null) },
+                    tagColorConfigs = settings.tagColorConfigs
                 )
             }
         }
@@ -1349,11 +1447,27 @@ private fun SelectableTaskWrapper(
     isSelected: Boolean,
     onToggleSelect: () -> Unit,
     modifier: Modifier = Modifier,
+    enableDragReorder: Boolean = false,
+    isDragging: Boolean = false,
+    dragOffsetY: Float = 0f,
+    onDragStart: () -> Unit = {},
+    onDragDelta: (Float) -> Unit = {},
+    onDragEnd: () -> Unit = {},
+    onDragCancel: () -> Unit = {},
     content: @Composable () -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
+    val view = LocalView.current
     Row(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .zIndex(if (isDragging) 10f else 0f)
+            .graphicsLayer {
+                translationY = dragOffsetY
+                scaleX = if (isDragging) 1.02f else 1f
+                scaleY = if (isDragging) 1.02f else 1f
+                alpha = if (isDragging) 0.94f else 1f
+            },
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(if (isSelectionMode) 10.dp else 0.dp)
     ) {
@@ -1383,7 +1497,7 @@ private fun SelectableTaskWrapper(
         }
         Box(modifier = Modifier.weight(1f)) {
             content()
-            // 多选模式下拦截整张卡片点击，单击直接切换选中态
+            // 多选模式下拦截整张卡片点击，单击直接切换选中态；再次长按拖拽可自由排序
             if (isSelectionMode) {
                 Box(
                     modifier = Modifier
@@ -1393,7 +1507,36 @@ private fun SelectableTaskWrapper(
                             indication = null,
                             onClick = onToggleSelect
                         )
+                        .then(
+                            if (enableDragReorder) {
+                                Modifier.pointerInput(Unit) {
+                                    detectDragGesturesAfterLongPress(
+                                        onDragStart = {
+                                            view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                            onDragStart()
+                                        },
+                                        onDrag = { change, dragAmount ->
+                                            change.consume()
+                                            onDragDelta(dragAmount.y)
+                                        },
+                                        onDragEnd = onDragEnd,
+                                        onDragCancel = onDragCancel
+                                    )
+                                }
+                            } else Modifier
+                        )
                 )
+                if (enableDragReorder) {
+                    Icon(
+                        imageVector = Icons.Default.DragHandle,
+                        contentDescription = "长按拖拽排序",
+                        tint = if (isDragging) tokens.accentBlue else tokens.textMuted.copy(alpha = 0.65f),
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .padding(end = 10.dp)
+                            .size(18.dp)
+                    )
+                }
             }
         }
     }

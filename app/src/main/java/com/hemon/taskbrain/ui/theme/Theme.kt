@@ -117,40 +117,41 @@ data class TaskBrainTokens(
 
 val DarkTaskBrainTokens = TaskBrainTokens(
     isDark = true,
-    bgCanvas = Color(0xFF06070A),
+    // 纯黑 OLED 舞台，顶部由 TaskBrainCanvas 绘制常驻 Gemini 动态极光
+    bgCanvas = Color(0xFF000000),
     bgCanvasBottom = Color(0xFF050608),
-    bgAmbientTop = Color(0xFF18223D),
+    bgAmbientTop = Color(0xFF1E3A8A),
     bgAmbientMid = Color(0xFF0E1324),
-    surfaceCard = Color(0xFF191B22),
-    surfaceCardStart = Color(0xFF1F222B),
-    surfaceCardEnd = Color(0xFF15171D),
-    surfaceCardElevated = Color(0xFF20232C),
-    surfaceSubtle = Color(0xFF262A36),
-    pillTrack = Color(0xFF12141B),
-    topSpecularHighlight = Color(0x1CFFFFFF),
-    rimBorder = Color(0x12FFFFFF),
-    rimBorderStrong = Color(0x22FFFFFF),
-    shadowAmbient = Color(0x88000000),
-    shadowContact = Color(0x66000000),
-    glassBgTop = Color(0xCC1E222E),
-    glassBgBottom = Color(0xDC12141C),
-    glassBg = Color(0xD4181B24),
-    glassVolumeTop = Color(0x1EFFFFFF),
-    glassVolumeBottom = Color(0x30000000),
-    glassFresnelTop = Color(0x78FFFFFF),
-    glassFresnelSide = Color(0x0EFFFFFF),
-    glassFresnelBottom = Color(0x38FFFFFF),
+    surfaceCard = Color(0xCC111319),
+    surfaceCardStart = Color(0xCC161922),
+    surfaceCardEnd = Color(0xE00B0D12),
+    surfaceCardElevated = Color(0xE6181B24),
+    surfaceSubtle = Color(0x99202430),
+    pillTrack = Color(0x9912141B),
+    topSpecularHighlight = Color(0x22FFFFFF),
+    rimBorder = Color(0x16FFFFFF),
+    rimBorderStrong = Color(0x28FFFFFF),
+    shadowAmbient = Color(0x44000000),
+    shadowContact = Color(0x28000000),
+    glassBgTop = Color(0x881A1E28),
+    glassBgBottom = Color(0xA6101218),
+    glassBg = Color(0x99141720),
+    glassVolumeTop = Color(0x1CFFFFFF),
+    glassVolumeBottom = Color(0x26000000),
+    glassFresnelTop = Color(0x56FFFFFF),
+    glassFresnelSide = Color(0x14FFFFFF),
+    glassFresnelBottom = Color(0x2CFFFFFF),
     glassActivePillTop = Color(0x32FFFFFF),
     glassActivePillBottom = Color(0x16FFFFFF),
-    glassBorderTop = Color(0x52FFFFFF),
-    glassBorderBottom = Color(0x1CFFFFFF),
-    textPrimary = Color(0xFFF4F6FA),
-    textSecondary = Color(0xFF8E95A5),
-    textMuted = Color(0xFF5D6475),
+    glassBorderTop = Color(0x42FFFFFF),
+    glassBorderBottom = Color(0x18FFFFFF),
+    textPrimary = Color(0xFFF6F7FA),
+    textSecondary = Color(0xFF949CAE),
+    textMuted = Color(0xFF636B7C),
     accentBlue = Color(0xFF62A0FF),
     onAccent = Color(0xFF041426),
     semanticIndigo = Color(0xFF6E7BF2),
-    semanticGreen = Color(0xFF4ADE80),
+    semanticGreen = Color(0xFF34D399),
     semanticWarning = Color(0xFFF29D4B),
     semanticUrgent = Color(0xFFF2635A),
     stampColor = Color(0xFFE04A42),
@@ -165,7 +166,7 @@ val DarkTaskBrainTokens = TaskBrainTokens(
     stubNormalFg = Color(0xFF68A4FF),
     stubDoneStart = Color(0xFF1E3328),
     stubDoneEnd = Color(0xFF14241C),
-    stubDoneFg = Color(0xFF4ADE80),
+    stubDoneFg = Color(0xFF34D399),
     stubArchivedStart = Color(0xFF252832),
     stubArchivedEnd = Color(0xFF1C1E26),
     stubArchivedFg = Color(0xFF8E95A5),
@@ -174,8 +175,8 @@ val DarkTaskBrainTokens = TaskBrainTokens(
     stubNormalBg = Color(0xFF1E283C),
     stubDoneBg = Color(0xFF1A2E23),
     stubArchivedBg = Color(0xFF232630),
-    perforationGapColor = Color(0xFF06070A),
-    perforationDropShadow = Color(0x42000000),
+    perforationGapColor = Color(0xFF000000),
+    perforationDropShadow = Color(0x36000000),
     hatchLineColor = Color(0x16FFFFFF)
 )
 
@@ -247,6 +248,37 @@ val LightTaskBrainTokens = TaskBrainTokens(
 )
 
 val LocalTaskBrainTokens = staticCompositionLocalOf { DarkTaskBrainTokens }
+
+/**
+ * 当前动态极光主色相，供右侧薄膜透光键帽与焦点卡克制流光同步映射
+ */
+val LocalAuroraAccentColor = staticCompositionLocalOf { Color(0xFF4F7CFF) }
+
+/**
+ * 22s 完整极光色相循环：钴蓝/靛蓝 → 紫罗兰/洋红 → 暖琥珀/鎏金 → 橄榄青绿 → 翡翠/青蓝
+ */
+fun sampleAuroraHuePalette(phase: Float): Triple<Color, Color, Color> {
+    val stops = listOf(
+        Triple(Color(0xFF1D4ED8), Color(0xFF4338CA), Color(0xFF2563EB)), // 钴蓝 / 靛蓝
+        Triple(Color(0xFF7C3AED), Color(0xFFBE185D), Color(0xFF9333EA)), // 紫罗兰 / 洋红
+        Triple(Color(0xFFD97706), Color(0xFFB45309), Color(0xFFF59E0B)), // 暖琥珀 / 鎏金
+        Triple(Color(0xFF4D7C0F), Color(0xFF0F766E), Color(0xFF65A30D)), // 橄榄青绿
+        Triple(Color(0xFF059669), Color(0xFF0284C7), Color(0xFF14B8A6))  // 翡翠 / 青蓝
+    )
+    val n = stops.size
+    val p = ((phase % 1f) + 1f) % 1f
+    val scaled = p * n
+    val idx = scaled.toInt().coerceIn(0, n - 1)
+    val next = (idx + 1) % n
+    val frac = scaled - idx
+    val a = stops[idx]
+    val b = stops[next]
+    return Triple(
+        androidx.compose.ui.graphics.lerp(a.first, b.first, frac),
+        androidx.compose.ui.graphics.lerp(a.second, b.second, frac),
+        androidx.compose.ui.graphics.lerp(a.third, b.third, frac)
+    )
+}
 
 fun weightShortLabel(weight: Int): String = when {
     weight >= 90 -> "死磕"

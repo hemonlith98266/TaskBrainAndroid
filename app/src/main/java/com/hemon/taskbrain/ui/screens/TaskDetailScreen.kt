@@ -75,9 +75,24 @@ import com.hemon.taskbrain.ui.theme.weightLevelLabel
 import com.hemon.taskbrain.util.TimeUtils
 import kotlin.math.roundToInt
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Undo
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.rememberCoroutineScope
+import com.hemon.taskbrain.ai.AiClient
+import kotlinx.coroutines.launch
+
+private data class ReplanUndoSnapshot(
+    val nextAction: String,
+    val notes: String,
+    val draftSubSteps: List<Pair<String, Boolean>>,
+    val hadDraftChanges: Boolean
+)
+
 /**
  * 界面 2：双主题任务详情与子步骤拆解页
- * 支持编辑标签、重复周期、一键进入全屏单步引导模式。
+ * 支持编辑标签、重复周期、AI 智能重排草稿、一键进入全屏单步引导模式。
  */
 @Composable
 fun TaskDetailScreen(
@@ -85,7 +100,15 @@ fun TaskDetailScreen(
     timezone: String,
     onBack: () -> Unit,
     onStartStepGuide: (Long) -> Unit,
-    onSave: (Long, String, String, String, Int, String, String, String, String) -> Unit,
+    onSave: (Long, String, String, String, Int, String, String, String, String, List<Pair<String, Boolean>>?) -> Unit,
+    onReplanDraft: suspend (
+        oldTitle: String,
+        newTitle: String,
+        oldNextAction: String,
+        oldNotes: String,
+        completedSteps: List<String>,
+        pendingSteps: List<String>
+    ) -> Result<AiClient.ReplanDraftResult>,
     onToggleSubStep: (SubStepEntity) -> Unit,
     onAddSubStep: (Long, String, Int) -> Unit,
     onDeleteSubStep: (Long) -> Unit,
@@ -133,11 +156,27 @@ fun TaskDetailScreen(
     var newStepText by remember { mutableStateOf("") }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
+    val scope = rememberCoroutineScope()
+    var draftSubSteps by remember(task.id) {
+        mutableStateOf(taskWithSubSteps.orderedSubSteps.map { it.content to it.isDone })
+    }
+    var hasDraftSubStepsChanges by remember(task.id) { mutableStateOf(false) }
+    var keepCompletedSteps by remember(task.id) { mutableStateOf(false) }
+    var isReplanning by remember(task.id) { mutableStateOf(false) }
+    var replanError by remember(task.id) { mutableStateOf<String?>(null) }
+    var dismissedReplanForTitle by remember(task.id) { mutableStateOf<String?>(null) }
+    var replanUndoSnapshot by remember(task.id) { mutableStateOf<ReplanUndoSnapshot?>(null) }
+
     LaunchedEffect(task.remindAtMillis) {
         remindTimeText = TimeUtils.formatDateTime(task.remindAtMillis, timezone)
     }
 
     val steps = taskWithSubSteps.orderedSubSteps
+    LaunchedEffect(steps, hasDraftSubStepsChanges) {
+        if (!hasDraftSubStepsChanges) {
+            draftSubSteps = steps.map { it.content to it.isDone }
+        }
+    }
     val currentWeight = weightSlider.roundToInt()
     val weightTint = tokens.weightAccent(currentWeight)
 
@@ -177,7 +216,7 @@ fun TaskDetailScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (task.status == TaskStatus.TODO) {
                         ObsidianGlassCircleButton(
-                            icon = Icons.Default.AutoAwesome,
+                            icon = Icons.Default.PlayArrow,
                             contentDescription = "进入单步引导",
                             tint = tokens.accentBlue,
                             onClick = { onStartStepGuide(task.id) }
@@ -188,7 +227,22 @@ fun TaskDetailScreen(
                         contentDescription = "保存",
                         tint = tokens.semanticGreen,
                         onClick = {
-                            onSave(task.id, title, nextAction, notes, currentWeight, remindTimeText, dueTimeText, tagsText, recurrence)
+                            onSave(
+                                task.id,
+                                title,
+                                nextAction,
+                                notes,
+                                currentWeight,
+                                remindTimeText,
+                                dueTimeText,
+                                tagsText,
+                                recurrence,
+                                if (hasDraftSubStepsChanges) draftSubSteps else null
+                            )
+                            if (hasDraftSubStepsChanges) {
+                                hasDraftSubStepsChanges = false
+                                replanUndoSnapshot = null
+                            }
                         }
                     )
                     ObsidianGlassCircleButton(
@@ -285,6 +339,204 @@ fun TaskDetailScreen(
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("核心信息", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
                         ObsidianTextField(title, { title = it }, "锁屏短标题", Modifier.fillMaxWidth())
+
+                        val trimmedTitle = title.trim()
+                        val titleChanged = trimmedTitle.isNotEmpty() && trimmedTitle != task.title.trim()
+                        val currentStepsPairs = if (hasDraftSubStepsChanges) draftSubSteps else steps.map { it.content to it.isDone }
+                        val completedCount = currentStepsPairs.count { it.second }
+                        val showReplanBanner = (titleChanged && dismissedReplanForTitle != trimmedTitle) || replanUndoSnapshot != null
+
+                        AnimatedVisibility(visible = showReplanBanner) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.14f else 0.08f),
+                                border = BorderStroke(0.75.dp, tokens.accentBlue.copy(alpha = 0.32f)),
+                                tonalElevation = 0.dp,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.AutoAwesome,
+                                            contentDescription = null,
+                                            tint = tokens.accentBlue,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Text(
+                                            text = if (replanUndoSnapshot != null && !titleChanged) {
+                                                "已应用 AI 重排草稿（保存后生效）"
+                                            } else {
+                                                "标题已变更 · 仅重排动作、子步骤与备注"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = tokens.textPrimary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+
+                                    Text(
+                                        text = "完整保留提醒时间、硬截止时间、重复周期、权重分与标签",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.textSecondary
+                                    )
+
+                                    if (replanError != null) {
+                                        Text(
+                                            text = replanError!!,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.semanticUrgent
+                                        )
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        if (completedCount > 0 && titleChanged) {
+                                            Surface(
+                                                modifier = Modifier.bounceClick { keepCompletedSteps = !keepCompletedSteps },
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = if (keepCompletedSteps) {
+                                                    tokens.semanticGreen.copy(alpha = if (tokens.isDark) 0.24f else 0.14f)
+                                                } else tokens.surfaceSubtle,
+                                                border = BorderStroke(
+                                                    0.75.dp,
+                                                    if (keepCompletedSteps) tokens.semanticGreen.copy(alpha = 0.5f) else tokens.rimBorder
+                                                ),
+                                                tonalElevation = 0.dp
+                                            ) {
+                                                Text(
+                                                    text = "保留已完成 ($completedCount)",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (keepCompletedSteps) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (keepCompletedSteps) tokens.semanticGreen else tokens.textSecondary,
+                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                                )
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.weight(1f))
+
+                                        replanUndoSnapshot?.let { snap ->
+                                            Surface(
+                                                modifier = Modifier.bounceClick {
+                                                    nextAction = snap.nextAction
+                                                    notes = snap.notes
+                                                    draftSubSteps = snap.draftSubSteps
+                                                    hasDraftSubStepsChanges = snap.hadDraftChanges
+                                                    replanUndoSnapshot = null
+                                                    replanError = null
+                                                },
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = tokens.surfaceSubtle,
+                                                border = BorderStroke(0.75.dp, tokens.rimBorderStrong),
+                                                tonalElevation = 0.dp
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Icon(Icons.Default.Undo, null, tint = tokens.textPrimary, modifier = Modifier.size(13.dp))
+                                                    Text("撤销重排", style = MaterialTheme.typography.labelSmall, color = tokens.textPrimary, fontWeight = FontWeight.SemiBold)
+                                                }
+                                            }
+                                        }
+
+                                        if (titleChanged && dismissedReplanForTitle != trimmedTitle) {
+                                            Text(
+                                                text = "忽略",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = tokens.textSecondary,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .clickable {
+                                                        dismissedReplanForTitle = trimmedTitle
+                                                        replanError = null
+                                                    }
+                                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                                            )
+
+                                            Surface(
+                                                modifier = Modifier.bounceClick(enabled = !isReplanning) {
+                                                    scope.launch {
+                                                        isReplanning = true
+                                                        replanError = null
+                                                        val snapshot = ReplanUndoSnapshot(
+                                                            nextAction = nextAction,
+                                                            notes = notes,
+                                                            draftSubSteps = currentStepsPairs,
+                                                            hadDraftChanges = hasDraftSubStepsChanges
+                                                        )
+                                                        val completedList = currentStepsPairs.filter { it.second }.map { it.first }
+                                                        val pendingList = currentStepsPairs.filter { !it.second }.map { it.first }
+                                                        onReplanDraft(
+                                                            task.title,
+                                                            trimmedTitle,
+                                                            nextAction,
+                                                            notes,
+                                                            completedList,
+                                                            pendingList
+                                                        ).fold(
+                                                            onSuccess = { res ->
+                                                                replanUndoSnapshot = snapshot
+                                                                nextAction = res.nextAction.ifBlank { nextAction }
+                                                                notes = res.notes.ifBlank { notes }
+                                                                val kept = if (keepCompletedSteps) {
+                                                                    currentStepsPairs.filter { it.second }
+                                                                } else emptyList()
+                                                                val newOnes = res.subSteps
+                                                                    .map { it.trim() }
+                                                                    .filter { it.isNotEmpty() }
+                                                                    .map { it to false }
+                                                                draftSubSteps = kept + newOnes
+                                                                hasDraftSubStepsChanges = true
+                                                            },
+                                                            onFailure = { err ->
+                                                                replanError = err.message ?: "重排失败，请检查网络或 API 配置"
+                                                            }
+                                                        )
+                                                        isReplanning = false
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = tokens.accentBlue,
+                                                tonalElevation = 0.dp
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                ) {
+                                                    if (isReplanning) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(12.dp),
+                                                            strokeWidth = 1.5.dp,
+                                                            color = tokens.onAccent
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = if (isReplanning) "重排中…" else "AI 智能重排",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = tokens.onAccent
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         ObsidianTextField(
                             value = nextAction,
                             onValueChange = { nextAction = it },
@@ -386,32 +638,68 @@ fun TaskDetailScreen(
                         ) {
                             Text("执行子步骤", style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
                             Text(
-                                text = "${steps.count { it.isDone }} / ${steps.size}",
+                                text = if (hasDraftSubStepsChanges) {
+                                    "${draftSubSteps.count { it.second }} / ${draftSubSteps.size}（草稿）"
+                                } else {
+                                    "${steps.count { it.isDone }} / ${steps.size}"
+                                },
                                 style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                 color = tokens.accentBlue
                             )
                         }
 
-                        steps.forEach { step ->
-                            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                                Checkbox(
-                                    checked = step.isDone,
-                                    onCheckedChange = { onToggleSubStep(step) },
-                                    colors = CheckboxDefaults.colors(
-                                        checkedColor = tokens.semanticGreen,
-                                        uncheckedColor = tokens.textMuted,
-                                        checkmarkColor = Color.White
+                        if (hasDraftSubStepsChanges) {
+                            draftSubSteps.forEachIndexed { idx, (content, isDone) ->
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                    Checkbox(
+                                        checked = isDone,
+                                        onCheckedChange = { checked ->
+                                            draftSubSteps = draftSubSteps.toMutableList().also {
+                                                it[idx] = content to checked
+                                            }
+                                        },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = tokens.semanticGreen,
+                                            uncheckedColor = tokens.textMuted,
+                                            checkmarkColor = Color.White
+                                        )
                                     )
-                                )
-                                Text(
-                                    text = step.content,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (step.isDone) tokens.textMuted else tokens.textPrimary,
-                                    textDecoration = if (step.isDone) TextDecoration.LineThrough else TextDecoration.None,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(onClick = { onDeleteSubStep(step.id) }) {
-                                    Icon(Icons.Default.DeleteOutline, "删除步骤", tint = tokens.textMuted, modifier = Modifier.size(18.dp))
+                                    Text(
+                                        text = content,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (isDone) tokens.textMuted else tokens.textPrimary,
+                                        textDecoration = if (isDone) TextDecoration.LineThrough else TextDecoration.None,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(onClick = {
+                                        draftSubSteps = draftSubSteps.toMutableList().also { it.removeAt(idx) }
+                                    }) {
+                                        Icon(Icons.Default.DeleteOutline, "删除步骤", tint = tokens.textMuted, modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            }
+                        } else {
+                            steps.forEach { step ->
+                                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                                    Checkbox(
+                                        checked = step.isDone,
+                                        onCheckedChange = { onToggleSubStep(step) },
+                                        colors = CheckboxDefaults.colors(
+                                            checkedColor = tokens.semanticGreen,
+                                            uncheckedColor = tokens.textMuted,
+                                            checkmarkColor = Color.White
+                                        )
+                                    )
+                                    Text(
+                                        text = step.content,
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        color = if (step.isDone) tokens.textMuted else tokens.textPrimary,
+                                        textDecoration = if (step.isDone) TextDecoration.LineThrough else TextDecoration.None,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    IconButton(onClick = { onDeleteSubStep(step.id) }) {
+                                        Icon(Icons.Default.DeleteOutline, "删除步骤", tint = tokens.textMuted, modifier = Modifier.size(18.dp))
+                                    }
                                 }
                             }
                         }
@@ -427,8 +715,13 @@ fun TaskDetailScreen(
                                 contentDescription = "添加步骤",
                                 tint = if (newStepText.isNotBlank()) tokens.accentBlue else tokens.textMuted,
                                 onClick = {
-                                    if (newStepText.isNotBlank()) {
-                                        onAddSubStep(task.id, newStepText, steps.size)
+                                    val clean = newStepText.trim()
+                                    if (clean.isNotEmpty()) {
+                                        if (hasDraftSubStepsChanges) {
+                                            draftSubSteps = draftSubSteps + (clean to false)
+                                        } else {
+                                            onAddSubStep(task.id, clean, steps.size)
+                                        }
                                         newStepText = ""
                                     }
                                 }
@@ -455,7 +748,22 @@ fun TaskDetailScreen(
 
                 Button(
                     onClick = {
-                        onSave(task.id, title, nextAction, notes, currentWeight, remindTimeText, dueTimeText, tagsText, recurrence)
+                        onSave(
+                            task.id,
+                            title,
+                            nextAction,
+                            notes,
+                            currentWeight,
+                            remindTimeText,
+                            dueTimeText,
+                            tagsText,
+                            recurrence,
+                            if (hasDraftSubStepsChanges) draftSubSteps else null
+                        )
+                        if (hasDraftSubStepsChanges) {
+                            hasDraftSubStepsChanges = false
+                            replanUndoSnapshot = null
+                        }
                     },
                     shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = tokens.accentBlue, contentColor = tokens.onAccent),

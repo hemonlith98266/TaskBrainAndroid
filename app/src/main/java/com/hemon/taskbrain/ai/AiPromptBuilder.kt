@@ -15,7 +15,7 @@ object AiPromptBuilder {
     /** 构建支持批量拆解、短序号查重、周期、受控标签库与工作日/周末节假日免打扰时段的 System Prompt */
     fun buildSystemPrompt(
         timezone: String,
-        preferredTags: List<String> = listOf("工作", "生活", "财务", "学习"),
+        preferredTags: List<String> = listOf("发邮件", "找人沟通", "电脑处理", "等回复", "外出办理", "生活随手"),
         quietHoursEnabled: Boolean = true,
         quietStartLabel: String = "23:00",
         quietEndLabel: String = "08:30",
@@ -24,7 +24,7 @@ object AiPromptBuilder {
     ): String {
         val tagConstraint = if (preferredTags.isNotEmpty()) {
             val joined = preferredTags.joinToString("、")
-            "严格从用户常用标签库【$joined】中选择最贴合的 1 个（最多不超过 1 个，不含 #）；严禁随意自造“门禁”“监控”“预算”“沟通”等零碎的一次性标签；若确实无匹配可返回空数组 []。"
+            "严格从用户常用标签库【$joined】中选择最贴合的 1 个（最多不超过 1 个，不含 #）；其中凡涉及发邮件/回邮件/抄送/发送附件给他人，**优先识别为「发邮件」**；严禁随意自造“门禁”“监控”“预算”等零碎的一次性标签；若确实无匹配可返回空数组 []。"
         } else {
             "仅在高度明确时给 1 个简短大类标签（不含 #），避免造出零碎的一次性标签。"
         }
@@ -86,7 +86,7 @@ object AiPromptBuilder {
       "next_action": "首行具体可执行动作（25字内）",
       "sub_steps": ["步骤1", "步骤2"],
       "notes": "金额、单号、联系人等关键背景",
-      "tags": ["工作"],
+      "tags": ["发邮件"],
       "recurrence": "NONE",
       "is_top_priority": false
     }
@@ -175,4 +175,39 @@ object AiPromptBuilder {
 
     fun buildMicroStepUserPrompt(taskTitle: String, currentStep: String): String =
         "任务标题：$taskTitle\n当前卡住的步骤：$currentStep"
+
+    /** Prompt C：详情页标题变更后的 AI 智能重排（仅更新首行可执行动作 + 执行子步骤 + 背景备注） */
+    fun buildReplanSystemPrompt(): String = """
+你是 TaskBrain 的任务重排助手。用户刚刚在详情页修改了任务标题，请基于**新标题**和原有上下文，重新梳理可执行动作、子步骤与关键备注。
+
+【硬性边界（绝对遵守）】
+1. 只允许输出合法纯 JSON 对象，严禁 Markdown 代码块标记或额外解释。
+2. 你**只能**输出以下三个字段，绝不要输出时间、权重、重复周期或标签字段（系统会原封不动保留用户已设定的时间/权重/标签）：
+{
+  "next_action": "不超过25字的首行具体可执行动作",
+  "sub_steps": ["步骤1（简洁动作）", "步骤2", "步骤3"],
+  "notes": "保留原有的有用背景（如金额/单号/联系人）并按新标题微调；若无则输出空字符串"
+}
+3. `sub_steps` 控制在 1–5 条，动词开头、立即可做；若用户选择保留已完成子步骤，请避免重复生成已完成的动作。
+""".trimIndent()
+
+    fun buildReplanUserPrompt(
+        oldTitle: String,
+        newTitle: String,
+        oldNextAction: String,
+        oldNotes: String,
+        completedSteps: List<String>,
+        pendingSteps: List<String>
+    ): String = buildString {
+        appendLine("原任务标题：$oldTitle")
+        appendLine("新任务标题：$newTitle")
+        if (oldNextAction.isNotBlank()) appendLine("原首行动作：$oldNextAction")
+        if (oldNotes.isNotBlank()) appendLine("原背景备注：$oldNotes")
+        if (completedSteps.isNotEmpty()) {
+            appendLine("已勾选完成的子步骤（系统将保留，请勿重复列出）：${completedSteps.joinToString("；")}")
+        }
+        if (pendingSteps.isNotEmpty()) {
+            appendLine("原未完成的子步骤（可按新标题替换重排）：${pendingSteps.joinToString("；")}")
+        }
+    }
 }

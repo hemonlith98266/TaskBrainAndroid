@@ -155,6 +155,34 @@ enum class AiProviderPreset(
 }
 
 /**
+ * 柔和陶瓷标签色板（支持每个标签独立开关自动标色与自定义配色）
+ */
+enum class TagCeramicPalette(
+    val id: String,
+    val label: String,
+    val darkColorHex: Long,
+    val lightColorHex: Long
+) {
+    CERAMIC_BLUE("ceramic_blue", "陶瓷蓝", 0xFF60A5FAL, 0xFF2563EBL),
+    AMBER("amber", "琥珀", 0xFFF2B35CL, 0xFFC26A14L),
+    EMERALD("emerald", "翠绿", 0xFF4ADE98L, 0xFF0E8252L),
+    CORAL("coral", "珊瑚", 0xFFF47F8BL, 0xFFC93D4FL),
+    INDIGO("indigo", "靛紫", 0xFF9EA2F8L, 0xFF5659C8L),
+    WARM_GRAY("warm_gray", "暖灰", 0xFFA2A8B4L, 0xFF5D6678L);
+
+    companion object {
+        fun fromId(id: String?): TagCeramicPalette =
+            entries.firstOrNull { it.id == id } ?: CERAMIC_BLUE
+    }
+}
+
+/** 单个标签的自动标色与配色配置 */
+data class TagColorConfig(
+    val autoColor: Boolean = true,
+    val palette: TagCeramicPalette = TagCeramicPalette.CERAMIC_BLUE
+)
+
+/**
  * 应用全部本地偏好配置快照
  */
 data class SettingsState(
@@ -178,13 +206,30 @@ data class SettingsState(
     val cardSlot3: CardQuickAction = CardQuickAction.SMART_SNOOZE,
     val tempFocusTaskId: Long? = null,
     val tempFocusUntilMillis: Long = 0L,
+    val tempFocusSavedWeight: Int? = null,
     val tempFocusDefaultMinutes: Int = 10,
     val customTags: List<String> = DEFAULT_CUSTOM_TAGS,
+    val tagColorConfigs: Map<String, TagColorConfig> = DEFAULT_TAG_COLOR_CONFIGS,
     val githubToken: String = ""
 ) {
     companion object {
-        val DEFAULT_CUSTOM_TAGS = listOf("工作", "生活", "财务", "学习")
+        val DEFAULT_CUSTOM_TAGS = listOf("发邮件", "找人沟通", "电脑处理", "等回复", "外出办理", "生活随手")
+
+        val DEFAULT_TAG_COLOR_CONFIGS: Map<String, TagColorConfig> = mapOf(
+            "发邮件" to TagColorConfig(autoColor = true, palette = TagCeramicPalette.CERAMIC_BLUE),
+            "找人沟通" to TagColorConfig(autoColor = true, palette = TagCeramicPalette.INDIGO),
+            "电脑处理" to TagColorConfig(autoColor = true, palette = TagCeramicPalette.EMERALD),
+            "等回复" to TagColorConfig(autoColor = true, palette = TagCeramicPalette.AMBER),
+            "外出办理" to TagColorConfig(autoColor = true, palette = TagCeramicPalette.CORAL),
+            "生活随手" to TagColorConfig(autoColor = true, palette = TagCeramicPalette.WARM_GRAY)
+        )
+
+        fun defaultConfigForTag(tag: String): TagColorConfig =
+            DEFAULT_TAG_COLOR_CONFIGS[tag] ?: TagColorConfig(autoColor = true, palette = TagCeramicPalette.WARM_GRAY)
     }
+
+    fun resolveTagColorConfig(tag: String): TagColorConfig =
+        tagColorConfigs[tag] ?: defaultConfigForTag(tag)
     val providerPreset: AiProviderPreset
         get() = AiProviderPreset.fromId(providerId)
 
@@ -246,8 +291,10 @@ class SettingsRepository(private val context: Context) {
         val CARD_SLOT_3 = stringPreferencesKey("card_slot_3")
         val TEMP_FOCUS_TASK_ID = longPreferencesKey("temp_focus_task_id")
         val TEMP_FOCUS_UNTIL_MILLIS = longPreferencesKey("temp_focus_until_millis")
+        val TEMP_FOCUS_SAVED_WEIGHT = intPreferencesKey("temp_focus_saved_weight")
         val TEMP_FOCUS_DEFAULT_MINUTES = intPreferencesKey("temp_focus_default_minutes")
         val CUSTOM_TAGS = stringPreferencesKey("custom_tags")
+        val TAG_COLOR_CONFIGS = stringPreferencesKey("tag_color_configs")
         val GITHUB_TOKEN = stringPreferencesKey("github_token")
     }
 
@@ -280,13 +327,38 @@ class SettingsRepository(private val context: Context) {
             cardSlot3 = CardQuickAction.fromId(prefs[Keys.CARD_SLOT_3], CardQuickAction.SMART_SNOOZE),
             tempFocusTaskId = rawFocusId.takeIf { it > 0L },
             tempFocusUntilMillis = prefs[Keys.TEMP_FOCUS_UNTIL_MILLIS] ?: 0L,
+            tempFocusSavedWeight = prefs[Keys.TEMP_FOCUS_SAVED_WEIGHT]?.takeIf { it in 0..100 },
             tempFocusDefaultMinutes = (prefs[Keys.TEMP_FOCUS_DEFAULT_MINUTES] ?: 10).coerceIn(5, 120),
             customTags = prefs[Keys.CUSTOM_TAGS]?.let { raw ->
                 raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
             } ?: SettingsState.DEFAULT_CUSTOM_TAGS,
+            tagColorConfigs = decodeTagColorConfigs(prefs[Keys.TAG_COLOR_CONFIGS]),
             githubToken = prefs[Keys.GITHUB_TOKEN] ?: ""
         )
     }
+
+    private fun decodeTagColorConfigs(raw: String?): Map<String, TagColorConfig> {
+        val result = LinkedHashMap<String, TagColorConfig>(SettingsState.DEFAULT_TAG_COLOR_CONFIGS)
+        if (raw.isNullOrBlank()) return result
+        raw.split("|").forEach { entry ->
+            val parts = entry.split(":")
+            if (parts.size >= 3) {
+                val tag = parts[0].trim()
+                val palette = TagCeramicPalette.fromId(parts[1].trim())
+                val autoColor = parts[2].trim().toBooleanStrictOrNull() ?: true
+                if (tag.isNotEmpty()) {
+                    result[tag] = TagColorConfig(autoColor = autoColor, palette = palette)
+                }
+            }
+        }
+        return result
+    }
+
+    private fun encodeTagColorConfigs(map: Map<String, TagColorConfig>): String =
+        map.entries.joinToString("|") { (tag, cfg) ->
+            val safeTag = tag.replace(":", "").replace("|", "").trim()
+            "$safeTag:${cfg.palette.id}:${cfg.autoColor}"
+        }
 
     suspend fun getCurrentSettings(): SettingsState = settingsFlow.first()
 
@@ -399,10 +471,15 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    suspend fun setTempFocus(taskId: Long, untilMillis: Long) {
+    suspend fun setTempFocus(taskId: Long, untilMillis: Long, savedWeight: Int? = null) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.TEMP_FOCUS_TASK_ID] = taskId
             prefs[Keys.TEMP_FOCUS_UNTIL_MILLIS] = untilMillis
+            if (savedWeight != null) {
+                prefs[Keys.TEMP_FOCUS_SAVED_WEIGHT] = savedWeight.coerceIn(0, 100)
+            } else {
+                prefs.remove(Keys.TEMP_FOCUS_SAVED_WEIGHT)
+            }
         }
     }
 
@@ -410,6 +487,18 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { prefs ->
             prefs.remove(Keys.TEMP_FOCUS_TASK_ID)
             prefs.remove(Keys.TEMP_FOCUS_UNTIL_MILLIS)
+            prefs.remove(Keys.TEMP_FOCUS_SAVED_WEIGHT)
+        }
+    }
+
+    /** 更新单个标签的自动标色开关与柔和陶瓷色板 */
+    suspend fun updateTagColorConfig(tag: String, autoColor: Boolean, palette: TagCeramicPalette) {
+        val clean = tag.trim().removePrefix("#")
+        if (clean.isEmpty()) return
+        context.settingsDataStore.edit { prefs ->
+            val current = decodeTagColorConfigs(prefs[Keys.TAG_COLOR_CONFIGS]).toMutableMap()
+            current[clean] = TagColorConfig(autoColor = autoColor, palette = palette)
+            prefs[Keys.TAG_COLOR_CONFIGS] = encodeTagColorConfigs(current)
         }
     }
 
