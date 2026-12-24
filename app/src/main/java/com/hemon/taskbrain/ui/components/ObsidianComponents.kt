@@ -329,6 +329,28 @@ fun Modifier.liquidGlassSurface(
  * - 深色：深邃黑曜玻璃体 + 极光动态折射内光与棱边；geminiNeonBorder = true 时在裁切前绘制外溢多层霓虹光晕
  * - 浅色：3D 饱满瓷白键帽（纯白内倒角 + 珠光冷白底 + 极光微染柔边）
  */
+private val GeminiRingColors = listOf(
+    Color(0xFF3186FF), // Google Blue
+    Color(0xFFEA4335), // Google Red
+    Color(0xFFFBBC05), // Google Yellow
+    Color(0xFF34A853)  // Google Green
+)
+
+private fun geminiRotatingSweepStops(phase: Float, alpha: Float): Array<Pair<Float, Color>> {
+    val n = GeminiRingColors.size
+    val p = ((phase % 1f) + 1f) % 1f
+    return Array(9) { i ->
+        val stop = i / 8f
+        val sample = ((stop - p) % 1f + 1f) % 1f
+        val scaled = sample * n
+        val idx = scaled.toInt().coerceIn(0, n - 1)
+        val next = (idx + 1) % n
+        val frac = scaled - idx
+        val c = lerp(GeminiRingColors[idx], GeminiRingColors[next], frac)
+        stop to c.copy(alpha = alpha)
+    }
+}
+
 fun Modifier.auroraSquircleTileSurface(
     cornerRadius: Dp,
     tokens: TaskBrainTokens,
@@ -338,6 +360,18 @@ fun Modifier.auroraSquircleTileSurface(
     auroraPhaseOffset: Float = 0f
 ): Modifier = composed {
     val phaseState = LocalAuroraPhaseState.current
+    val reduceMotion = rememberReduceMotion()
+    val geminiRingPhaseState = if (geminiNeonBorder && !reduceMotion) {
+        rememberInfiniteTransition(label = "geminiKeycapRing").animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 4200, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "geminiRingPhase"
+        )
+    } else null
     val shape = RoundedCornerShape(cornerRadius)
     this
         .shadow(
@@ -353,50 +387,42 @@ fun Modifier.auroraSquircleTileSurface(
             val c2 = grad[2]
             val r = cornerRadius.toPx()
             val cr = CornerRadius(r, r)
+            val ringPhase = geminiRingPhaseState?.value ?: 0f
             if (tokens.isDark) {
                 if (geminiNeonBorder) {
-                    // 1:1 复刻 Google I/O 深色 Gemini 键帽：纯黑底 + 左上丝滑蓝调漫射 + 左上亮蓝渐隐高光棱边
+                    // 纯黑曜石底 + 左上柔和钴蓝漫射 + 官方四色环绕流光边框（纯绘制层旋转，零重组）
                     drawRoundRect(color = Color(0xFF020308), cornerRadius = cr)
                     drawRoundRect(
                         brush = Brush.radialGradient(
                             colorStops = arrayOf(
-                                0.00f to Color(0xFF3B6EFF).copy(alpha = 0.56f),
-                                0.36f to Color(0xFF1D3E9E).copy(alpha = 0.32f),
-                                0.68f to Color(0xFF0A1430).copy(alpha = 0.10f),
+                                0.00f to Color(0xFF3B6EFF).copy(alpha = 0.44f),
+                                0.40f to Color(0xFF1D3E9E).copy(alpha = 0.22f),
+                                0.72f to Color(0xFF0A1430).copy(alpha = 0.08f),
                                 1.00f to Color.Transparent
                             ),
-                            center = Offset(size.width * 0.14f, size.height * 0.14f),
-                            radius = size.width * 0.92f
+                            center = Offset(size.width * 0.16f, size.height * 0.16f),
+                            radius = size.width * 0.88f
                         ),
                         cornerRadius = cr
                     )
-                    // 底部极隐约冷蓝反光
+                    val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                    // 外层柔和四色溢光晕
                     drawRoundRect(
-                        brush = Brush.radialGradient(
-                            colorStops = arrayOf(
-                                0.00f to Color(0xFF254AA8).copy(alpha = 0.22f),
-                                0.65f to Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.45f, size.height * 1.05f),
-                            radius = size.width * 0.72f
-                        ),
-                        cornerRadius = cr
-                    )
-                    // 左上清脆冷蓝白高光描边，向右下自然隐入纯黑
-                    drawRoundRect(
-                        brush = Brush.linearGradient(
-                            colorStops = arrayOf(
-                                0.00f to Color(0xFF93B8FF).copy(alpha = 0.92f),
-                                0.24f to Color(0xFF5B8DFF).copy(alpha = 0.62f),
-                                0.52f to Color(0xFF23428F).copy(alpha = 0.18f),
-                                0.76f to Color.Transparent,
-                                1.00f to Color.Transparent
-                            ),
-                            start = Offset(0f, 0f),
-                            end = Offset(size.width * 0.92f, size.height * 0.92f)
+                        brush = Brush.sweepGradient(
+                            colorStops = geminiRotatingSweepStops(ringPhase, alpha = 0.36f),
+                            center = center
                         ),
                         cornerRadius = cr,
-                        style = Stroke(width = 1.25.dp.toPx())
+                        style = Stroke(width = 3.dp.toPx())
+                    )
+                    // 主体四色旋转流光棱边
+                    drawRoundRect(
+                        brush = Brush.sweepGradient(
+                            colorStops = geminiRotatingSweepStops(ringPhase, alpha = 0.96f),
+                            center = center
+                        ),
+                        cornerRadius = cr,
+                        style = Stroke(width = 1.45.dp.toPx())
                     )
                 } else {
                     val strokePx = 1.1.dp.toPx()
@@ -493,20 +519,41 @@ fun Modifier.auroraSquircleTileSurface(
                     cornerRadius = CornerRadius((r - inset).coerceAtLeast(0f), (r - inset).coerceAtLeast(0f)),
                     style = Stroke(width = 1.4.dp.toPx())
                 )
-                // 外缘极光折射微棱边
-                drawRoundRect(
-                    brush = Brush.linearGradient(
-                        colorStops = arrayOf(
-                            0.00f to Color.White,
-                            0.46f to c0.copy(alpha = 0.24f),
-                            1.00f to c2.copy(alpha = 0.34f)
+                if (geminiNeonBorder) {
+                    val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                    // 浅色冰瓷键帽外缘：柔和四色流光微晕 + 清晰旋转四色棱边
+                    drawRoundRect(
+                        brush = Brush.sweepGradient(
+                            colorStops = geminiRotatingSweepStops(ringPhase, alpha = 0.22f),
+                            center = center
                         ),
-                        start = Offset(0f, 0f),
-                        end = Offset(size.width, size.height)
-                    ),
-                    cornerRadius = cr,
-                    style = Stroke(width = 0.95.dp.toPx())
-                )
+                        cornerRadius = cr,
+                        style = Stroke(width = 2.8.dp.toPx())
+                    )
+                    drawRoundRect(
+                        brush = Brush.sweepGradient(
+                            colorStops = geminiRotatingSweepStops(ringPhase, alpha = 0.88f),
+                            center = center
+                        ),
+                        cornerRadius = cr,
+                        style = Stroke(width = 1.45.dp.toPx())
+                    )
+                } else {
+                    // 外缘极光折射微棱边
+                    drawRoundRect(
+                        brush = Brush.linearGradient(
+                            colorStops = arrayOf(
+                                0.00f to Color.White,
+                                0.46f to c0.copy(alpha = 0.24f),
+                                1.00f to c2.copy(alpha = 0.34f)
+                            ),
+                            start = Offset(0f, 0f),
+                            end = Offset(size.width, size.height)
+                        ),
+                        cornerRadius = cr,
+                        style = Stroke(width = 0.95.dp.toPx())
+                    )
+                }
             }
         }
 }
