@@ -79,6 +79,35 @@ enum class CardQuickAction(
 }
 
 /**
+ * 「今日」界面任务卡左滑快捷动作（默认排到明天 09:30，可在设置页自定义；右滑固定移入完成）
+ */
+enum class TodayLeftSwipeAction(
+    val id: String,
+    val label: String,
+    val swipeHint: String,
+    val releaseHint: String,
+    val description: String,
+    val removesFromToday: Boolean
+) {
+    TOMORROW_930("TOMORROW_930", "排到明天", "左滑排到明天", "松手排到明早 9:30", "顺延至明天 09:30 并自动移出今日列表", true),
+    SMART_SNOOZE("SMART_SNOOZE", "智能顺延", "左滑智能顺延", "松手智能顺延", "上午→14:00 · 下午→20:00 · 晚间→明早9:30", false),
+    SNOOZE_1H("SNOOZE_1H", "延后 1 小时", "左滑延后 1 小时", "松手延后 +1h", "提醒时间向后顺延 1 小时", false),
+    SNOOZE_2H("SNOOZE_2H", "延后 2 小时", "左滑延后 2 小时", "松手延后 +2h", "提醒时间向后顺延 2 小时", false),
+    TONIGHT_20("TONIGHT_20", "今晚 20:00", "左滑今晚 20:00", "松手今晚 20:00", "顺延至今天 20:00（已过则明晚）", false),
+    WEEKEND("WEEKEND", "排到周末", "左滑排到周末", "松手排到周末", "顺延至本周六 10:00", true),
+    TEMP_FOCUS("TEMP_FOCUS", "临时置顶焦点", "左滑置顶焦点", "松手置顶焦点", "置顶为当前唯一专注焦点卡", false),
+    PIN_TODAY("PIN_TODAY", "置顶 / 取消置顶", "左滑切换置顶", "松手切换置顶", "锁定或取消锁定在列表顶部", false),
+    ARCHIVE("ARCHIVE", "直接归档", "左滑归档", "松手归档", "直接收纳至历史档案库", true),
+    DELETE("DELETE", "删除备忘", "左滑删除", "松手删除", "删除该条备忘（底部弹出撤销）", true),
+    DISABLED("DISABLED", "关闭左滑", "", "", "禁用今日卡片左滑手势，仅保留右滑完成", false);
+
+    companion object {
+        fun fromId(id: String?): TodayLeftSwipeAction =
+            entries.firstOrNull { it.id == id } ?: TOMORROW_930
+    }
+}
+
+/**
  * 3 套懒人一键票据卡片预设
  */
 enum class CardPreset(
@@ -213,6 +242,7 @@ data class SettingsState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val cardSlot2: CardQuickAction = CardQuickAction.SNOOZE_30M,
     val cardSlot3: CardQuickAction = CardQuickAction.SMART_SNOOZE,
+    val todayLeftSwipeAction: TodayLeftSwipeAction = TodayLeftSwipeAction.TOMORROW_930,
     val tempFocusTaskId: Long? = null,
     val tempFocusUntilMillis: Long = 0L,
     val tempFocusSavedWeight: Int? = null,
@@ -320,6 +350,7 @@ class SettingsRepository(private val context: Context) {
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val CARD_SLOT_2 = stringPreferencesKey("card_slot_2")
         val CARD_SLOT_3 = stringPreferencesKey("card_slot_3")
+        val TODAY_LEFT_SWIPE_ACTION = stringPreferencesKey("today_left_swipe_action")
         val TEMP_FOCUS_TASK_ID = longPreferencesKey("temp_focus_task_id")
         val TEMP_FOCUS_UNTIL_MILLIS = longPreferencesKey("temp_focus_until_millis")
         val TEMP_FOCUS_SAVED_WEIGHT = intPreferencesKey("temp_focus_saved_weight")
@@ -367,6 +398,7 @@ class SettingsRepository(private val context: Context) {
             themeMode = ThemeMode.fromId(prefs[Keys.THEME_MODE]),
             cardSlot2 = CardQuickAction.fromId(prefs[Keys.CARD_SLOT_2], CardQuickAction.SNOOZE_30M),
             cardSlot3 = CardQuickAction.fromId(prefs[Keys.CARD_SLOT_3], CardQuickAction.SMART_SNOOZE),
+            todayLeftSwipeAction = TodayLeftSwipeAction.fromId(prefs[Keys.TODAY_LEFT_SWIPE_ACTION]),
             tempFocusTaskId = rawFocusId.takeIf { it > 0L },
             tempFocusUntilMillis = prefs[Keys.TEMP_FOCUS_UNTIL_MILLIS] ?: 0L,
             tempFocusSavedWeight = prefs[Keys.TEMP_FOCUS_SAVED_WEIGHT]?.takeIf { it in 0..100 },
@@ -516,6 +548,12 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { prefs ->
             if (slotIndex == 2) prefs[Keys.CARD_SLOT_2] = action.id
             else if (slotIndex == 3) prefs[Keys.CARD_SLOT_3] = action.id
+        }
+    }
+
+    suspend fun setTodayLeftSwipeAction(action: TodayLeftSwipeAction) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.TODAY_LEFT_SWIPE_ACTION] = action.id
         }
     }
 

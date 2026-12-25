@@ -386,6 +386,7 @@ class MainActivity : ComponentActivity() {
             onOpenRescueMode = viewModel::openRescueMode,
             onMarkDone = viewModel::markDone,
             onExecuteCustomAction = viewModel::executeCardQuickAction,
+            onTodayLeftSwipe = viewModel::executeTodayLeftSwipe,
             onToggleSubStep = viewModel::toggleSubStep,
             onActivateTempFocus = viewModel::activateTempFocus,
             onClearTempFocus = { viewModel.clearTempFocus() },
@@ -470,7 +471,21 @@ class MainActivity : ComponentActivity() {
             timezone = timezone,
             onBack = onBack,
             onStartStepGuide = onStartStepGuide,
-            onSave = viewModel::updateTaskDetails,
+            onSave = { id, title, nextAction, notes, weight, remind, due, tags, recurrence, draftSteps, silent ->
+                viewModel.updateTaskDetails(
+                    taskId = id,
+                    title = title,
+                    nextAction = nextAction,
+                    notes = notes,
+                    weight = weight,
+                    remindTimeText = remind,
+                    dueTimeText = due,
+                    tagsText = tags,
+                    recurrenceRule = recurrence,
+                    draftSubSteps = draftSteps,
+                    silent = silent
+                )
+            },
             onReplanDraft = viewModel::replanTaskDraft,
             onToggleSubStep = viewModel::toggleSubStep,
             onAddSubStep = viewModel::addSubStep,
@@ -506,6 +521,7 @@ class MainActivity : ComponentActivity() {
             onBack = onBack,
             onSetThemeMode = viewModel::setThemeMode,
             onUpdateCardSlot = viewModel::updateCardSlot,
+            onSetTodayLeftSwipeAction = viewModel::setTodayLeftSwipeAction,
             onApplyCardPreset = viewModel::applyCardPreset,
             onSelectPreset = viewModel::selectProviderPreset,
             onSaveApiConfig = viewModel::saveApiConfig,

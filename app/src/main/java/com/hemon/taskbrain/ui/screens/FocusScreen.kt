@@ -135,6 +135,7 @@ import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
 import com.hemon.taskbrain.data.settings.CardQuickAction
 import com.hemon.taskbrain.data.settings.SettingsState
+import com.hemon.taskbrain.data.settings.TodayLeftSwipeAction
 import com.hemon.taskbrain.ui.components.AuroraReactiveIcon
 import com.hemon.taskbrain.ui.components.CustomizableTaskTicketCard
 import com.hemon.taskbrain.ui.components.LocalAuroraCardFocusBoost
@@ -200,6 +201,7 @@ fun FocusScreen(
     onOpenRescueMode: () -> Unit,
     onMarkDone: (Long) -> Unit,
     onExecuteCustomAction: (TaskWithSubSteps, CardQuickAction) -> Unit,
+    onTodayLeftSwipe: (TaskWithSubSteps, TodayLeftSwipeAction) -> Unit = { _, _ -> },
     onToggleSubStep: (SubStepEntity) -> Unit,
     onActivateTempFocus: (Long, Int?) -> Unit,
     onClearTempFocus: () -> Unit,
@@ -514,6 +516,7 @@ fun FocusScreen(
                             onMarkDone(id)
                         },
                         onExecuteCustomAction = onExecuteCustomAction,
+                        onTodayLeftSwipe = onTodayLeftSwipe,
                         onToggleSubStep = onToggleSubStep,
                         onActivateTempFocus = { id, mins ->
                             focusedTaskId = null
@@ -934,6 +937,7 @@ private fun ListSectionContent(
     onOpenTaskDetail: (Long) -> Unit,
     onMarkDone: (Long) -> Unit,
     onExecuteCustomAction: (TaskWithSubSteps, CardQuickAction) -> Unit,
+    onTodayLeftSwipe: (TaskWithSubSteps, TodayLeftSwipeAction) -> Unit,
     onToggleSubStep: (SubStepEntity) -> Unit,
     onActivateTempFocus: (Long, Int?) -> Unit,
     onClearTempFocus: () -> Unit,
@@ -1214,6 +1218,7 @@ private fun ListSectionContent(
                         onOpenTaskDetail = onOpenTaskDetail,
                         onMarkDone = onMarkDone,
                         onExecuteCustomAction = onExecuteCustomAction,
+                        onTodayLeftSwipe = onTodayLeftSwipe,
                         onToggleSubStep = onToggleSubStep,
                         onActivateTempFocus = onActivateTempFocus,
                         onClearTempFocus = onClearTempFocus,
@@ -1320,6 +1325,7 @@ private fun FocusTabTaskList(
     onOpenTaskDetail: (Long) -> Unit,
     onMarkDone: (Long) -> Unit,
     onExecuteCustomAction: (TaskWithSubSteps, CardQuickAction) -> Unit,
+    onTodayLeftSwipe: (TaskWithSubSteps, TodayLeftSwipeAction) -> Unit,
     onToggleSubStep: (SubStepEntity) -> Unit,
     onActivateTempFocus: (Long, Int?) -> Unit,
     onClearTempFocus: () -> Unit,
@@ -1585,6 +1591,13 @@ private fun FocusTabTaskList(
                         onChangeTempFocusMinutes = { min -> onActivateTempFocus(tabSpotlightItem.task.id, min) },
                         onClearTempFocus = onClearTempFocus,
                         enableRightSwipe = allowRightSwipeComplete,
+                        todayLeftSwipeAction = if (allowRightSwipeComplete) settings.todayLeftSwipeAction else TodayLeftSwipeAction.DISABLED,
+                        onTodayLeftSwipe = if (allowRightSwipeComplete) {
+                            {
+                                onClearFocus()
+                                onTodayLeftSwipe(tabSpotlightItem, settings.todayLeftSwipeAction)
+                            }
+                        } else null,
                         onLongClick = { onEnterMultiSelect(tabSpotlightItem.task.id) },
                         tagColorConfigs = settings.tagColorConfigs
                     )
@@ -1900,6 +1913,13 @@ private fun FocusTabTaskList(
                                 else onActivateTempFocus(item.task.id, null)
                             },
                             enableRightSwipe = allowRightSwipeComplete,
+                            todayLeftSwipeAction = if (allowRightSwipeComplete) settings.todayLeftSwipeAction else TodayLeftSwipeAction.DISABLED,
+                            onTodayLeftSwipe = if (allowRightSwipeComplete) {
+                                {
+                                    onClearFocus()
+                                    onTodayLeftSwipe(item, settings.todayLeftSwipeAction)
+                                }
+                            } else null,
                             tagColorConfigs = settings.tagColorConfigs,
                             nagIntervalMinutes = settings.nagIntervalMinutes,
                             quietHoursConfig = settings.quietHoursConfig

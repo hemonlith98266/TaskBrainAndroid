@@ -148,6 +148,17 @@ object TimeUtils {
     }
 
     /**
+     * 计算“明天 09:30”时间戳（严格落到次日 09:30，供今日界面左滑「排到明天」使用）
+     */
+    fun computeTomorrow930(zoneIdStr: String, nowMillis: Long = System.currentTimeMillis()): Long {
+        val zone = safeZoneId(zoneIdStr)
+        val tomorrow = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate().plusDays(1)
+        return ZonedDateTime.of(tomorrow, LocalTime.of(9, 30), zone)
+            .toInstant()
+            .toEpochMilli()
+    }
+
+    /**
      * 智能顺延：上午显示并落 下午 14:00；下午显示并落 今晚 20:00；20:00 后显示并落 明早 9:30
      */
     fun computeSmartSnooze(zoneIdStr: String, nowMillis: Long = System.currentTimeMillis()): Pair<String, Long> {

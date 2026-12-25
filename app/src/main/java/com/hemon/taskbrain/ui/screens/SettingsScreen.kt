@@ -113,6 +113,7 @@ import com.hemon.taskbrain.data.settings.ReminderSoundMode
 import com.hemon.taskbrain.data.settings.SettingsState
 import com.hemon.taskbrain.data.settings.TagCeramicPalette
 import com.hemon.taskbrain.data.settings.ThemeMode
+import com.hemon.taskbrain.data.settings.TodayLeftSwipeAction
 import com.hemon.taskbrain.ui.components.ObsidianCard
 import com.hemon.taskbrain.ui.components.ObsidianGlassCircleButton
 import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
@@ -143,6 +144,7 @@ fun SettingsScreen(
     onBack: () -> Unit,
     onSetThemeMode: (ThemeMode) -> Unit,
     onUpdateCardSlot: (Int, CardQuickAction) -> Unit,
+    onSetTodayLeftSwipeAction: (TodayLeftSwipeAction) -> Unit = {},
     onApplyCardPreset: (CardPreset) -> Unit,
     onSelectPreset: (AiProviderPreset) -> Unit,
     onSaveApiConfig: (String, String, String) -> Unit,
@@ -193,6 +195,7 @@ fun SettingsScreen(
 
     // 正在配置的槽位（2 或 3，null 表示关闭弹窗）
     var pickingSlotIndex by remember { mutableStateOf<Int?>(null) }
+    var pickingTodayLeftSwipe by remember { mutableStateOf(false) }
 
     var refreshTick by remember { mutableIntStateOf(0) }
     DisposableEffect(lifecycleOwner) {
@@ -397,9 +400,88 @@ fun SettingsScreen(
                 CollapsibleSettingsCard(
                     icon = Icons.Default.Tune,
                     tint = tokens.accentBlue,
-                    title = "任务卡片快捷按钮",
-                    subtitle = "当前：完成 · ${settings.cardSlot2.label} · ${settings.cardSlot3.label}"
+                    title = "任务卡片按钮与滑动手势",
+                    subtitle = "左滑：${settings.todayLeftSwipeAction.label} · 按钮：完成 / ${settings.cardSlot2.label} / ${settings.cardSlot3.label}"
                 ) {
+                        // 今日界面左右滑手势自定义区（右滑锁定完成，左滑可点选自定义）
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(16.dp),
+                            color = tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.7f else 0.9f),
+                            border = BorderStroke(0.8.dp, tokens.rimBorderStrong),
+                            tonalElevation = 0.dp
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "今日界面左右滑手势",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.textPrimary
+                                )
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    // 右滑：固定移入完成
+                                    Surface(
+                                        modifier = Modifier.weight(1f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = tokens.semanticGreen.copy(alpha = if (tokens.isDark) 0.16f else 0.11f),
+                                        border = BorderStroke(0.7.dp, tokens.semanticGreen.copy(alpha = 0.35f)),
+                                        tonalElevation = 0.dp
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            Icon(Icons.Default.Lock, null, tint = tokens.semanticGreen, modifier = Modifier.size(12.dp))
+                                            Column {
+                                                Text("右滑", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                                Text(
+                                                    "移入完成",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = tokens.semanticGreen
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    // 左滑：可点击自定义
+                                    Surface(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .bounceClick { pickingTodayLeftSwipe = true },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.16f else 0.10f),
+                                        border = BorderStroke(0.9.dp, tokens.accentBlue.copy(alpha = 0.45f)),
+                                        tonalElevation = 0.dp
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Column {
+                                                Text("左滑（点击自定义）", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                                Text(
+                                                    settings.todayLeftSwipeAction.label,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = tokens.accentBlue
+                                                )
+                                            }
+                                            Icon(Icons.Default.ArrowDropDown, null, tint = tokens.accentBlue, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
                         // 所见即所得实时预览票据卡
                         Surface(
@@ -1640,6 +1722,74 @@ fun SettingsScreen(
             Spacer(modifier = Modifier.height(14.dp))
         }
     }
+
+        // 今日界面左滑自定义同窗口底部抽屉
+        ObsidianInWindowBottomSheet(
+            visible = pickingTodayLeftSwipe,
+            onDismiss = { pickingTodayLeftSwipe = false },
+            containerColor = tokens.surfaceCardElevated,
+            maxHeightFraction = 0.84f
+        ) { _ ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "自定义「今日」界面左滑动作",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = tokens.textPrimary
+                )
+                Text(
+                    text = "右滑固定移入完成；左滑默认排到明天 09:30，可按习惯随时更改。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.textSecondary
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                TodayLeftSwipeAction.entries.forEach { action ->
+                    val selected = action == settings.todayLeftSwipeAction
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bounceClick {
+                                onSetTodayLeftSwipeAction(action)
+                                pickingTodayLeftSwipe = false
+                            },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.20f else 0.12f) else tokens.surfaceCard,
+                        border = BorderStroke(if (selected) 1.dp else 0.7.dp, if (selected) tokens.accentBlue else tokens.rimBorder),
+                        tonalElevation = 0.dp
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = action.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (selected) tokens.accentBlue else tokens.textPrimary
+                                )
+                                Text(
+                                    text = action.description,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textSecondary
+                                )
+                            }
+                            if (selected) {
+                                Icon(Icons.Default.Check, null, tint = tokens.accentBlue, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+            }
+        }
     }
 }
 

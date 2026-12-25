@@ -25,6 +25,7 @@ import com.hemon.taskbrain.data.settings.ReminderSoundMode
 import com.hemon.taskbrain.data.settings.SettingsState
 import com.hemon.taskbrain.data.settings.TagCeramicPalette
 import com.hemon.taskbrain.data.settings.ThemeMode
+import com.hemon.taskbrain.data.settings.TodayLeftSwipeAction
 import com.hemon.taskbrain.util.AppUpdateInfo
 import com.hemon.taskbrain.util.AppUpdateManager
 import com.hemon.taskbrain.util.AttachedDocument
@@ -1104,18 +1105,19 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         dueTimeText: String,
         tagsText: String,
         recurrenceRule: String,
-        draftSubSteps: List<Pair<String, Boolean>>? = null
+        draftSubSteps: List<Pair<String, Boolean>>? = null,
+        silent: Boolean = false
     ) {
         viewModelScope.launch {
             val tz = settingsRepo.getCurrentSettings().timezone
             val remindMillis = TimeUtils.parseDateTimeMillis(remindTimeText, tz)
             if (remindMillis == null) {
-                emitToast("提醒时间格式无效，请使用 YYYY-MM-DD HH:mm")
+                if (!silent) emitToast("提醒时间格式无效，请使用 YYYY-MM-DD HH:mm")
                 return@launch
             }
             val dueMillis = if (dueTimeText.isBlank()) null else {
                 TimeUtils.parseDateTimeMillis(dueTimeText, tz) ?: run {
-                    emitToast("硬截止时间格式无效，请使用 YYYY-MM-DD HH:mm 或留空")
+                    if (!silent) emitToast("硬截止时间格式无效，请使用 YYYY-MM-DD HH:mm 或留空")
                     return@launch
                 }
             }
@@ -1135,7 +1137,9 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
             if (draftSubSteps != null) {
                 taskRepo.replaceSubStepsForTask(taskId, draftSubSteps)
             }
-            emitToast("已保存并同步闹钟")
+            if (!silent) {
+                emitToast("已保存并同步闹钟")
+            }
         }
     }
 
@@ -1301,6 +1305,37 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun updateCardSlot(slotIndex: Int, action: CardQuickAction) {
         viewModelScope.launch { settingsRepo.updateCardSlot(slotIndex, action) }
+    }
+
+    fun setTodayLeftSwipeAction(action: TodayLeftSwipeAction) {
+        viewModelScope.launch {
+            settingsRepo.setTodayLeftSwipeAction(action)
+            emitToast("今日左滑已设为：${action.label}")
+        }
+    }
+
+    /** 今日列表任务卡左滑自定义快捷动作执行 */
+    fun executeTodayLeftSwipe(item: TaskWithSubSteps, action: TodayLeftSwipeAction) {
+        when (action) {
+            TodayLeftSwipeAction.TOMORROW_930 -> {
+                viewModelScope.launch {
+                    val tz = settingsRepo.getCurrentSettings().timezone
+                    val tomorrow930 = TimeUtils.computeTomorrow930(tz)
+                    taskRepo.snoozeTaskToTimestamp(item.task.id, tomorrow930)
+                    emitToast("已排到明天 09:30")
+                }
+            }
+            TodayLeftSwipeAction.SMART_SNOOZE -> executeCardQuickAction(item, CardQuickAction.SMART_SNOOZE)
+            TodayLeftSwipeAction.SNOOZE_1H -> executeCardQuickAction(item, CardQuickAction.SNOOZE_1H)
+            TodayLeftSwipeAction.SNOOZE_2H -> executeCardQuickAction(item, CardQuickAction.SNOOZE_2H)
+            TodayLeftSwipeAction.TONIGHT_20 -> executeCardQuickAction(item, CardQuickAction.TONIGHT_20)
+            TodayLeftSwipeAction.WEEKEND -> executeCardQuickAction(item, CardQuickAction.WEEKEND)
+            TodayLeftSwipeAction.TEMP_FOCUS -> activateTempFocus(item.task.id, null)
+            TodayLeftSwipeAction.PIN_TODAY -> executeCardQuickAction(item, CardQuickAction.PIN_TODAY)
+            TodayLeftSwipeAction.ARCHIVE -> archiveTask(item.task.id)
+            TodayLeftSwipeAction.DELETE -> deleteTask(item.task.id)
+            TodayLeftSwipeAction.DISABLED -> Unit
+        }
     }
 
     fun applyCardPreset(preset: CardPreset) {

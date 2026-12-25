@@ -199,6 +199,7 @@ import com.hemon.taskbrain.data.local.SubStepEntity
 import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
 import com.hemon.taskbrain.data.settings.CardQuickAction
+import com.hemon.taskbrain.data.settings.TodayLeftSwipeAction
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.ui.theme.TaskBrainTokens
 import com.hemon.taskbrain.ui.theme.weightShortLabel
@@ -1563,13 +1564,14 @@ fun ObsidianGlassCircleButton(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     tint: Color? = null,
+    enabled: Boolean = true,
     auroraPhaseOffset: Float = -0.18f
 ) {
     val tokens = LocalTaskBrainTokens.current
     Box(
         modifier = modifier
             .size(42.dp)
-            .bounceClick(onClick = onClick)
+            .bounceClick(enabled = enabled, onClick = onClick)
             .auroraSquircleTileSurface(
                 cornerRadius = 11.dp,
                 tokens = tokens,
@@ -1582,6 +1584,7 @@ fun ObsidianGlassCircleButton(
             imageVector = icon,
             contentDescription = contentDescription,
             baseTint = tint,
+            enabled = enabled,
             auroraPhaseOffset = auroraPhaseOffset,
             modifier = Modifier.size(24.dp)
         )
@@ -1698,6 +1701,8 @@ fun MetallicSpotlightTaskCard(
     onChangeTempFocusMinutes: (Int) -> Unit,
     onClearTempFocus: () -> Unit,
     enableRightSwipe: Boolean = true,
+    todayLeftSwipeAction: TodayLeftSwipeAction = TodayLeftSwipeAction.DISABLED,
+    onTodayLeftSwipe: (() -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     tagColorConfigs: Map<String, TagColorConfig> = emptyMap(),
     modifier: Modifier = Modifier
@@ -1750,6 +1755,19 @@ fun MetallicSpotlightTaskCard(
     var triggeredThresholdHaptic by remember(task.id) { mutableStateOf(false) }
     var rawDragX by remember(task.id) { mutableFloatStateOf(0f) }
     val latestOnDone by rememberUpdatedState(onDone)
+    val latestOnTodayLeftSwipe by rememberUpdatedState(onTodayLeftSwipe)
+    val canLeftSwipe = enableRightSwipe && todayLeftSwipeAction != TodayLeftSwipeAction.DISABLED && onTodayLeftSwipe != null
+    val leftSwipeAccent = when (todayLeftSwipeAction) {
+        TodayLeftSwipeAction.DELETE -> tokens.semanticUrgent
+        TodayLeftSwipeAction.TEMP_FOCUS, TodayLeftSwipeAction.PIN_TODAY -> tokens.semanticWarning
+        else -> tokens.accentBlue
+    }
+    val leftSwipeIcon = when (todayLeftSwipeAction) {
+        TodayLeftSwipeAction.DELETE -> Icons.Default.DeleteOutline
+        TodayLeftSwipeAction.TEMP_FOCUS -> Icons.Default.Bolt
+        TodayLeftSwipeAction.PIN_TODAY -> Icons.Default.PushPin
+        else -> Icons.Rounded.ChevronRight
+    }
 
     Box(
         modifier = modifier
@@ -1778,6 +1796,25 @@ fun MetallicSpotlightTaskCard(
                     color = tokens.semanticGreen
                 )
             }
+        } else if (canLeftSwipe && swipeOffsetX.value < -12f) {
+            val leftRatio = (-swipeOffsetX.value / swipeThresholdPx).coerceIn(0.14f, 0.30f)
+            Row(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(leftSwipeAccent.copy(alpha = leftRatio))
+                    .padding(end = 22.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
+            ) {
+                Text(
+                    text = if (-swipeOffsetX.value >= swipeThresholdPx) todayLeftSwipeAction.releaseHint else todayLeftSwipeAction.swipeHint,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = leftSwipeAccent
+                )
+                Icon(leftSwipeIcon, null, tint = leftSwipeAccent, modifier = Modifier.size(18.dp))
+            }
         }
 
         Box(
@@ -1785,12 +1822,12 @@ fun MetallicSpotlightTaskCard(
                 .fillMaxWidth()
                 .graphicsLayer {
                     translationX = swipeOffsetX.value
-                    rotationZ = (swipeOffsetX.value / 130f).coerceIn(0f, 3.2f)
+                    rotationZ = (swipeOffsetX.value / 130f).coerceIn(-3.2f, 3.2f)
                     alpha = focusAlpha
                 }
                 .then(
                     if (enableRightSwipe) {
-                        Modifier.pointerInput(task.id, isSwipingDone) {
+                        Modifier.pointerInput(task.id, isSwipingDone, canLeftSwipe, todayLeftSwipeAction) {
                             detectHorizontalDragGestures(
                                 onDragStart = {
                                     rawDragX = 0f
@@ -1810,6 +1847,25 @@ fun MetallicSpotlightTaskCard(
                                             swipeOffsetX.animateTo(560f, tween(200))
                                             latestOnDone()
                                         }
+                                    } else if (!isSwipingDone && canLeftSwipe && current <= -swipeThresholdPx) {
+                                        val fb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                            HapticFeedbackConstants.CONFIRM
+                                        } else {
+                                            HapticFeedbackConstants.LONG_PRESS
+                                        }
+                                        view.performHapticFeedback(fb)
+                                        if (todayLeftSwipeAction.removesFromToday) {
+                                            isSwipingDone = true
+                                            scope.launch {
+                                                swipeOffsetX.animateTo(-560f, tween(200))
+                                                latestOnTodayLeftSwipe?.invoke()
+                                            }
+                                        } else {
+                                            latestOnTodayLeftSwipe?.invoke()
+                                            scope.launch {
+                                                swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 480f))
+                                            }
+                                        }
                                     } else {
                                         scope.launch {
                                             swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = 500f))
@@ -1825,13 +1881,21 @@ fun MetallicSpotlightTaskCard(
                                 },
                                 onHorizontalDrag = { _, dragAmount ->
                                     if (!isSwipingDone) {
-                                        rawDragX = (rawDragX + dragAmount).coerceAtLeast(0f)
-                                        if (rawDragX > 20f) {
-                                            val next = ((rawDragX - 20f) * 0.9f).coerceIn(0f, swipeThresholdPx * 1.45f)
+                                        rawDragX = if (canLeftSwipe) {
+                                            rawDragX + dragAmount
+                                        } else {
+                                            (rawDragX + dragAmount).coerceAtLeast(0f)
+                                        }
+                                        val absRaw = kotlin.math.abs(rawDragX)
+                                        if (absRaw > 20f) {
+                                            val sign = if (rawDragX >= 0f) 1f else -1f
+                                            val next = sign * ((absRaw - 20f) * 0.9f).coerceIn(0f, swipeThresholdPx * 1.45f)
                                             scope.launch { swipeOffsetX.snapTo(next) }
-                                            if (next >= swipeThresholdPx && !triggeredThresholdHaptic) {
+                                            if (kotlin.math.abs(next) >= swipeThresholdPx && !triggeredThresholdHaptic) {
                                                 triggeredThresholdHaptic = true
                                                 view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            } else if (kotlin.math.abs(next) < swipeThresholdPx * 0.85f && triggeredThresholdHaptic) {
+                                                triggeredThresholdHaptic = false
                                             }
                                         } else if (swipeOffsetX.value != 0f) {
                                             scope.launch { swipeOffsetX.snapTo(0f) }
@@ -2328,6 +2392,8 @@ fun CustomizableTaskTicketCard(
     isTempFocus: Boolean = false,
     onKeycapDoubleTap: (() -> Unit)? = null,
     enableRightSwipe: Boolean = true,
+    todayLeftSwipeAction: TodayLeftSwipeAction = TodayLeftSwipeAction.DISABLED,
+    onTodayLeftSwipe: (() -> Unit)? = null,
     tagColorConfigs: Map<String, TagColorConfig> = emptyMap(),
     nagIntervalMinutes: Int = 30,
     quietHoursConfig: com.hemon.taskbrain.util.QuietHoursConfig = com.hemon.taskbrain.util.QuietHoursConfig(),
@@ -2360,6 +2426,19 @@ fun CustomizableTaskTicketCard(
     var rawDragX by remember(task.id, task.status) { mutableFloatStateOf(0f) }
     val latestOnReopen by rememberUpdatedState(onReopen)
     val latestOnDelete by rememberUpdatedState(onDelete)
+    val latestOnTodayLeftSwipe by rememberUpdatedState(onTodayLeftSwipe)
+    val canTodoLeftSwipe = isTodo && enableRightSwipe && todayLeftSwipeAction != TodayLeftSwipeAction.DISABLED && onTodayLeftSwipe != null
+    val todoLeftAccent = when (todayLeftSwipeAction) {
+        TodayLeftSwipeAction.DELETE -> tokens.semanticUrgent
+        TodayLeftSwipeAction.TEMP_FOCUS, TodayLeftSwipeAction.PIN_TODAY -> tokens.semanticWarning
+        else -> tokens.accentBlue
+    }
+    val todoLeftIcon = when (todayLeftSwipeAction) {
+        TodayLeftSwipeAction.DELETE -> Icons.Default.DeleteOutline
+        TodayLeftSwipeAction.TEMP_FOCUS -> Icons.Default.Bolt
+        TodayLeftSwipeAction.PIN_TODAY -> Icons.Default.PushPin
+        else -> Icons.Rounded.ChevronRight
+    }
 
     val smartLabel = remember(timezone) { TimeUtils.computeSmartSnooze(timezone).first }
 
@@ -2416,6 +2495,24 @@ fun CustomizableTaskTicketCard(
         }
     }
 
+    fun triggerTodoLeftSwipe() {
+        if (isCompleting || !canTodoLeftSwipe) return
+        triggerConfirmHaptic()
+        if (todayLeftSwipeAction.removesFromToday) {
+            isCompleting = true
+            scope.launch {
+                launch { swipeOffsetX.animateTo(-560f, tween(220)) }
+                tearAlpha.animateTo(0f, tween(200))
+                latestOnTodayLeftSwipe?.invoke()
+            }
+        } else {
+            latestOnTodayLeftSwipe?.invoke()
+            scope.launch {
+                swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 460f))
+            }
+        }
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
@@ -2438,6 +2535,25 @@ fun CustomizableTaskTicketCard(
                     fontWeight = FontWeight.Bold,
                     color = tokens.semanticGreen
                 )
+            }
+        } else if (canTodoLeftSwipe && swipeOffsetX.value < -12f) {
+            val leftRatio = (-swipeOffsetX.value / tearThresholdPx).coerceIn(0.10f, 0.26f)
+            Row(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(todoLeftAccent.copy(alpha = leftRatio))
+                    .padding(end = 20.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
+            ) {
+                Text(
+                    text = if (-swipeOffsetX.value >= tearThresholdPx) todayLeftSwipeAction.releaseHint else todayLeftSwipeAction.swipeHint,
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = todoLeftAccent
+                )
+                Icon(todoLeftIcon, null, tint = todoLeftAccent, modifier = Modifier.size(18.dp))
             }
         } else if (isDone && swipeOffsetX.value > 12f) {
             Row(
@@ -2489,7 +2605,7 @@ fun CustomizableTaskTicketCard(
                 }
                 .then(
                     if ((isTodo && enableRightSwipe) || isDone) {
-                        Modifier.pointerInput(task.id, task.status, enableRightSwipe) {
+                        Modifier.pointerInput(task.id, task.status, enableRightSwipe, canTodoLeftSwipe, todayLeftSwipeAction) {
                             val velocityTracker = VelocityTracker()
                             val deadZonePx = with(density) { 10.dp.toPx() }
                             val rubberDim = tearThresholdPx * 1.4f
@@ -2503,7 +2619,7 @@ fun CustomizableTaskTicketCard(
                                 },
                                 onHorizontalDrag = { change, dragAmount ->
                                     velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                    rawDragX = if (isTodo) {
+                                    rawDragX = if (isTodo && !canTodoLeftSwipe) {
                                         (rawDragX + dragAmount).coerceAtLeast(0f)
                                     } else {
                                         rawDragX + dragAmount
@@ -2537,6 +2653,8 @@ fun CustomizableTaskTicketCard(
                                     when {
                                         isTodo && enableRightSwipe && (currentX >= tearThresholdPx || (currentX > deadZonePx && projectedX >= tearThresholdPx * 1.15f)) ->
                                             triggerTearComplete()
+                                        canTodoLeftSwipe && (currentX <= -tearThresholdPx || (currentX < -deadZonePx && projectedX <= -tearThresholdPx * 1.15f)) ->
+                                            triggerTodoLeftSwipe()
                                         isDone && (currentX >= tearThresholdPx || (currentX > deadZonePx && projectedX >= tearThresholdPx * 1.15f)) ->
                                             triggerSwipeReopen()
                                         isDone && (currentX <= -tearThresholdPx || (currentX < -deadZonePx && projectedX <= -tearThresholdPx * 1.15f)) ->
@@ -3944,15 +4062,22 @@ fun ObsidianDateTimeDropdownField(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            IconButton(
-                                onClick = {
-                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    if (showMonthPicker) pickerYear -= 1 else visibleMonth = visibleMonth.minusMonths(1)
-                                },
-                                modifier = Modifier.size(30.dp)
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        if (showMonthPicker) pickerYear -= 1 else visibleMonth = visibleMonth.minusMonths(1)
+                                    },
+                                contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     Icons.Rounded.ChevronLeft,
@@ -3973,31 +4098,40 @@ fun ObsidianDateTimeDropdownField(
                                         if (!showMonthPicker) pickerYear = visibleMonth.year
                                         showMonthPicker = !showMonthPicker
                                     }
-                                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                                    .padding(horizontal = 4.dp, vertical = 3.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Text(
                                     text = if (showMonthPicker) "${pickerYear}年" else visibleMonth.format(monthFormatter),
-                                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontSize = 14.sp,
+                                        fontFeatureSettings = "tnum"
+                                    ),
                                     fontWeight = FontWeight.SemiBold,
-                                    color = if (showMonthPicker) tokens.accentBlue else tokens.textPrimary
+                                    color = if (showMonthPicker) tokens.accentBlue else tokens.textPrimary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 Icon(
                                     imageVector = Icons.Rounded.KeyboardArrowDown,
                                     contentDescription = if (showMonthPicker) "返回日历" else "快速选择年月",
                                     tint = if (showMonthPicker) tokens.accentBlue else tokens.textSecondary,
                                     modifier = Modifier
-                                        .size(16.dp)
+                                        .size(15.dp)
                                         .rotate(if (showMonthPicker) 180f else 0f)
                                 )
                             }
-                            IconButton(
-                                onClick = {
-                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    if (showMonthPicker) pickerYear += 1 else visibleMonth = visibleMonth.plusMonths(1)
-                                },
-                                modifier = Modifier.size(30.dp)
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .clickable {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        if (showMonthPicker) pickerYear += 1 else visibleMonth = visibleMonth.plusMonths(1)
+                                    },
+                                contentAlignment = Alignment.Center
                             ) {
                                 Icon(
                                     Icons.Rounded.ChevronRight,
@@ -4016,17 +4150,22 @@ fun ObsidianDateTimeDropdownField(
                                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                         pickerYear = today.year
                                     }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    .padding(horizontal = 9.dp, vertical = 4.dp)
                             ) {
                                 Text(
                                     text = "今年",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = tokens.accentBlue
+                                    color = tokens.accentBlue,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         } else {
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Box(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(999.dp))
@@ -4035,13 +4174,15 @@ fun ObsidianDateTimeDropdownField(
                                             visibleMonth = YearMonth.from(today)
                                             emitDateTime(today, parsedDateTime.hour, parsedDateTime.minute)
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        .padding(horizontal = 9.dp, vertical = 4.dp)
                                 ) {
                                     Text(
                                         text = "今天",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = tokens.accentBlue
+                                        color = tokens.accentBlue,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                                 Box(
@@ -4053,13 +4194,15 @@ fun ObsidianDateTimeDropdownField(
                                             visibleMonth = YearMonth.from(tomorrow)
                                             emitDateTime(tomorrow, parsedDateTime.hour, parsedDateTime.minute)
                                         }
-                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                        .padding(horizontal = 9.dp, vertical = 4.dp)
                                 ) {
                                     Text(
                                         text = "明天",
                                         style = MaterialTheme.typography.labelSmall,
                                         fontWeight = FontWeight.Medium,
-                                        color = tokens.textSecondary
+                                        color = tokens.textSecondary,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }

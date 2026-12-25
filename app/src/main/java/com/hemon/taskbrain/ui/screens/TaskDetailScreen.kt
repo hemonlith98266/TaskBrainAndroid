@@ -1,21 +1,16 @@
 package com.hemon.taskbrain.ui.screens
 
+import android.view.HapticFeedbackConstants
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -45,15 +40,8 @@ import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Undo
-import androidx.compose.material.icons.rounded.ChevronLeft
-import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -65,25 +53,27 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -105,25 +95,26 @@ import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.ui.theme.weightLevelLabel
 import com.hemon.taskbrain.util.TimeUtils
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.time.Instant
-import java.time.LocalDate
-import java.time.LocalDateTime
-import java.time.YearMonth
-import java.time.format.DateTimeFormatter
-import java.util.Locale
 import kotlin.math.roundToInt
 
-private data class ReplanUndoSnapshot(
+private data class DetailEditSnapshot(
+    val title: String,
     val nextAction: String,
     val notes: String,
-    val draftSubSteps: List<Pair<String, Boolean>>,
-    val hadDraftChanges: Boolean
+    val weight: Int,
+    val remindTimeText: String,
+    val dueTimeText: String,
+    val tagsText: String,
+    val recurrence: String,
+    val subSteps: List<Pair<String, Boolean>>
 )
 
 /**
  * 界面 2：双主题任务详情与子步骤拆解页
- * 支持编辑标签、重复周期、AI 智能重排草稿、一键进入全屏单步引导模式。
+ * - 内容优先排版：任务内容（标题 / 备注 / 下一步）→ 执行子步骤 → 提醒与周期 → 优先级与标签
+ * - 全自动静默保存（所改即落库并同步闹钟）+ 顶部「撤回」按钮（覆盖文本、时间、权重、周期与子步骤）
  */
 @Composable
 fun TaskDetailScreen(
@@ -131,7 +122,7 @@ fun TaskDetailScreen(
     timezone: String,
     onBack: () -> Unit,
     onStartStepGuide: (Long) -> Unit,
-    onSave: (Long, String, String, String, Int, String, String, String, String, List<Pair<String, Boolean>>?) -> Unit,
+    onSave: (Long, String, String, String, Int, String, String, String, String, List<Pair<String, Boolean>>?, Boolean) -> Unit,
     onReplanDraft: suspend (
         oldTitle: String,
         newTitle: String,
@@ -149,6 +140,7 @@ fun TaskDetailScreen(
     onDelete: (Long) -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
+    val view = LocalView.current
     val task = taskWithSubSteps?.task
     if (task == null) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -172,69 +164,203 @@ fun TaskDetailScreen(
         return
     }
 
-    var title by remember(task.id) { mutableStateOf(task.title) }
-    var nextAction by remember(task.id) { mutableStateOf(task.nextAction) }
-    var notes by remember(task.id) { mutableStateOf(task.notes) }
-    var weightSlider by remember(task.id) { mutableFloatStateOf(task.weight.toFloat()) }
-    var remindTimeText by remember(task.id) {
-        mutableStateOf(TimeUtils.formatDateTime(task.remindAtMillis, timezone))
+    val initialSnapshot = remember(task.id) {
+        DetailEditSnapshot(
+            title = task.title,
+            nextAction = task.nextAction,
+            notes = task.notes,
+            weight = task.weight,
+            remindTimeText = TimeUtils.formatDateTime(task.remindAtMillis, timezone),
+            dueTimeText = task.dueAtMillis?.let { TimeUtils.formatDateTime(it, timezone) }.orEmpty(),
+            tagsText = task.tags,
+            recurrence = task.recurrenceRule,
+            subSteps = taskWithSubSteps.orderedSubSteps.map { it.content to it.isDone }
+        )
     }
-    var dueTimeText by remember(task.id) {
-        mutableStateOf(task.dueAtMillis?.let { TimeUtils.formatDateTime(it, timezone) }.orEmpty())
-    }
-    var tagsText by remember(task.id) { mutableStateOf(task.tags) }
-    var recurrence by remember(task.id) { mutableStateOf(task.recurrenceRule) }
+
+    var title by remember(task.id) { mutableStateOf(initialSnapshot.title) }
+    var nextAction by remember(task.id) { mutableStateOf(initialSnapshot.nextAction) }
+    var notes by remember(task.id) { mutableStateOf(initialSnapshot.notes) }
+    var weightSlider by remember(task.id) { mutableFloatStateOf(initialSnapshot.weight.toFloat()) }
+    var remindTimeText by remember(task.id) { mutableStateOf(initialSnapshot.remindTimeText) }
+    var dueTimeText by remember(task.id) { mutableStateOf(initialSnapshot.dueTimeText) }
+    var tagsText by remember(task.id) { mutableStateOf(initialSnapshot.tagsText) }
+    var recurrence by remember(task.id) { mutableStateOf(initialSnapshot.recurrence) }
+    var localSubSteps by remember(task.id) { mutableStateOf(initialSnapshot.subSteps) }
     var newStepText by remember { mutableStateOf("") }
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     val scope = rememberCoroutineScope()
-    var draftSubSteps by remember(task.id) {
-        mutableStateOf(taskWithSubSteps.orderedSubSteps.map { it.content to it.isDone })
-    }
-    var hasDraftSubStepsChanges by remember(task.id) { mutableStateOf(false) }
+    val undoStack = remember(task.id) { mutableStateListOf<DetailEditSnapshot>() }
+    var lastSavedSnapshot by remember(task.id) { mutableStateOf(initialSnapshot) }
+    var statusBadgeText by remember(task.id) { mutableStateOf<String?>(null) }
+
     var keepCompletedSteps by remember(task.id) { mutableStateOf(false) }
     var isReplanning by remember(task.id) { mutableStateOf(false) }
     var replanError by remember(task.id) { mutableStateOf<String?>(null) }
     var dismissedReplanForTitle by remember(task.id) { mutableStateOf<String?>(null) }
-    var replanUndoSnapshot by remember(task.id) { mutableStateOf<ReplanUndoSnapshot?>(null) }
     var expandedTimePicker by remember(task.id) { mutableStateOf<String?>(null) }
+    var isDraggingWeight by remember(task.id) { mutableStateOf(false) }
+    var weightBeforeDrag by remember(task.id) { mutableStateOf<DetailEditSnapshot?>(null) }
 
-    LaunchedEffect(task.remindAtMillis) {
-        remindTimeText = TimeUtils.formatDateTime(task.remindAtMillis, timezone)
-    }
-
-    val steps = taskWithSubSteps.orderedSubSteps
-    LaunchedEffect(steps, hasDraftSubStepsChanges) {
-        if (!hasDraftSubStepsChanges) {
-            draftSubSteps = steps.map { it.content to it.isDone }
-        }
-    }
     val currentWeight = weightSlider.roundToInt()
     val weightTint = tokens.weightAccent(currentWeight)
 
-    val metallicGradient = when {
-        currentWeight >= 90 -> listOf(Color(0xFF9E2B3E), Color(0xFF561822))
-        currentWeight >= 70 -> listOf(Color(0xFF9C5E28), Color(0xFF523015))
-        else -> listOf(Color(0xFF2B60A8), Color(0xFF193561))
+    fun buildCurrentSnapshot(
+        overrideTitle: String = title,
+        overrideNextAction: String = nextAction,
+        overrideNotes: String = notes,
+        overrideWeight: Int = weightSlider.roundToInt(),
+        overrideRemind: String = remindTimeText,
+        overrideDue: String = dueTimeText,
+        overrideTags: String = tagsText,
+        overrideRecurrence: String = recurrence,
+        overrideSubSteps: List<Pair<String, Boolean>> = localSubSteps
+    ) = DetailEditSnapshot(
+        title = overrideTitle,
+        nextAction = overrideNextAction,
+        notes = overrideNotes,
+        weight = overrideWeight,
+        remindTimeText = overrideRemind,
+        dueTimeText = overrideDue,
+        tagsText = overrideTags,
+        recurrence = overrideRecurrence,
+        subSteps = overrideSubSteps
+    )
+
+    fun pushUndoSnapshot(snap: DetailEditSnapshot) {
+        if (undoStack.lastOrNull() != snap) {
+            undoStack.add(snap)
+            if (undoStack.size > 30) {
+                undoStack.removeAt(0)
+            }
+        }
     }
 
-    val saveCurrentChanges = {
+    fun persistSnapshot(
+        snap: DetailEditSnapshot,
+        replaceSubSteps: Boolean,
+        badge: String? = "已自动保存"
+    ) {
+        val safeTitle = snap.title.trim().ifEmpty { lastSavedSnapshot.title }
+        val normalized = snap.copy(title = safeTitle)
+        lastSavedSnapshot = normalized
         onSave(
             task.id,
-            title,
-            nextAction,
-            notes,
-            currentWeight,
-            remindTimeText,
-            dueTimeText,
-            tagsText,
-            recurrence,
-            if (hasDraftSubStepsChanges) draftSubSteps else null
+            normalized.title,
+            normalized.nextAction,
+            normalized.notes,
+            normalized.weight,
+            normalized.remindTimeText,
+            normalized.dueTimeText,
+            normalized.tagsText,
+            normalized.recurrence,
+            if (replaceSubSteps) normalized.subSteps else null,
+            true
         )
-        if (hasDraftSubStepsChanges) {
-            hasDraftSubStepsChanges = false
-            replanUndoSnapshot = null
+        if (badge != null) {
+            statusBadgeText = badge
         }
+    }
+
+    fun commitDiscreteChange(
+        replaceSubSteps: Boolean = false,
+        beforeSnap: DetailEditSnapshot? = null,
+        transform: (DetailEditSnapshot) -> DetailEditSnapshot
+    ) {
+        val current = buildCurrentSnapshot()
+        val next = transform(current)
+        if (next == current) return
+        if (beforeSnap != null) {
+            pushUndoSnapshot(beforeSnap)
+        } else {
+            if (current != lastSavedSnapshot) {
+                pushUndoSnapshot(lastSavedSnapshot)
+            }
+            pushUndoSnapshot(current)
+        }
+        title = next.title
+        nextAction = next.nextAction
+        notes = next.notes
+        weightSlider = next.weight.toFloat()
+        remindTimeText = next.remindTimeText
+        dueTimeText = next.dueTimeText
+        tagsText = next.tagsText
+        recurrence = next.recurrence
+        localSubSteps = next.subSteps
+        persistSnapshot(next, replaceSubSteps = replaceSubSteps)
+    }
+
+    fun flushPendingTextEdits() {
+        val current = buildCurrentSnapshot()
+        if (current != lastSavedSnapshot) {
+            val stepsChanged = current.subSteps != lastSavedSnapshot.subSteps
+            pushUndoSnapshot(lastSavedSnapshot)
+            persistSnapshot(current, replaceSubSteps = stepsChanged, badge = null)
+        }
+    }
+
+    fun performUndo() {
+        if (undoStack.isEmpty()) return
+        val prev = undoStack.removeAt(undoStack.lastIndex)
+        val stepsChanged = prev.subSteps != localSubSteps
+        title = prev.title
+        nextAction = prev.nextAction
+        notes = prev.notes
+        weightSlider = prev.weight.toFloat()
+        remindTimeText = prev.remindTimeText
+        dueTimeText = prev.dueTimeText
+        tagsText = prev.tagsText
+        recurrence = prev.recurrence
+        localSubSteps = prev.subSteps
+        replanError = null
+        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+        persistSnapshot(prev, replaceSubSteps = stepsChanged, badge = "已撤回")
+    }
+
+    // 顶部轻状态字 1.5s 后自动淡出，零打断
+    LaunchedEffect(statusBadgeText) {
+        if (statusBadgeText != null) {
+            delay(1500L)
+            statusBadgeText = null
+        }
+    }
+
+    // 文本字段 500ms 防抖自动保存（连续打字合并为 1 条撤回记录，不丢光标）
+    LaunchedEffect(title, nextAction, notes, tagsText) {
+        val current = buildCurrentSnapshot()
+        if (current == lastSavedSnapshot) return@LaunchedEffect
+        delay(500L)
+        val settled = buildCurrentSnapshot()
+        if (settled != lastSavedSnapshot && settled.title.trim().isNotEmpty()) {
+            pushUndoSnapshot(lastSavedSnapshot)
+            persistSnapshot(settled, replaceSubSteps = false)
+        }
+    }
+
+    // 外部（如 AI 引导页或通知快捷顺延）更新提醒时间或子步骤时同步到本地显示
+    LaunchedEffect(task.remindAtMillis) {
+        val formatted = TimeUtils.formatDateTime(task.remindAtMillis, timezone)
+        if (formatted != remindTimeText && remindTimeText == lastSavedSnapshot.remindTimeText) {
+            remindTimeText = formatted
+            lastSavedSnapshot = lastSavedSnapshot.copy(remindTimeText = formatted)
+        }
+    }
+    val dbSteps = taskWithSubSteps.orderedSubSteps.map { it.content to it.isDone }
+    LaunchedEffect(dbSteps) {
+        if (dbSteps != localSubSteps && localSubSteps == lastSavedSnapshot.subSteps) {
+            localSubSteps = dbSteps
+            lastSavedSnapshot = lastSavedSnapshot.copy(subSteps = dbSteps)
+        }
+    }
+
+    val latestFlush by rememberUpdatedState(::flushPendingTextEdits)
+    DisposableEffect(task.id) {
+        onDispose { latestFlush() }
+    }
+    BackHandler {
+        flushPendingTextEdits()
+        onBack()
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -245,7 +371,7 @@ fun TaskDetailScreen(
                 .statusBarsPadding()
                 .navigationBarsPadding()
         ) {
-            // 顶部栏：左侧 weight(1f) 留足呼吸空间，右侧 3 个方瓷砖按钮保持等宽正方不挤压
+            // 顶部栏：返回 + 备忘详情 + 轻状态提示 | 右侧：AI 透明极光引导键 + 撤回 + 删除
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -255,25 +381,42 @@ fun TaskDetailScreen(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .padding(end = 12.dp),
+                        .padding(end = 10.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     ObsidianGlassCircleButton(
                         icon = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "返回",
-                        onClick = onBack
+                        onClick = {
+                            flushPendingTextEdits()
+                            onBack()
+                        }
                     )
-                    Text(
-                        text = "备忘详情",
-                        style = MaterialTheme.typography.titleMedium.copy(
-                            fontSize = 18.sp,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = tokens.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                        Text(
+                            text = "备忘详情",
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = tokens.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        AnimatedVisibility(
+                            visible = statusBadgeText != null,
+                            enter = fadeIn(),
+                            exit = fadeOut()
+                        ) {
+                            Text(
+                                text = statusBadgeText.orEmpty(),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                color = tokens.semanticGreen,
+                                maxLines = 1
+                            )
+                        }
+                    }
                 }
 
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -281,7 +424,10 @@ fun TaskDetailScreen(
                         Box(
                             modifier = Modifier
                                 .size(42.dp)
-                                .bounceClick(onClick = { onStartStepGuide(task.id) })
+                                .bounceClick(onClick = {
+                                    flushPendingTextEdits()
+                                    onStartStepGuide(task.id)
+                                })
                                 .auroraSquircleTileSurface(
                                     cornerRadius = 11.dp,
                                     tokens = tokens,
@@ -295,10 +441,11 @@ fun TaskDetailScreen(
                         }
                     }
                     ObsidianGlassCircleButton(
-                        icon = Icons.Default.Save,
-                        contentDescription = "保存",
-                        tint = tokens.semanticGreen,
-                        onClick = saveCurrentChanges
+                        icon = Icons.Default.Undo,
+                        contentDescription = "撤回修改",
+                        tint = if (undoStack.isNotEmpty()) tokens.accentBlue else tokens.textMuted,
+                        enabled = undoStack.isNotEmpty(),
+                        onClick = { performUndo() }
                     )
                     ObsidianGlassCircleButton(
                         icon = Icons.Default.DeleteOutline,
@@ -309,119 +456,54 @@ fun TaskDetailScreen(
                 }
             }
 
-            // 固定 5 张卡片含 4 个 Material3 TextField：verticalScroll 一次性构建绝不回收重建，滚动零掉帧
+            // 内容优先流：任务内容 → 执行子步骤 → 提醒与周期 → 优先级与标签 → 底部操作
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .verticalScroll(rememberScrollState())
                     .imePadding()
-                    .padding(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 32.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                    .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 32.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                // 62° 双光带各向异性金属拉丝状态卡（drawWithCache 缓存渐变刷，滚动零内存分配）
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .background(Brush.linearGradient(metallicGradient))
-                        .drawWithCache {
-                            val sheenBrush = Brush.linearGradient(
-                                colorStops = arrayOf(
-                                    0.00f to Color.Transparent,
-                                    0.26f to Color.White.copy(alpha = 0.04f),
-                                    0.38f to Color.White.copy(alpha = 0.16f),
-                                    0.48f to Color.White.copy(alpha = 0.03f),
-                                    0.58f to Color.White.copy(alpha = 0.11f),
-                                    0.68f to Color.Transparent,
-                                    1.00f to Color.Black.copy(alpha = 0.14f)
-                                ),
-                                start = Offset(0f, 0f),
-                                end = Offset(size.width, size.height * 0.54f)
-                            )
-                            val topLineBrush = Brush.horizontalGradient(
-                                listOf(
-                                    Color.White.copy(alpha = 0.08f),
-                                    Color.White.copy(alpha = 0.42f),
-                                    Color.White.copy(alpha = 0.08f)
-                                )
-                            )
-                            onDrawBehind {
-                                drawRect(brush = sheenBrush)
-                                drawLine(
-                                    brush = topLineBrush,
-                                    start = Offset(24.dp.toPx(), 0.6.dp.toPx()),
-                                    end = Offset(size.width - 24.dp.toPx(), 0.6.dp.toPx()),
-                                    strokeWidth = 1.dp.toPx()
-                                )
-                            }
-                        }
-                        .padding(horizontal = 20.dp, vertical = 18.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(5.dp), modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "${task.status} · ${weightLevelLabel(currentWeight)}",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.Bold,
-                                color = Color.White
-                            )
-                            Text(
-                                text = "已顺延 ${task.snoozeCount} 次 · 累计催办 ${task.lifetimeNagCount} 次",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = Color.White.copy(alpha = 0.86f)
-                            )
-                            Text(
-                                text = "${if (task.isExplicitTime) "显式时间" else "AI 自动排期"} · ${
-                                    TimeUtils.formatDateTime(task.createdAtMillis, timezone)
-                                }",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.72f)
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                text = "$currentWeight",
-                                style = MaterialTheme.typography.headlineMedium.copy(
-                                    fontSize = 34.sp,
-                                    fontFeatureSettings = "tnum"
-                                ),
-                                color = Color.White
-                            )
-                            Text(
-                                text = "权重分",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = Color.White.copy(alpha = 0.75f)
-                            )
-                        }
-                    }
-                }
-
-                // 分组 1：核心信息、标签与权重
+                // 区块 1：任务内容（打开首屏直接看全标题、背景备注与下一步动作）
                 ObsidianCard(
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = 18.dp, vertical = 18.dp)
                 ) {
                     Column {
-                        Text(
-                            text = "核心信息",
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = tokens.textPrimary
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "任务内容",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = tokens.textPrimary
+                            )
+                            Text(
+                                text = "修改自动保存",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                color = tokens.textMuted
+                            )
+                        }
                         Spacer(Modifier.height(14.dp))
-                        ObsidianTextField(title, { title = it }, "标题", Modifier.fillMaxWidth())
+                        ObsidianTextField(
+                            value = title,
+                            onValueChange = { title = it },
+                            label = "标题",
+                            singleLine = false,
+                            maxLines = 2,
+                            modifier = Modifier.fillMaxWidth()
+                        )
 
                         val trimmedTitle = title.trim()
-                        val titleChanged = trimmedTitle.isNotEmpty() && trimmedTitle != task.title.trim()
-                        val currentStepsPairs = if (hasDraftSubStepsChanges) draftSubSteps else steps.map { it.content to it.isDone }
-                        val completedCount = currentStepsPairs.count { it.second }
-                        val showReplanBanner = (titleChanged && dismissedReplanForTitle != trimmedTitle) || replanUndoSnapshot != null
+                        val titleChanged = trimmedTitle.isNotEmpty() && trimmedTitle != initialSnapshot.title.trim()
+                        val completedCount = localSubSteps.count { it.second }
+                        val showReplanBanner = titleChanged && dismissedReplanForTitle != trimmedTitle
 
                         AnimatedVisibility(visible = showReplanBanner) {
                             Column {
@@ -449,23 +531,13 @@ fun TaskDetailScreen(
                                                 modifier = Modifier.size(16.dp)
                                             )
                                             Text(
-                                                text = if (replanUndoSnapshot != null && !titleChanged) {
-                                                    "已应用 AI 重排草稿（保存后生效）"
-                                                } else {
-                                                    "标题已变更 · 仅重排动作、子步骤与备注"
-                                                },
+                                                text = "标题已变更 · 可用 AI 重排动作、步骤与备注",
                                                 style = MaterialTheme.typography.labelMedium,
                                                 fontWeight = FontWeight.SemiBold,
                                                 color = tokens.textPrimary,
                                                 modifier = Modifier.weight(1f)
                                             )
                                         }
-
-                                        Text(
-                                            text = "完整保留提醒时间、硬截止时间、重复周期、权重分与标签",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = tokens.textSecondary
-                                        )
 
                                         if (replanError != null) {
                                             Text(
@@ -480,7 +552,7 @@ fun TaskDetailScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
-                                            if (completedCount > 0 && titleChanged) {
+                                            if (completedCount > 0) {
                                                 Surface(
                                                     modifier = Modifier.bounceClick { keepCompletedSteps = !keepCompletedSteps },
                                                     shape = RoundedCornerShape(999.dp),
@@ -505,111 +577,84 @@ fun TaskDetailScreen(
 
                                             Spacer(modifier = Modifier.weight(1f))
 
-                                            replanUndoSnapshot?.let { snap ->
-                                                Surface(
-                                                    modifier = Modifier.bounceClick {
-                                                        nextAction = snap.nextAction
-                                                        notes = snap.notes
-                                                        draftSubSteps = snap.draftSubSteps
-                                                        hasDraftSubStepsChanges = snap.hadDraftChanges
-                                                        replanUndoSnapshot = null
+                                            Text(
+                                                text = "忽略",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = tokens.textSecondary,
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .clickable {
+                                                        dismissedReplanForTitle = trimmedTitle
                                                         replanError = null
-                                                    },
-                                                    shape = RoundedCornerShape(999.dp),
-                                                    color = tokens.surfaceSubtle,
-                                                    border = BorderStroke(0.75.dp, tokens.rimBorderStrong),
-                                                    tonalElevation = 0.dp
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                                    ) {
-                                                        Icon(Icons.Default.Undo, null, tint = tokens.textPrimary, modifier = Modifier.size(13.dp))
-                                                        Text("撤销重排", style = MaterialTheme.typography.labelSmall, color = tokens.textPrimary, fontWeight = FontWeight.SemiBold)
                                                     }
-                                                }
-                                            }
+                                                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                                            )
 
-                                            if (titleChanged && dismissedReplanForTitle != trimmedTitle) {
-                                                Text(
-                                                    text = "忽略",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = tokens.textSecondary,
-                                                    modifier = Modifier
-                                                        .clip(RoundedCornerShape(999.dp))
-                                                        .clickable {
-                                                            dismissedReplanForTitle = trimmedTitle
-                                                            replanError = null
-                                                        }
-                                                        .padding(horizontal = 8.dp, vertical = 5.dp)
-                                                )
-
-                                                Surface(
-                                                    modifier = Modifier.bounceClick(enabled = !isReplanning) {
-                                                        scope.launch {
-                                                            isReplanning = true
-                                                            replanError = null
-                                                            val snapshot = ReplanUndoSnapshot(
-                                                                nextAction = nextAction,
-                                                                notes = notes,
-                                                                draftSubSteps = currentStepsPairs,
-                                                                hadDraftChanges = hasDraftSubStepsChanges
-                                                            )
-                                                            val completedList = currentStepsPairs.filter { it.second }.map { it.first }
-                                                            val pendingList = currentStepsPairs.filter { !it.second }.map { it.first }
-                                                            onReplanDraft(
-                                                                task.title,
-                                                                trimmedTitle,
-                                                                nextAction,
-                                                                notes,
-                                                                completedList,
-                                                                pendingList
-                                                            ).fold(
-                                                                onSuccess = { res ->
-                                                                    replanUndoSnapshot = snapshot
-                                                                    nextAction = res.nextAction.ifBlank { nextAction }
-                                                                    notes = res.notes.ifBlank { notes }
-                                                                    val kept = if (keepCompletedSteps) {
-                                                                        currentStepsPairs.filter { it.second }
-                                                                    } else emptyList()
-                                                                    val newOnes = res.subSteps
-                                                                        .map { it.trim() }
-                                                                        .filter { it.isNotEmpty() }
-                                                                        .map { it to false }
-                                                                    draftSubSteps = kept + newOnes
-                                                                    hasDraftSubStepsChanges = true
-                                                                },
-                                                                onFailure = { err ->
-                                                                    replanError = err.message ?: "重排失败，请检查网络或 API 配置"
+                                            Surface(
+                                                modifier = Modifier.bounceClick(enabled = !isReplanning) {
+                                                    scope.launch {
+                                                        isReplanning = true
+                                                        replanError = null
+                                                        val beforeReplan = buildCurrentSnapshot()
+                                                        val completedList = localSubSteps.filter { it.second }.map { it.first }
+                                                        val pendingList = localSubSteps.filter { !it.second }.map { it.first }
+                                                        onReplanDraft(
+                                                            initialSnapshot.title,
+                                                            trimmedTitle,
+                                                            nextAction,
+                                                            notes,
+                                                            completedList,
+                                                            pendingList
+                                                        ).fold(
+                                                            onSuccess = { res ->
+                                                                val kept = if (keepCompletedSteps) {
+                                                                    localSubSteps.filter { it.second }
+                                                                } else emptyList()
+                                                                val newOnes = res.subSteps
+                                                                    .map { it.trim() }
+                                                                    .filter { it.isNotEmpty() }
+                                                                    .map { it to false }
+                                                                commitDiscreteChange(
+                                                                    replaceSubSteps = true,
+                                                                    beforeSnap = beforeReplan
+                                                                ) { cur ->
+                                                                    cur.copy(
+                                                                        nextAction = res.nextAction.ifBlank { cur.nextAction },
+                                                                        notes = res.notes.ifBlank { cur.notes },
+                                                                        subSteps = kept + newOnes
+                                                                    )
                                                                 }
-                                                            )
-                                                            isReplanning = false
-                                                        }
-                                                    },
-                                                    shape = RoundedCornerShape(999.dp),
-                                                    color = tokens.accentBlue,
-                                                    tonalElevation = 0.dp
+                                                                dismissedReplanForTitle = trimmedTitle
+                                                            },
+                                                            onFailure = { err ->
+                                                                replanError = err.message ?: "重排失败，请检查网络或 API 配置"
+                                                            }
+                                                        )
+                                                        isReplanning = false
+                                                    }
+                                                },
+                                                shape = RoundedCornerShape(999.dp),
+                                                color = tokens.accentBlue,
+                                                tonalElevation = 0.dp
+                                            ) {
+                                                Row(
+                                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                                                 ) {
-                                                    Row(
-                                                        modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp),
-                                                        verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                                                    ) {
-                                                        if (isReplanning) {
-                                                            CircularProgressIndicator(
-                                                                modifier = Modifier.size(12.dp),
-                                                                strokeWidth = 1.5.dp,
-                                                                color = tokens.onAccent
-                                                            )
-                                                        }
-                                                        Text(
-                                                            text = if (isReplanning) "重排中…" else "AI 智能重排",
-                                                            style = MaterialTheme.typography.labelSmall,
-                                                            fontWeight = FontWeight.Bold,
+                                                    if (isReplanning) {
+                                                        CircularProgressIndicator(
+                                                            modifier = Modifier.size(12.dp),
+                                                            strokeWidth = 1.5.dp,
                                                             color = tokens.onAccent
                                                         )
                                                     }
+                                                    Text(
+                                                        text = if (isReplanning) "重排中…" else "AI 智能重排",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = tokens.onAccent
+                                                    )
                                                 }
                                             }
                                         }
@@ -618,7 +663,17 @@ fun TaskDetailScreen(
                             }
                         }
 
-                        Spacer(Modifier.height(14.dp))
+                        Spacer(Modifier.height(12.dp))
+                        ObsidianTextField(
+                            value = notes,
+                            onValueChange = { notes = it },
+                            label = "背景与备注（金额、单号、联系人等）",
+                            singleLine = false,
+                            minLines = 2,
+                            maxLines = 6,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Spacer(Modifier.height(12.dp))
                         ObsidianTextField(
                             value = nextAction,
                             onValueChange = { nextAction = it },
@@ -627,94 +682,123 @@ fun TaskDetailScreen(
                             maxLines = 3,
                             modifier = Modifier.fillMaxWidth()
                         )
-                        Spacer(Modifier.height(14.dp))
-                        ObsidianTextField(
-                            value = tagsText,
-                            onValueChange = { tagsText = it },
-                            label = "标签（逗号分隔）",
-                            modifier = Modifier.fillMaxWidth()
-                        )
+                    }
+                }
 
-                        Spacer(Modifier.height(18.dp))
-                        HorizontalDivider(
-                            thickness = 0.6.dp,
-                            color = tokens.rimBorder.copy(alpha = 0.6f)
-                        )
-                        Spacer(Modifier.height(16.dp))
-
-                        // 权重区：清晰层次 + 纤细滑块 + 激活态预设胶囊
+                // 区块 2：执行子步骤（紧贴任务内容，打开详情即见即勾即加，全部支持一键撤回）
+                ObsidianCard(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 18.dp)
+                ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Text(
-                                    text = "优先级权重",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Medium,
-                                    color = tokens.textPrimary
-                                )
-                                Text(
-                                    text = "≥90 强提醒",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = tokens.textMuted
-                                )
-                            }
+                            Text(
+                                text = "执行子步骤",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontSize = 15.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                ),
+                                color = tokens.textPrimary
+                            )
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = weightTint.copy(alpha = if (tokens.isDark) 0.20f else 0.12f),
+                                color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.18f else 0.10f),
                                 tonalElevation = 0.dp
                             ) {
                                 Text(
-                                    text = "$currentWeight · ${weightLevelLabel(currentWeight)}",
+                                    text = "${localSubSteps.count { it.second }} / ${localSubSteps.size}",
                                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    color = weightTint,
-                                    fontWeight = FontWeight.Bold,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.accentBlue,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                                 )
                             }
                         }
 
-                        Spacer(Modifier.height(12.dp))
-                        DetailWeightSlider(
-                            value = weightSlider,
-                            onValueChange = { weightSlider = it },
-                            accentColor = weightTint,
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                        Spacer(Modifier.height(12.dp))
+                        if (localSubSteps.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                localSubSteps.forEachIndexed { idx, (content, isDone) ->
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Checkbox(
+                                            checked = isDone,
+                                            onCheckedChange = { checked ->
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                commitDiscreteChange(replaceSubSteps = true) { cur ->
+                                                    cur.copy(
+                                                        subSteps = cur.subSteps.toMutableList().also {
+                                                            it[idx] = content to checked
+                                                        }
+                                                    )
+                                                }
+                                            },
+                                            colors = CheckboxDefaults.colors(
+                                                checkedColor = tokens.semanticGreen,
+                                                uncheckedColor = tokens.textMuted,
+                                                checkmarkColor = Color.White
+                                            )
+                                        )
+                                        Text(
+                                            text = content,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = if (isDone) tokens.textMuted else tokens.textPrimary,
+                                            textDecoration = if (isDone) TextDecoration.LineThrough else TextDecoration.None,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        IconButton(onClick = {
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            commitDiscreteChange(replaceSubSteps = true) { cur ->
+                                                cur.copy(
+                                                    subSteps = cur.subSteps.toMutableList().also { it.removeAt(idx) }
+                                                )
+                                            }
+                                        }) {
+                                            Icon(Icons.Default.DeleteOutline, "删除步骤", tint = tokens.textMuted, modifier = Modifier.size(18.dp))
+                                        }
+                                    }
+                                    if (idx < localSubSteps.lastIndex) {
+                                        HorizontalDivider(
+                                            thickness = 0.5.dp,
+                                            color = tokens.rimBorder.copy(alpha = 0.45f),
+                                            modifier = Modifier.padding(start = 42.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
 
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            DetailQuickPill(
-                                text = "死磕 95",
-                                tint = tokens.semanticUrgent,
-                                active = currentWeight >= 90,
-                                modifier = Modifier.weight(1f)
-                            ) { weightSlider = 95f }
-                            DetailQuickPill(
-                                text = "重点 85",
-                                tint = tokens.semanticWarning,
-                                active = currentWeight in 70..89,
-                                modifier = Modifier.weight(1f)
-                            ) { weightSlider = 85f }
-                            DetailQuickPill(
-                                text = "常规 55",
-                                tint = tokens.accentBlue,
-                                active = currentWeight < 70,
-                                modifier = Modifier.weight(1f)
-                            ) { weightSlider = 55f }
+                            ObsidianTextField(newStepText, { newStepText = it }, "新增子步骤", Modifier.weight(1f))
+                            ObsidianGlassCircleButton(
+                                icon = Icons.Default.Add,
+                                contentDescription = "添加步骤",
+                                tint = if (newStepText.isNotBlank()) tokens.accentBlue else tokens.textMuted,
+                                onClick = {
+                                    val clean = newStepText.trim()
+                                    if (clean.isNotEmpty()) {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        commitDiscreteChange(replaceSubSteps = true) { cur ->
+                                            cur.copy(subSteps = cur.subSteps + (clean to false))
+                                        }
+                                        newStepText = ""
+                                    }
+                                }
+                            )
                         }
                     }
                 }
 
-                // 分组 2：时间与重复周期
+                // 区块 3：提醒与周期
                 ObsidianCard(
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = 18.dp, vertical = 18.dp)
@@ -752,7 +836,9 @@ fun TaskDetailScreen(
                             onToggleExpand = {
                                 expandedTimePicker = if (expandedTimePicker == "remind") null else "remind"
                             },
-                            onSelectDateTime = { remindTimeText = it },
+                            onSelectDateTime = { picked ->
+                                commitDiscreteChange { cur -> cur.copy(remindTimeText = picked) }
+                            },
                             modifier = Modifier.fillMaxWidth()
                         )
 
@@ -767,7 +853,8 @@ fun TaskDetailScreen(
                                     active = false,
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    remindTimeText = TimeUtils.formatDateTime(System.currentTimeMillis() + 30 * 60_000L, timezone)
+                                    val next = TimeUtils.formatDateTime(System.currentTimeMillis() + 30 * 60_000L, timezone)
+                                    commitDiscreteChange { cur -> cur.copy(remindTimeText = next) }
                                 }
                                 DetailQuickPill(
                                     text = "+2h",
@@ -775,7 +862,8 @@ fun TaskDetailScreen(
                                     active = false,
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    remindTimeText = TimeUtils.formatDateTime(System.currentTimeMillis() + 120 * 60_000L, timezone)
+                                    val next = TimeUtils.formatDateTime(System.currentTimeMillis() + 120 * 60_000L, timezone)
+                                    commitDiscreteChange { cur -> cur.copy(remindTimeText = next) }
                                 }
                                 DetailQuickPill(
                                     text = "明早 9:30",
@@ -783,7 +871,8 @@ fun TaskDetailScreen(
                                     active = false,
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    remindTimeText = TimeUtils.formatDateTime(TimeUtils.computeNextMorning930(timezone), timezone)
+                                    val next = TimeUtils.formatDateTime(TimeUtils.computeNextMorning930(timezone), timezone)
+                                    commitDiscreteChange { cur -> cur.copy(remindTimeText = next) }
                                 }
                             }
                         }
@@ -801,7 +890,6 @@ fun TaskDetailScreen(
                                 RecurrenceRule.WEEKLY to "每周",
                                 RecurrenceRule.MONTHLY to "每月"
                             )
-                            // 苹果风一体化分段条：5 档等宽对齐，彻底消除旧版右侧贴边拥挤
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -830,7 +918,10 @@ fun TaskDetailScreen(
                                                     Modifier
                                                 }
                                             )
-                                            .clickable { recurrence = code }
+                                            .clickable {
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                commitDiscreteChange { cur -> cur.copy(recurrence = code) }
+                                            }
                                             .padding(vertical = 8.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
@@ -857,13 +948,15 @@ fun TaskDetailScreen(
                             onToggleExpand = {
                                 expandedTimePicker = if (expandedTimePicker == "due") null else "due"
                             },
-                            onSelectDateTime = { dueTimeText = it },
+                            onSelectDateTime = { picked ->
+                                commitDiscreteChange { cur -> cur.copy(dueTimeText = picked) }
+                            },
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
 
-                // 分组 3：执行子步骤
+                // 区块 4：优先级与标签（高辨识度粗轨渐变滑块 + 70/90 门槛刻度 + 三档快选）
                 ObsidianCard(
                     modifier = Modifier.fillMaxWidth(),
                     contentPadding = PaddingValues(horizontal = 18.dp, vertical = 18.dp)
@@ -874,246 +967,196 @@ fun TaskDetailScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = "执行子步骤",
-                                style = MaterialTheme.typography.titleSmall.copy(
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.SemiBold
-                                ),
-                                color = tokens.textPrimary
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = "优先级权重",
+                                    style = MaterialTheme.typography.titleSmall.copy(
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    color = tokens.textPrimary
+                                )
+                                Text(
+                                    text = "≥90 强提醒",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textMuted
+                                )
+                            }
                             Surface(
                                 shape = RoundedCornerShape(999.dp),
-                                color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.18f else 0.10f),
+                                color = weightTint.copy(alpha = if (tokens.isDark) 0.22f else 0.14f),
+                                border = BorderStroke(0.75.dp, weightTint.copy(alpha = 0.45f)),
                                 tonalElevation = 0.dp
                             ) {
                                 Text(
-                                    text = if (hasDraftSubStepsChanges) {
-                                        "${draftSubSteps.count { it.second }} / ${draftSubSteps.size} 草稿"
-                                    } else {
-                                        "${steps.count { it.isDone }} / ${steps.size}"
-                                    },
+                                    text = "$currentWeight · ${weightLevelLabel(currentWeight)}",
                                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = tokens.accentBlue,
-                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                    color = weightTint,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                 )
                             }
                         }
 
-                        if (hasDraftSubStepsChanges) {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                draftSubSteps.forEachIndexed { idx, (content, isDone) ->
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Checkbox(
-                                            checked = isDone,
-                                            onCheckedChange = { checked ->
-                                                draftSubSteps = draftSubSteps.toMutableList().also {
-                                                    it[idx] = content to checked
-                                                }
-                                            },
-                                            colors = CheckboxDefaults.colors(
-                                                checkedColor = tokens.semanticGreen,
-                                                uncheckedColor = tokens.textMuted,
-                                                checkmarkColor = Color.White
-                                            )
-                                        )
-                                        Text(
-                                            text = content,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = if (isDone) tokens.textMuted else tokens.textPrimary,
-                                            textDecoration = if (isDone) TextDecoration.LineThrough else TextDecoration.None,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        IconButton(onClick = {
-                                            draftSubSteps = draftSubSteps.toMutableList().also { it.removeAt(idx) }
-                                        }) {
-                                            Icon(Icons.Default.DeleteOutline, "删除步骤", tint = tokens.textMuted, modifier = Modifier.size(18.dp))
-                                        }
-                                    }
-                                    if (idx < draftSubSteps.lastIndex) {
-                                        HorizontalDivider(
-                                            thickness = 0.5.dp,
-                                            color = tokens.rimBorder.copy(alpha = 0.45f),
-                                            modifier = Modifier.padding(start = 42.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        } else {
-                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                steps.forEachIndexed { idx, step ->
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Checkbox(
-                                            checked = step.isDone,
-                                            onCheckedChange = { onToggleSubStep(step) },
-                                            colors = CheckboxDefaults.colors(
-                                                checkedColor = tokens.semanticGreen,
-                                                uncheckedColor = tokens.textMuted,
-                                                checkmarkColor = Color.White
-                                            )
-                                        )
-                                        Text(
-                                            text = step.content,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = if (step.isDone) tokens.textMuted else tokens.textPrimary,
-                                            textDecoration = if (step.isDone) TextDecoration.LineThrough else TextDecoration.None,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        IconButton(onClick = { onDeleteSubStep(step.id) }) {
-                                            Icon(Icons.Default.DeleteOutline, "删除步骤", tint = tokens.textMuted, modifier = Modifier.size(18.dp))
-                                        }
-                                    }
-                                    if (idx < steps.lastIndex) {
-                                        HorizontalDivider(
-                                            thickness = 0.5.dp,
-                                            color = tokens.rimBorder.copy(alpha = 0.45f),
-                                            modifier = Modifier.padding(start = 42.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
                         Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            ObsidianTextField(newStepText, { newStepText = it }, "新增子步骤", Modifier.weight(1f))
-                            ObsidianGlassCircleButton(
-                                icon = Icons.Default.Add,
-                                contentDescription = "添加步骤",
-                                tint = if (newStepText.isNotBlank()) tokens.accentBlue else tokens.textMuted,
-                                onClick = {
-                                    val clean = newStepText.trim()
-                                    if (clean.isNotEmpty()) {
-                                        if (hasDraftSubStepsChanges) {
-                                            draftSubSteps = draftSubSteps + (clean to false)
-                                        } else {
-                                            onAddSubStep(task.id, clean, steps.size)
-                                        }
-                                        newStepText = ""
-                                    }
-                                }
-                            )
+                            DetailQuickPill(
+                                text = "死磕 95",
+                                tint = tokens.semanticUrgent,
+                                active = currentWeight >= 90,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                commitDiscreteChange { cur -> cur.copy(weight = 95) }
+                            }
+                            DetailQuickPill(
+                                text = "重点 85",
+                                tint = tokens.semanticWarning,
+                                active = currentWeight in 70..89,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                commitDiscreteChange { cur -> cur.copy(weight = 85) }
+                            }
+                            DetailQuickPill(
+                                text = "常规 55",
+                                tint = tokens.accentBlue,
+                                active = currentWeight < 70,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                commitDiscreteChange { cur -> cur.copy(weight = 55) }
+                            }
                         }
-                    }
-                }
 
-                // 分组 4：背景备注
-                ObsidianCard(
-                    modifier = Modifier.fillMaxWidth(),
-                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 18.dp)
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text(
-                            text = "背景与备注",
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.SemiBold
-                            ),
-                            color = tokens.textPrimary
+                        DetailWeightSlider(
+                            value = weightSlider,
+                            onDragStart = {
+                                if (!isDraggingWeight) {
+                                    isDraggingWeight = true
+                                    weightBeforeDrag = buildCurrentSnapshot()
+                                }
+                            },
+                            onValueChange = { weightSlider = it },
+                            onValueChangeFinished = {
+                                val finalWeight = weightSlider.roundToInt()
+                                val base = weightBeforeDrag ?: lastSavedSnapshot
+                                isDraggingWeight = false
+                                weightBeforeDrag = null
+                                if (finalWeight != base.weight) {
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    pushUndoSnapshot(base)
+                                    persistSnapshot(buildCurrentSnapshot(overrideWeight = finalWeight), replaceSubSteps = false)
+                                }
+                            },
+                            accentColor = weightTint,
+                            modifier = Modifier.fillMaxWidth()
                         )
+
+                        HorizontalDivider(
+                            thickness = 0.6.dp,
+                            color = tokens.rimBorder.copy(alpha = 0.5f)
+                        )
+
                         ObsidianTextField(
-                            value = notes,
-                            onValueChange = { notes = it },
-                            label = "金额、单号、联系人等补充信息",
-                            singleLine = false,
-                            minLines = 3,
-                            maxLines = 6,
+                            value = tagsText,
+                            onValueChange = { tagsText = it },
+                            label = "标签（逗号分隔）",
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
                 }
 
-                // 底部主操作区
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Button(
-                        onClick = saveCurrentChanges,
-                        shape = RoundedCornerShape(999.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = tokens.accentBlue,
-                            contentColor = tokens.onAccent
-                        ),
-                        contentPadding = PaddingValues(vertical = 14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Icon(Icons.Default.Save, null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("保存修改并同步闹钟", fontWeight = FontWeight.Bold)
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                        if (task.status == TaskStatus.TODO) {
-                            Surface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .bounceClick {
-                                        onMarkDone(task.id)
-                                        onBack()
-                                    },
-                                shape = RoundedCornerShape(999.dp),
-                                color = tokens.semanticGreen.copy(alpha = if (tokens.isDark) 0.18f else 0.12f),
-                                border = BorderStroke(0.75.dp, tokens.semanticGreen.copy(alpha = 0.4f)),
-                                tonalElevation = 0.dp
+                // 底部快捷完结 / 归档区（已彻底取消冗余“保存修改并同步闹钟”按钮）
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
+                    if (task.status == TaskStatus.TODO) {
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .bounceClick {
+                                    flushPendingTextEdits()
+                                    onMarkDone(task.id)
+                                    onBack()
+                                },
+                            shape = RoundedCornerShape(999.dp),
+                            color = tokens.semanticGreen.copy(alpha = if (tokens.isDark) 0.18f else 0.12f),
+                            border = BorderStroke(0.75.dp, tokens.semanticGreen.copy(alpha = 0.4f)),
+                            tonalElevation = 0.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 13.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(vertical = 12.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.Default.Check, null, tint = tokens.semanticGreen, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("标记完成", color = tokens.semanticGreen, fontWeight = FontWeight.SemiBold)
-                                }
+                                Icon(Icons.Default.Check, null, tint = tokens.semanticGreen, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("标记完成", color = tokens.semanticGreen, fontWeight = FontWeight.SemiBold)
                             }
+                        }
 
-                            Surface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .bounceClick {
-                                        onArchive(task.id)
-                                        onBack()
-                                    },
-                                shape = RoundedCornerShape(999.dp),
-                                color = tokens.surfaceSubtle,
-                                border = BorderStroke(0.75.dp, tokens.rimBorderStrong),
-                                tonalElevation = 0.dp
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .bounceClick {
+                                    flushPendingTextEdits()
+                                    onArchive(task.id)
+                                    onBack()
+                                },
+                            shape = RoundedCornerShape(999.dp),
+                            color = tokens.surfaceSubtle,
+                            border = BorderStroke(0.75.dp, tokens.rimBorderStrong),
+                            tonalElevation = 0.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(vertical = 13.dp),
+                                horizontalArrangement = Arrangement.Center,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(vertical = 12.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.Default.Archive, null, tint = tokens.textSecondary, modifier = Modifier.size(18.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text("归档", color = tokens.textPrimary, fontWeight = FontWeight.Medium)
-                                }
+                                Icon(Icons.Default.Archive, null, tint = tokens.textSecondary, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("归档", color = tokens.textPrimary, fontWeight = FontWeight.Medium)
                             }
-                        } else {
-                            Surface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .bounceClick { onReopen(task.id) },
-                                shape = RoundedCornerShape(999.dp),
-                                color = tokens.accentBlue.copy(alpha = 0.16f),
-                                border = BorderStroke(0.75.dp, tokens.accentBlue.copy(alpha = 0.4f)),
-                                tonalElevation = 0.dp
-                            ) {
-                                Box(modifier = Modifier.padding(vertical = 12.dp), contentAlignment = Alignment.Center) {
-                                    Text("重新激活待办", color = tokens.accentBlue, fontWeight = FontWeight.SemiBold)
-                                }
+                        }
+                    } else {
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .bounceClick {
+                                    flushPendingTextEdits()
+                                    onReopen(task.id)
+                                },
+                            shape = RoundedCornerShape(999.dp),
+                            color = tokens.accentBlue.copy(alpha = 0.16f),
+                            border = BorderStroke(0.75.dp, tokens.accentBlue.copy(alpha = 0.4f)),
+                            tonalElevation = 0.dp
+                        ) {
+                            Box(modifier = Modifier.padding(vertical = 13.dp), contentAlignment = Alignment.Center) {
+                                Text("重新激活待办", color = tokens.accentBlue, fontWeight = FontWeight.SemiBold)
                             }
                         }
                     }
                 }
+
+                // 低调创建元信息底注（取代原先霸屏的顶部大分数横幅）
+                Text(
+                    text = "${if (task.isExplicitTime) "显式时间" else "AI 自动排期"} · 创建于 ${
+                        TimeUtils.formatDateTime(task.createdAtMillis, timezone)
+                    }" + buildString {
+                        if (task.snoozeCount > 0) append(" · 已顺延 ${task.snoozeCount} 次")
+                        if (task.lifetimeNagCount > 0) append(" · 催办 ${task.lifetimeNagCount} 次")
+                    },
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    color = tokens.textMuted.copy(alpha = 0.75f),
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp)
+                )
             }
         }
     }
@@ -1140,75 +1183,165 @@ fun TaskDetailScreen(
 }
 
 /**
- * 苹果风纤细权重滑块（6dp 圆角轨道 + 20dp 柔影圆形滑珠，替代 Material 3 默认粗条滑块）
+ * 高辨识度分段刻度权重滑块：
+ * - 12dp 清晰底槽 + 70/90 门槛刻度标记 + 发光渐变激活进度条 + 26dp 实体浮雕圆润滑珠
+ * - 拖动过程零落库丝滑微调，点击或松手时触发 onValueChangeFinished 立即自动保存
  */
 @Composable
 private fun DetailWeightSlider(
     value: Float,
+    onDragStart: () -> Unit,
     onValueChange: (Float) -> Unit,
+    onValueChangeFinished: () -> Unit,
     accentColor: Color,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalTaskBrainTokens.current
     val density = LocalDensity.current
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val latestOnValueChangeFinished by rememberUpdatedState(onValueChangeFinished)
     val fraction = (value / 100f).coerceIn(0f, 1f)
-    val thumbSize = 22.dp
+    val thumbSize = 26.dp
 
-    BoxWithConstraints(
-        modifier = modifier
-            .height(32.dp)
-            .pointerInput(Unit) {
-                detectTapGestures { offset ->
-                    val w = size.width.toFloat().coerceAtLeast(1f)
-                    onValueChange(((offset.x / w).coerceIn(0f, 1f) * 100f))
-                }
-            }
-            .pointerInput(Unit) {
-                detectHorizontalDragGestures { change, _ ->
-                    change.consume()
-                    val w = size.width.toFloat().coerceAtLeast(1f)
-                    onValueChange(((change.position.x / w).coerceIn(0f, 1f) * 100f))
-                }
-            },
-        contentAlignment = Alignment.CenterStart
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
-        val thumbPx = with(density) { thumbSize.toPx() }
-        val trackWidthPx = (constraints.maxWidth - thumbPx).coerceAtLeast(1f)
-        val thumbOffsetX = (trackWidthPx * fraction).roundToInt()
-
-        // 轨道底槽
-        Box(
+        BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(6.dp)
-                .clip(RoundedCornerShape(999.dp))
-                .background(tokens.pillTrack.copy(alpha = if (tokens.isDark) 0.78f else 0.90f))
+                .height(34.dp)
+                .pointerInput(Unit) {
+                    detectTapGestures { offset ->
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        latestOnDragStart()
+                        latestOnValueChange(((offset.x / w).coerceIn(0f, 1f) * 100f))
+                        latestOnValueChangeFinished()
+                    }
+                }
+                .pointerInput(Unit) {
+                    detectHorizontalDragGestures(
+                        onDragStart = { latestOnDragStart() },
+                        onDragEnd = { latestOnValueChangeFinished() },
+                        onDragCancel = { latestOnValueChangeFinished() }
+                    ) { change, _ ->
+                        change.consume()
+                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        latestOnValueChange(((change.position.x / w).coerceIn(0f, 1f) * 100f))
+                    }
+                },
+            contentAlignment = Alignment.CenterStart
         ) {
-            // 激活进度条
+            val thumbPx = with(density) { thumbSize.toPx() }
+            val trackWidthPx = (constraints.maxWidth - thumbPx).coerceAtLeast(1f)
+            val thumbOffsetX = (trackWidthPx * fraction).roundToInt()
+
+            // 12dp 高对比度圆角凹槽底轨（含细腻边线与 70 / 90 门槛刻度线）
             Box(
                 modifier = Modifier
-                    .fillMaxWidth(fraction.coerceAtLeast(0.02f))
-                    .fillMaxHeight()
+                    .fillMaxWidth()
+                    .height(12.dp)
                     .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        if (tokens.isDark) Color.White.copy(alpha = 0.12f)
+                        else Color(0xFF0F172A).copy(alpha = 0.10f)
+                    )
+                    .border(
+                        width = 0.75.dp,
+                        color = if (tokens.isDark) Color.White.copy(alpha = 0.14f) else tokens.rimBorder,
+                        shape = RoundedCornerShape(999.dp)
+                    )
+            ) {
+                // 发光渐变激活进度条
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(fraction.coerceAtLeast(0.03f))
+                        .fillMaxHeight()
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(
+                            Brush.horizontalGradient(
+                                listOf(
+                                    accentColor.copy(alpha = 0.62f),
+                                    accentColor
+                                )
+                            )
+                        )
+                )
+
+                // 70（重点）与 90（死磕强提醒）门槛分界刻度
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.70f)
+                        .fillMaxHeight(),
+                    contentAlignment = Alignment.CenterEnd
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(1.5.dp)
+                            .height(7.dp)
+                            .clip(RoundedCornerShape(1.dp))
+                            .background(Color.White.copy(alpha = if (tokens.isDark) 0.42f else 0.72f))
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth(0.90f)
+                        .fillMaxHeight(),
+                    contentAlignment = Alignment.CenterEnd
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .width(1.5.dp)
+                            .height(8.dp)
+                            .clip(RoundedCornerShape(1.dp))
+                            .background(tokens.semanticUrgent.copy(alpha = 0.85f))
+                    )
+                }
+            }
+
+            // 26dp 实体浮雕发光滑珠（内部高亮色芯 + 外白环，一眼醒目）
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset(thumbOffsetX, 0) }
+                    .size(thumbSize)
+                    .shadow(
+                        elevation = 6.dp,
+                        shape = CircleShape,
+                        ambientColor = accentColor.copy(alpha = 0.55f),
+                        spotColor = accentColor.copy(alpha = 0.65f)
+                    )
+                    .clip(CircleShape)
+                    .background(Color.White)
+                    .padding(3.dp)
+                    .clip(CircleShape)
                     .background(accentColor)
             )
         }
 
-        // 圆形滑珠
-        Box(
+        // 底部轻标尺提示，让分档一目了然
+        Row(
             modifier = Modifier
-                .offset { IntOffset(thumbOffsetX, 0) }
-                .size(thumbSize)
-                .shadow(
-                    elevation = 4.dp,
-                    shape = CircleShape,
-                    ambientColor = tokens.shadowAmbient,
-                    spotColor = tokens.shadowContact
-                )
-                .clip(CircleShape)
-                .background(if (tokens.isDark) tokens.surfaceCardElevated else Color.White)
-                .border(2.dp, accentColor, CircleShape)
-        )
+                .fillMaxWidth()
+                .padding(horizontal = 2.dp),
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = "0 常规",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = tokens.textMuted
+            )
+            Text(
+                text = "70 重点",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = tokens.semanticWarning.copy(alpha = 0.85f)
+            )
+            Text(
+                text = "90 死磕",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = tokens.semanticUrgent.copy(alpha = 0.90f)
+            )
+        }
     }
 }
 
@@ -1225,13 +1358,13 @@ private fun DetailQuickPill(
         modifier = modifier.bounceClick(onClick = onClick),
         shape = RoundedCornerShape(12.dp),
         color = if (active) {
-            tint.copy(alpha = if (tokens.isDark) 0.22f else 0.13f)
+            tint.copy(alpha = if (tokens.isDark) 0.24f else 0.14f)
         } else {
             tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.62f else 0.78f)
         },
         border = BorderStroke(
-            width = if (active) 1.dp else 0.6.dp,
-            color = if (active) tint.copy(alpha = 0.55f) else tokens.rimBorder.copy(alpha = 0.7f)
+            width = if (active) 1.2.dp else 0.6.dp,
+            color = if (active) tint.copy(alpha = 0.65f) else tokens.rimBorder.copy(alpha = 0.7f)
         ),
         tonalElevation = 0.dp
     ) {
