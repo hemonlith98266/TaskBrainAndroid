@@ -99,7 +99,6 @@ import com.hemon.taskbrain.ui.components.ObsidianCard
 import com.hemon.taskbrain.ui.components.ObsidianDateTimeDropdownField
 import com.hemon.taskbrain.ui.components.ObsidianGlassCircleButton
 import com.hemon.taskbrain.ui.components.ObsidianTextField
-import com.hemon.taskbrain.ui.components.TaskBrainCanvas
 import com.hemon.taskbrain.ui.components.auroraSquircleTileSurface
 import com.hemon.taskbrain.ui.components.bounceClick
 import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
@@ -152,7 +151,7 @@ fun TaskDetailScreen(
     val tokens = LocalTaskBrainTokens.current
     val task = taskWithSubSteps?.task
     if (task == null) {
-        TaskBrainCanvas {
+        Box(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
@@ -238,7 +237,7 @@ fun TaskDetailScreen(
         }
     }
 
-    TaskBrainCanvas {
+    Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()

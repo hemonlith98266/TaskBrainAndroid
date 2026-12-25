@@ -49,8 +49,8 @@ import androidx.compose.material3.SnackbarResult
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -59,10 +59,14 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.IntentCompat
 import com.hemon.taskbrain.reminder.NotificationHelper
+import com.hemon.taskbrain.ui.components.PermanentQuickCaptureBar
+import com.hemon.taskbrain.ui.components.TaskBrainCanvas
 import com.hemon.taskbrain.ui.components.TaskBrainMotion
 import com.hemon.taskbrain.ui.components.bounceClick
 import com.hemon.taskbrain.ui.components.rememberReduceMotion
@@ -79,6 +83,9 @@ import com.hemon.taskbrain.util.AppUpdateManager
 import com.hemon.taskbrain.util.DocumentExtractor
 import com.hemon.taskbrain.util.ImageCompressor
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.time.LocalDate
 
 private sealed interface AppRoute {
@@ -177,13 +184,17 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
 
         setContent {
-            val settings by viewModel.settings.collectAsState()
+            // 根层仅订阅 themeMode，彻底隔绝打字/搜索/切 Tab 等高频状态，杜绝系统栏反复重绘
+            val themeModeFlow = remember(viewModel) {
+                viewModel.settings.map { it.themeMode }.distinctUntilChanged()
+            }
+            val themeMode by themeModeFlow.collectAsState(initial = viewModel.settings.value.themeMode)
 
-            TaskBrainTheme(themeMode = settings.themeMode) {
+            TaskBrainTheme(themeMode = themeMode) {
                 val tokens = LocalTaskBrainTokens.current
 
-                // 主题切换时实时同步状态栏与导航栏图标深浅色
-                SideEffect {
+                // 仅在深浅模式真正变化时同步系统栏反色（取代每帧重组即触发的 SideEffect）
+                LaunchedEffect(tokens.isDark) {
                     val isDark = tokens.isDark
                     enableEdgeToEdge(
                         statusBarStyle = if (isDark) {
@@ -198,31 +209,6 @@ class MainActivity : ComponentActivity() {
                         }
                     )
                 }
-
-                val tasks by viewModel.tasks.collectAsState()
-                val topSection by viewModel.topSection.collectAsState()
-                val selectedTab by viewModel.selectedTab.collectAsState()
-                val sortMode by viewModel.sortMode.collectAsState()
-                val selectedTag by viewModel.selectedTag.collectAsState()
-                val calendarIndex by viewModel.calendarIndex.collectAsState()
-                val tagCatalog by viewModel.tagCatalog.collectAsState()
-                val searchActive by viewModel.searchActive.collectAsState()
-                val searchQuery by viewModel.searchQuery.collectAsState()
-                val captureBarState by viewModel.captureBarState.collectAsState()
-                val batchPreviewItems by viewModel.batchPreviewItems.collectAsState()
-                val isBatchPreviewMinimized by viewModel.isBatchPreviewMinimized.collectAsState()
-                val rescueState by viewModel.rescueState.collectAsState()
-                val activeGuideTaskId by viewModel.activeGuideTaskId.collectAsState()
-                val isBreakingDown by viewModel.isBreakingDownMicroSteps.collectAsState()
-                val pickTimeTarget by viewModel.pickTimeTargetTask.collectAsState()
-                val isTestingApi by viewModel.isTestingApi.collectAsState()
-                val apiPingResult by viewModel.apiPingResult.collectAsState()
-                val isCheckingBalance by viewModel.isCheckingBalance.collectAsState()
-                val balanceStatusMessage by viewModel.balanceStatusMessage.collectAsState()
-                val isProbingModels by viewModel.isProbingModels.collectAsState()
-                val modelProbeMessage by viewModel.modelProbeMessage.collectAsState()
-                val showLowBalanceDialog by viewModel.showLowBalanceDialog.collectAsState()
-                val updateState by viewModel.updateState.collectAsState()
 
                 LaunchedEffect(Unit) {
                     viewModel.runStartupAiChecks()
@@ -239,353 +225,527 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
-                val snackbarHostState = remember { SnackbarHostState() }
-
-                LaunchedEffect(Unit) {
-                    viewModel.messages.collectLatest { banner ->
-                        val res = snackbarHostState.showSnackbar(
-                            message = banner.text,
-                            actionLabel = banner.actionLabel,
-                            duration = if (banner.actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short
-                        )
-                        if (res == SnackbarResult.ActionPerformed) {
-                            banner.onAction?.invoke()
-                        }
-                    }
+                // 全局极光活力呼吸联动：仅在布尔态切换时发射，打字期间 0 发射
+                val auroraHighEnergyFlow = remember(viewModel) {
+                    combine(
+                        viewModel.captureBarState.map { it.isAnalyzing || it.isParsingDocs }.distinctUntilChanged(),
+                        viewModel.isBreakingDownMicroSteps,
+                        viewModel.rescueState.map { it.isLoadingAi }.distinctUntilChanged(),
+                        viewModel.settings.map { it.hasActiveTempFocus(System.currentTimeMillis()) }.distinctUntilChanged(),
+                        viewModel.activeGuideTaskId.map { it != null }.distinctUntilChanged()
+                    ) { analyzing, breaking, rescueAi, tempFocus, inGuide ->
+                        analyzing || breaking || rescueAi || tempFocus || inGuide
+                    }.distinctUntilChanged()
                 }
+                val auroraHighEnergy by auroraHighEnergyFlow.collectAsState(initial = false)
 
-                BackHandler(enabled = activeGuideTaskId != null || rescueState.isVisible || currentRoute != AppRoute.Focus) {
-                    when {
-                        activeGuideTaskId != null -> viewModel.exitStepGuide()
-                        rescueState.isVisible -> viewModel.closeRescueMode()
-                        else -> currentRoute = AppRoute.Focus
-                    }
+                val isOverlayCoveringFlow = remember(viewModel) {
+                    combine(
+                        viewModel.rescueState.map { it.isVisible }.distinctUntilChanged(),
+                        viewModel.activeGuideTaskId.map { it != null }.distinctUntilChanged()
+                    ) { rescueVisible, hasGuide -> rescueVisible || hasGuide }.distinctUntilChanged()
                 }
+                val isOverlayCovering by isOverlayCoveringFlow.collectAsState(initial = false)
 
                 val reduceMotion = rememberReduceMotion()
-                Box(modifier = Modifier.fillMaxSize()) {
-                    AnimatedContent(
-                        targetState = currentRoute,
-                        transitionSpec = {
-                            if (reduceMotion) {
-                                fadeIn(tween(TaskBrainMotion.MICRO_MS)) togetherWith
-                                    fadeOut(tween(TaskBrainMotion.ROUTE_EXIT_MS))
-                            } else {
-                                val isPush = initialState == AppRoute.Focus && targetState != AppRoute.Focus
-                                val isPop = initialState != AppRoute.Focus && targetState == AppRoute.Focus
-                                when {
-                                    isPush -> (fadeIn(tween(TaskBrainMotion.ROUTE_ENTER_MS, easing = TaskBrainMotion.EaseOut)) +
-                                        slideInHorizontally(tween(TaskBrainMotion.ROUTE_ENTER_MS, easing = TaskBrainMotion.EaseOut)) { it / 10 }) togetherWith
-                                        (fadeOut(tween(TaskBrainMotion.ROUTE_EXIT_MS, easing = TaskBrainMotion.EaseOut)) +
-                                            slideOutHorizontally(tween(TaskBrainMotion.ROUTE_EXIT_MS, easing = TaskBrainMotion.EaseOut)) { -it / 16 })
-                                    isPop -> (fadeIn(tween(TaskBrainMotion.ROUTE_ENTER_MS, easing = TaskBrainMotion.EaseOut)) +
-                                        slideInHorizontally(tween(TaskBrainMotion.ROUTE_ENTER_MS, easing = TaskBrainMotion.EaseOut)) { -it / 16 }) togetherWith
-                                        (fadeOut(tween(TaskBrainMotion.ROUTE_EXIT_MS, easing = TaskBrainMotion.EaseOut)) +
-                                            slideOutHorizontally(tween(TaskBrainMotion.ROUTE_EXIT_MS, easing = TaskBrainMotion.EaseOut)) { it / 10 })
-                                    else -> fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut)) togetherWith
-                                        fadeOut(tween(110, easing = TaskBrainMotion.EaseOut))
-                                }
-                            }
-                        },
-                        label = "mainRouteTransition"
-                    ) { route ->
-                    when (route) {
-                        AppRoute.Focus -> {
-                            FocusScreen(
-                                allTasks = tasks,
-                                settings = settings,
-                                topSection = topSection,
-                                selectedTab = selectedTab,
-                                sortMode = sortMode,
-                                selectedTag = selectedTag,
-                                searchActive = searchActive,
-                                searchQuery = searchQuery,
-                                captureBarState = captureBarState,
-                                pickTimeTarget = pickTimeTarget,
-                                onSelectTopSection = viewModel::selectTopSection,
-                                onSelectTab = viewModel::selectTab,
-                                onToggleSort = viewModel::toggleSortMode,
-                                onSelectTag = viewModel::setTagFilter,
-                                calendarIndex = calendarIndex,
-                                legacyTags = tagCatalog.legacyTags,
-                                onAddCustomTag = viewModel::addCustomTag,
-                                onRemoveCustomTag = { viewModel.removeCustomTag(it) },
-                                onToggleHoliday = { iso ->
-                                    if (iso in settings.customHolidays) viewModel.removeCustomHoliday(iso)
-                                    else viewModel.addCustomHoliday(iso)
-                                },
-                                onToggleSearch = viewModel::toggleSearchActive,
-                                onSearchQueryChange = viewModel::updateSearchQuery,
-                                onOpenSettings = { currentRoute = AppRoute.Settings },
-                                onOpenTaskDetail = { id -> currentRoute = AppRoute.Detail(id) },
-                                onOpenRescueMode = viewModel::openRescueMode,
-                                onMarkDone = viewModel::markDone,
-                                onExecuteCustomAction = viewModel::executeCardQuickAction,
-                                onToggleSubStep = viewModel::toggleSubStep,
-                                onActivateTempFocus = viewModel::activateTempFocus,
-                                onClearTempFocus = { viewModel.clearTempFocus() },
-                                onReopenTask = viewModel::reopenTask,
-                                onDeleteTask = viewModel::deleteTask,
-                                onDeleteTasks = viewModel::deleteTasks,
-                                onArchiveAllDone = viewModel::archiveAllDoneTasks,
-                                onClearDoneAndArchived = viewModel::clearDoneOnlyTasks,
-                                onClearArchived = viewModel::clearArchivedTasks,
-                                onArchiveOverdueLowPriority = viewModel::archiveOverdueLowPriority,
-                                onCreateManualTask = viewModel::createManualTask,
-                                onCaptureTextChange = viewModel::updateCaptureText,
-                                onToggleCaptureTopPriority = viewModel::toggleCaptureTopPriority,
-                                onRequestVoice = ::launchVoiceInput,
-                                onRequestCamera = ::launchCameraCapture,
-                                onRequestGallery = { galleryPickerLauncher.launch("image/*") },
-                                onRequestDocument = ::launchDocumentPicker,
-                                onRemoveCaptureImage = viewModel::removeCaptureImage,
-                                onRemoveCaptureDocument = viewModel::removeCaptureDocument,
-                                onSubmitCapture = viewModel::submitAiCapture,
-                                onCancelAnalyze = viewModel::cancelActiveAiParse,
-                                onDismissPickTime = viewModel::dismissPickTimeDialog,
-                                onApplyPickedTime = viewModel::applyPickedTime,
-                                onReorderTask = viewModel::reorderTaskByNeighbors
-                            )
-                        }
 
-                        is AppRoute.Detail -> {
-                            val initialDetail = remember(route.taskId) {
-                                tasks.firstOrNull { it.task.id == route.taskId }
-                            }
-                            val detailFlow = remember(route.taskId) { viewModel.observeTask(route.taskId) }
-                            val detailItem by detailFlow.collectAsState(initial = initialDetail)
-                            TaskDetailScreen(
-                                taskWithSubSteps = detailItem,
-                                timezone = settings.timezone,
-                                onBack = { currentRoute = AppRoute.Focus },
-                                onStartStepGuide = { id ->
-                                    currentRoute = AppRoute.Focus
-                                    viewModel.startStepGuide(id)
-                                },
-                                onSave = viewModel::updateTaskDetails,
-                                onReplanDraft = viewModel::replanTaskDraft,
-                                onToggleSubStep = viewModel::toggleSubStep,
-                                onAddSubStep = viewModel::addSubStep,
-                                onDeleteSubStep = viewModel::deleteSubStep,
-                                onMarkDone = viewModel::markDone,
-                                onReopen = viewModel::reopenTask,
-                                onArchive = viewModel::archiveTask,
-                                onDelete = viewModel::deleteTask
-                            )
-                        }
-
-                        AppRoute.Settings -> {
-                            SettingsScreen(
-                                settings = settings,
-                                isTestingApi = isTestingApi,
-                                apiPingResult = apiPingResult,
-                                updateState = updateState,
-                                onBack = { currentRoute = AppRoute.Focus },
-                                onSetThemeMode = viewModel::setThemeMode,
-                                onUpdateCardSlot = viewModel::updateCardSlot,
-                                onApplyCardPreset = viewModel::applyCardPreset,
-                                onSelectPreset = viewModel::selectProviderPreset,
-                                onSaveApiConfig = viewModel::saveApiConfig,
-                                onTestApiConnection = viewModel::testApiConnection,
-                                onSetDisableThinking = viewModel::setDisableThinking,
-                                onSetAutoSaveAfterAi = viewModel::setAutoSaveAfterAi,
-                                onUpdateTimezone = viewModel::updateTimezone,
-                                onUpdateNagInterval = viewModel::updateNagInterval,
-                                onUpdateTempFocusDefaultMinutes = viewModel::updateTempFocusDefaultMinutes,
-                                onSetQuietHoursForNag = viewModel::setQuietHoursForNag,
-                                onUpdateQuietHoursWindow = viewModel::updateQuietHoursWindow,
-                                onUpdateWeekendQuietHoursWindow = viewModel::updateWeekendQuietHoursWindow,
-                                onAddCustomHoliday = viewModel::addCustomHoliday,
-                                onRemoveCustomHoliday = viewModel::removeCustomHoliday,
-                                onSetReminderSoundMode = viewModel::setReminderSoundMode,
-                                onPreviewReminderSound = viewModel::previewReminderSound,
-                                onExportBackup = {
-                                    exportBackupLauncher.launch("叮咚记_backup_${LocalDate.now()}.json")
-                                },
-                                onImportBackup = {
-                                    importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
-                                },
-                                onCheckAppUpdate = viewModel::checkAppUpdate,
-                                onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
-                                onRetryFallbackInstall = viewModel::retryFallbackInstall,
-                                onOpenReleaseInBrowser = viewModel::openReleaseInBrowser,
-                                onUpdateGithubToken = viewModel::updateGithubToken,
-                                onUpdateTagColorConfig = viewModel::updateTagColorConfig,
-                                isCheckingBalance = isCheckingBalance,
-                                balanceStatusMessage = balanceStatusMessage,
-                                isProbingModels = isProbingModels,
-                                modelProbeMessage = modelProbeMessage,
-                                onCheckApiBalance = { viewModel.checkApiBalance(manual = true) },
-                                onUpdateLowBalanceAlertEnabled = viewModel::updateLowBalanceAlertEnabled,
-                                onUpdateLowBalanceThreshold = viewModel::updateLowBalanceThreshold,
-                                onProbeOfficialModels = { viewModel.probeOfficialModels(manual = true) },
-                                onUpdateModelProbeIntervalHours = viewModel::updateModelProbeIntervalHours,
-                                onApplyDiscoveredModel = viewModel::applyDiscoveredModel,
-                                onDismissPendingNewModels = viewModel::dismissPendingNewModels
-                            )
-                        }
-                    }
-                    }
-
-                    // 阶段一：傻瓜救场梳理覆层
-                    if (rescueState.isVisible) {
-                        RescueTriageOverlay(
-                            firefight = rescueState.firefight,
-                            warmup = rescueState.warmup,
-                            aiSuggestedAlt = rescueState.aiSuggestedAlt,
-                            empathyLine = rescueState.empathyLine,
-                            isLoadingAi = rescueState.isLoadingAi,
-                            deferrableIds = rescueState.deferrableIds,
-                            timezone = settings.timezone,
-                            onDismiss = viewModel::closeRescueMode,
-                            onStartStepGuide = viewModel::startStepGuide,
-                            onOpenTaskMyself = { id ->
-                                viewModel.closeRescueMode()
-                                currentRoute = AppRoute.Detail(id)
-                            },
-                            onSwitchToAiAlt = viewModel::swapRescueWithAiAlt,
-                            onDeferOthersToTomorrow = viewModel::deferOthersInRescue
-                        )
-                    }
-
-                    // 阶段二：全屏单步「教小孩式」引导覆层
-                    activeGuideTaskId?.let { guideId ->
-                        val guideItem = tasks.firstOrNull { it.task.id == guideId }
-                        if (guideItem != null) {
-                            FullScreenStepGuideOverlay(
-                                taskWithSubSteps = guideItem,
-                                isBreakingDown = isBreakingDown,
-                                onCompleteCurrentStep = { sub -> viewModel.completeGuideStep(guideId, sub) },
-                                onBreakDownSmaller = { sub, text ->
-                                    viewModel.breakDownGuideStepSmaller(guideId, guideItem.task.title, sub, text)
-                                },
-                                onSuspendToTomorrow = { viewModel.suspendGuideToTomorrow(guideId) },
-                                onExitWithoutSuspend = viewModel::exitStepGuide
-                            )
-                        }
-                    }
-
-                    // AI 批量预览勾选 + Gemini 流光磁吸手拉调分抽屉（误触遮罩自动暂存不丢失）
-                    BatchPreviewSheet(
-                        items = batchPreviewItems,
-                        isVisible = !isBatchPreviewMinimized,
-                        onMinimize = viewModel::minimizeBatchPreview,
-                        onDiscard = viewModel::dismissBatchPreview,
-                        onToggleSelect = viewModel::toggleBatchItemSelected,
-                        onToggleTopPriority = viewModel::toggleBatchItemTopPriority,
-                        onScoreChange = viewModel::updateBatchItemScore,
-                        onUpdateItemDraft = viewModel::updateBatchItemDraft,
-                        onCommitSelected = viewModel::commitBatchPreview
-                    )
-
-                    // 误触收起后的常驻恢复悬浮横条（避开双层底栏与软键盘，无灰闪按压 + 扩充关闭热区）
-                    if (batchPreviewItems.isNotEmpty() && isBatchPreviewMinimized && currentRoute == AppRoute.Focus) {
-                        Surface(
+                // 全 App 唯一单实例视频同款 AGSL 极光背景：切页/弹覆层相位永不断裂、零双倍全屏过绘
+                TaskBrainCanvas(auroraHighEnergy = auroraHighEnergy) {
+                    Box(modifier = Modifier.fillMaxSize()) {
+                        AnimatedContent(
+                            targetState = currentRoute,
                             modifier = Modifier
-                                .align(Alignment.BottomCenter)
-                                .navigationBarsPadding()
-                                .imePadding()
-                                .padding(bottom = 132.dp, start = 16.dp, end = 16.dp)
-                                .fillMaxWidth()
-                                .bounceClick(onClick = viewModel::restoreBatchPreview),
-                            shape = RoundedCornerShape(18.dp),
-                            color = tokens.surfaceCardElevated,
-                            border = BorderStroke(1.dp, tokens.accentBlue.copy(alpha = 0.55f)),
-                            shadowElevation = 8.dp
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.AutoAwesome,
-                                    contentDescription = null,
-                                    tint = tokens.accentBlue,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "有 ${batchPreviewItems.size} 条 AI 拆解待确认 · 点击继续",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = tokens.textPrimary,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Box(
-                                    modifier = Modifier
-                                        .size(36.dp)
-                                        .clip(CircleShape)
-                                        .bounceClick(onClick = viewModel::dismissBatchPreview),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "放弃待确认列表",
-                                        tint = tokens.textSecondary,
-                                        modifier = Modifier.size(16.dp)
+                                .fillMaxSize()
+                                .graphicsLayer { alpha = if (isOverlayCovering) 0f else 1f }
+                                .drawWithContent { if (!isOverlayCovering) drawContent() },
+                            transitionSpec = {
+                                if (reduceMotion) {
+                                    fadeIn(tween(TaskBrainMotion.MICRO_MS)) togetherWith
+                                        fadeOut(tween(TaskBrainMotion.ROUTE_EXIT_MS))
+                                } else {
+                                    val isPush = initialState == AppRoute.Focus && targetState != AppRoute.Focus
+                                    val isPop = initialState != AppRoute.Focus && targetState == AppRoute.Focus
+                                    when {
+                                        isPush -> (fadeIn(tween(TaskBrainMotion.ROUTE_ENTER_MS, easing = TaskBrainMotion.EaseOut)) +
+                                            slideInHorizontally(tween(TaskBrainMotion.ROUTE_ENTER_MS, easing = TaskBrainMotion.EaseOut)) { it / 10 }) togetherWith
+                                            (fadeOut(tween(TaskBrainMotion.ROUTE_EXIT_MS, easing = TaskBrainMotion.EaseOut)) +
+                                                slideOutHorizontally(tween(TaskBrainMotion.ROUTE_EXIT_MS, easing = TaskBrainMotion.EaseOut)) { -it / 16 })
+                                        isPop -> (fadeIn(tween(TaskBrainMotion.ROUTE_ENTER_MS, easing = TaskBrainMotion.EaseOut)) +
+                                            slideInHorizontally(tween(TaskBrainMotion.ROUTE_ENTER_MS, easing = TaskBrainMotion.EaseOut)) { -it / 16 }) togetherWith
+                                            (fadeOut(tween(TaskBrainMotion.ROUTE_EXIT_MS, easing = TaskBrainMotion.EaseOut)) +
+                                                slideOutHorizontally(tween(TaskBrainMotion.ROUTE_EXIT_MS, easing = TaskBrainMotion.EaseOut)) { it / 10 })
+                                        else -> fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut)) togetherWith
+                                            fadeOut(tween(110, easing = TaskBrainMotion.EaseOut))
+                                    }
+                                }
+                            },
+                            label = "mainRouteTransition"
+                        ) { route ->
+                            when (route) {
+                                AppRoute.Focus -> {
+                                    FocusRouteHost(
+                                        viewModel = viewModel,
+                                        onOpenSettings = { currentRoute = AppRoute.Settings },
+                                        onOpenTaskDetail = { id -> currentRoute = AppRoute.Detail(id) },
+                                        onRequestVoice = ::launchVoiceInput,
+                                        onRequestCamera = ::launchCameraCapture,
+                                        onRequestGallery = { galleryPickerLauncher.launch("image/*") },
+                                        onRequestDocument = ::launchDocumentPicker
+                                    )
+                                }
+
+                                is AppRoute.Detail -> {
+                                    DetailRouteHost(
+                                        viewModel = viewModel,
+                                        taskId = route.taskId,
+                                        onBack = { currentRoute = AppRoute.Focus },
+                                        onStartStepGuide = { id ->
+                                            currentRoute = AppRoute.Focus
+                                            viewModel.startStepGuide(id)
+                                        }
+                                    )
+                                }
+
+                                AppRoute.Settings -> {
+                                    SettingsRouteHost(
+                                        viewModel = viewModel,
+                                        onBack = { currentRoute = AppRoute.Focus },
+                                        onExportBackup = {
+                                            exportBackupLauncher.launch("叮咚记_backup_${LocalDate.now()}.json")
+                                        },
+                                        onImportBackup = {
+                                            importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
+                                        }
                                     )
                                 }
                             }
                         }
-                    }
 
-                    // 悬浮于双层底栏上方的双主题 Snackbar（随软键盘抬升，支持 5 秒撤销按钮）
-                    SnackbarHost(
-                        hostState = snackbarHostState,
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .navigationBarsPadding()
-                            .imePadding()
-                            .padding(
-                                bottom = if (currentRoute == AppRoute.Focus) 132.dp else 20.dp,
-                                start = 14.dp,
-                                end = 14.dp
-                            )
-                    ) { data ->
-                        Snackbar(
-                            snackbarData = data,
-                            shape = RoundedCornerShape(16.dp),
-                            containerColor = tokens.surfaceCardElevated,
-                            contentColor = tokens.textPrimary,
-                            actionColor = tokens.accentBlue
-                        )
-                    }
-
-                    // 低余额提醒弹窗（支持「已知晓，后续不弹出」）
-                    if (showLowBalanceDialog && settings.lastKnownBalance != null) {
-                        AlertDialog(
-                            onDismissRequest = viewModel::closeLowBalanceDialogTemporarily,
-                            containerColor = tokens.surfaceCardElevated,
-                            shape = RoundedCornerShape(24.dp),
-                            title = {
-                                Text("API 余额偏低提醒", color = tokens.textPrimary, fontWeight = FontWeight.Bold)
-                            },
-                            text = {
-                                Text(
-                                    text = "当前服务商（${settings.providerPreset.displayName}）余额为 ${
-                                        "%.2f".format(settings.lastKnownBalance)
-                                    } ${settings.lastKnownBalanceCurrency}，已低于设定阈值 ${
-                                        "%.2f".format(settings.lowBalanceThreshold)
-                                    } ${settings.lastKnownBalanceCurrency}。建议及时充值以免影响 AI 解析。",
-                                    color = tokens.textSecondary
-                                )
-                            },
-                            confirmButton = {
-                                TextButton(onClick = {
-                                    viewModel.closeLowBalanceDialogTemporarily()
-                                    currentRoute = AppRoute.Settings
-                                }) {
-                                    Text("去设置查看", color = tokens.accentBlue, fontWeight = FontWeight.Bold)
-                                }
-                            },
-                            dismissButton = {
-                                TextButton(onClick = viewModel::dismissLowBalanceAlert) {
-                                    Text("已知晓，不再提醒", color = tokens.textSecondary)
-                                }
-                            }
+                        MainOverlaysHost(
+                            viewModel = viewModel,
+                            currentRoute = currentRoute,
+                            onNavigateToFocus = { currentRoute = AppRoute.Focus },
+                            onNavigateToDetail = { id -> currentRoute = AppRoute.Detail(id) },
+                            onNavigateToSettings = { currentRoute = AppRoute.Settings }
                         )
                     }
                 }
+            }
+        }
+    }
+
+    @Composable
+    private fun FocusRouteHost(
+        viewModel: TaskBrainViewModel,
+        onOpenSettings: () -> Unit,
+        onOpenTaskDetail: (Long) -> Unit,
+        onRequestVoice: () -> Unit,
+        onRequestCamera: () -> Unit,
+        onRequestGallery: () -> Unit,
+        onRequestDocument: () -> Unit
+    ) {
+        val tasks by viewModel.tasks.collectAsState()
+        val settings by viewModel.settings.collectAsState()
+        val topSection by viewModel.topSection.collectAsState()
+        val selectedTab by viewModel.selectedTab.collectAsState()
+        val sortMode by viewModel.sortMode.collectAsState()
+        val selectedTag by viewModel.selectedTag.collectAsState()
+        val calendarIndex by viewModel.calendarIndex.collectAsState()
+        val tagCatalog by viewModel.tagCatalog.collectAsState()
+        val searchActive by viewModel.searchActive.collectAsState()
+        val searchQuery by viewModel.searchQuery.collectAsState()
+        val pickTimeTarget by viewModel.pickTimeTargetTask.collectAsState()
+
+        FocusScreen(
+            allTasks = tasks,
+            settings = settings,
+            topSection = topSection,
+            selectedTab = selectedTab,
+            sortMode = sortMode,
+            selectedTag = selectedTag,
+            searchActive = searchActive,
+            searchQuery = searchQuery,
+            pickTimeTarget = pickTimeTarget,
+            onSelectTopSection = viewModel::selectTopSection,
+            onSelectTab = viewModel::selectTab,
+            onToggleSort = viewModel::toggleSortMode,
+            onSelectTag = viewModel::setTagFilter,
+            calendarIndex = calendarIndex,
+            legacyTags = tagCatalog.legacyTags,
+            onAddCustomTag = viewModel::addCustomTag,
+            onRemoveCustomTag = { viewModel.removeCustomTag(it) },
+            onToggleHoliday = { iso ->
+                if (iso in settings.customHolidays) viewModel.removeCustomHoliday(iso)
+                else viewModel.addCustomHoliday(iso)
+            },
+            onToggleSearch = viewModel::toggleSearchActive,
+            onSearchQueryChange = viewModel::updateSearchQuery,
+            onOpenSettings = onOpenSettings,
+            onOpenTaskDetail = onOpenTaskDetail,
+            onOpenRescueMode = viewModel::openRescueMode,
+            onMarkDone = viewModel::markDone,
+            onExecuteCustomAction = viewModel::executeCardQuickAction,
+            onToggleSubStep = viewModel::toggleSubStep,
+            onActivateTempFocus = viewModel::activateTempFocus,
+            onClearTempFocus = { viewModel.clearTempFocus() },
+            onReopenTask = viewModel::reopenTask,
+            onDeleteTask = viewModel::deleteTask,
+            onDeleteTasks = viewModel::deleteTasks,
+            onArchiveAllDone = viewModel::archiveAllDoneTasks,
+            onClearDoneAndArchived = viewModel::clearDoneOnlyTasks,
+            onClearArchived = viewModel::clearArchivedTasks,
+            onArchiveOverdueLowPriority = viewModel::archiveOverdueLowPriority,
+            onCreateManualTask = viewModel::createManualTask,
+            onDismissPickTime = viewModel::dismissPickTimeDialog,
+            onApplyPickedTime = viewModel::applyPickedTime,
+            onReorderTask = viewModel::reorderTaskByNeighbors,
+            bottomCaptureBar = { placeholder ->
+                CaptureBarHost(
+                    viewModel = viewModel,
+                    defaultTempFocusMinutes = settings.tempFocusDefaultMinutes,
+                    placeholder = placeholder,
+                    onRequestVoice = onRequestVoice,
+                    onRequestCamera = onRequestCamera,
+                    onRequestGallery = onRequestGallery,
+                    onRequestDocument = onRequestDocument
+                )
+            }
+        )
+    }
+
+    /** 独立订阅底部速记状态：打字仅重组输入条自身，首页列表与顶栏 0 重组 */
+    @Composable
+    private fun CaptureBarHost(
+        viewModel: TaskBrainViewModel,
+        defaultTempFocusMinutes: Int,
+        placeholder: String,
+        onRequestVoice: () -> Unit,
+        onRequestCamera: () -> Unit,
+        onRequestGallery: () -> Unit,
+        onRequestDocument: () -> Unit
+    ) {
+        val captureBarState by viewModel.captureBarState.collectAsState()
+        PermanentQuickCaptureBar(
+            inputText = captureBarState.inputText,
+            imageUris = captureBarState.imageUris,
+            attachedDocs = captureBarState.attachedDocs,
+            isParsingDocs = captureBarState.isParsingDocs,
+            isAnalyzing = captureBarState.isAnalyzing,
+            setAsTopPriority = captureBarState.setAsTopPriority,
+            defaultTempFocusMinutes = defaultTempFocusMinutes,
+            placeholder = placeholder,
+            onTextChange = viewModel::updateCaptureText,
+            onToggleTopPriority = viewModel::toggleCaptureTopPriority,
+            onRequestVoice = onRequestVoice,
+            onRequestCamera = onRequestCamera,
+            onRequestGallery = onRequestGallery,
+            onRequestDocument = onRequestDocument,
+            onRemoveImage = viewModel::removeCaptureImage,
+            onRemoveDocument = viewModel::removeCaptureDocument,
+            onSubmit = viewModel::submitAiCapture,
+            onCancelAnalyze = viewModel::cancelActiveAiParse
+        )
+    }
+
+    @Composable
+    private fun DetailRouteHost(
+        viewModel: TaskBrainViewModel,
+        taskId: Long,
+        onBack: () -> Unit,
+        onStartStepGuide: (Long) -> Unit
+    ) {
+        val timezoneFlow = remember(viewModel) {
+            viewModel.settings.map { it.timezone }.distinctUntilChanged()
+        }
+        val timezone by timezoneFlow.collectAsState(initial = viewModel.settings.value.timezone)
+        val initialDetail = remember(taskId) {
+            viewModel.tasks.value.firstOrNull { it.task.id == taskId }
+        }
+        val detailFlow = remember(taskId) { viewModel.observeTask(taskId) }
+        val detailItem by detailFlow.collectAsState(initial = initialDetail)
+
+        TaskDetailScreen(
+            taskWithSubSteps = detailItem,
+            timezone = timezone,
+            onBack = onBack,
+            onStartStepGuide = onStartStepGuide,
+            onSave = viewModel::updateTaskDetails,
+            onReplanDraft = viewModel::replanTaskDraft,
+            onToggleSubStep = viewModel::toggleSubStep,
+            onAddSubStep = viewModel::addSubStep,
+            onDeleteSubStep = viewModel::deleteSubStep,
+            onMarkDone = viewModel::markDone,
+            onReopen = viewModel::reopenTask,
+            onArchive = viewModel::archiveTask,
+            onDelete = viewModel::deleteTask
+        )
+    }
+
+    @Composable
+    private fun SettingsRouteHost(
+        viewModel: TaskBrainViewModel,
+        onBack: () -> Unit,
+        onExportBackup: () -> Unit,
+        onImportBackup: () -> Unit
+    ) {
+        val settings by viewModel.settings.collectAsState()
+        val isTestingApi by viewModel.isTestingApi.collectAsState()
+        val apiPingResult by viewModel.apiPingResult.collectAsState()
+        val updateState by viewModel.updateState.collectAsState()
+        val isCheckingBalance by viewModel.isCheckingBalance.collectAsState()
+        val balanceStatusMessage by viewModel.balanceStatusMessage.collectAsState()
+        val isProbingModels by viewModel.isProbingModels.collectAsState()
+        val modelProbeMessage by viewModel.modelProbeMessage.collectAsState()
+
+        SettingsScreen(
+            settings = settings,
+            isTestingApi = isTestingApi,
+            apiPingResult = apiPingResult,
+            updateState = updateState,
+            onBack = onBack,
+            onSetThemeMode = viewModel::setThemeMode,
+            onUpdateCardSlot = viewModel::updateCardSlot,
+            onApplyCardPreset = viewModel::applyCardPreset,
+            onSelectPreset = viewModel::selectProviderPreset,
+            onSaveApiConfig = viewModel::saveApiConfig,
+            onTestApiConnection = viewModel::testApiConnection,
+            onSetDisableThinking = viewModel::setDisableThinking,
+            onSetAutoSaveAfterAi = viewModel::setAutoSaveAfterAi,
+            onUpdateTimezone = viewModel::updateTimezone,
+            onUpdateNagInterval = viewModel::updateNagInterval,
+            onUpdateTempFocusDefaultMinutes = viewModel::updateTempFocusDefaultMinutes,
+            onSetQuietHoursForNag = viewModel::setQuietHoursForNag,
+            onUpdateQuietHoursWindow = viewModel::updateQuietHoursWindow,
+            onUpdateWeekendQuietHoursWindow = viewModel::updateWeekendQuietHoursWindow,
+            onAddCustomHoliday = viewModel::addCustomHoliday,
+            onRemoveCustomHoliday = viewModel::removeCustomHoliday,
+            onSetReminderSoundMode = viewModel::setReminderSoundMode,
+            onPreviewReminderSound = viewModel::previewReminderSound,
+            onExportBackup = onExportBackup,
+            onImportBackup = onImportBackup,
+            onCheckAppUpdate = viewModel::checkAppUpdate,
+            onDownloadAndInstallUpdate = viewModel::downloadAndInstallUpdate,
+            onRetryFallbackInstall = viewModel::retryFallbackInstall,
+            onOpenReleaseInBrowser = viewModel::openReleaseInBrowser,
+            onUpdateGithubToken = viewModel::updateGithubToken,
+            onUpdateTagColorConfig = viewModel::updateTagColorConfig,
+            isCheckingBalance = isCheckingBalance,
+            balanceStatusMessage = balanceStatusMessage,
+            isProbingModels = isProbingModels,
+            modelProbeMessage = modelProbeMessage,
+            onCheckApiBalance = { viewModel.checkApiBalance(manual = true) },
+            onUpdateLowBalanceAlertEnabled = viewModel::updateLowBalanceAlertEnabled,
+            onUpdateLowBalanceThreshold = viewModel::updateLowBalanceThreshold,
+            onProbeOfficialModels = { viewModel.probeOfficialModels(manual = true) },
+            onUpdateModelProbeIntervalHours = viewModel::updateModelProbeIntervalHours,
+            onApplyDiscoveredModel = viewModel::applyDiscoveredModel,
+            onDismissPendingNewModels = viewModel::dismissPendingNewModels
+        )
+    }
+
+    @Composable
+    private fun MainOverlaysHost(
+        viewModel: TaskBrainViewModel,
+        currentRoute: AppRoute,
+        onNavigateToFocus: () -> Unit,
+        onNavigateToDetail: (Long) -> Unit,
+        onNavigateToSettings: () -> Unit
+    ) {
+        val tokens = LocalTaskBrainTokens.current
+        val rescueState by viewModel.rescueState.collectAsState()
+        val activeGuideTaskId by viewModel.activeGuideTaskId.collectAsState()
+        val isBreakingDown by viewModel.isBreakingDownMicroSteps.collectAsState()
+        val batchPreviewItems by viewModel.batchPreviewItems.collectAsState()
+        val isBatchPreviewMinimized by viewModel.isBatchPreviewMinimized.collectAsState()
+        val showLowBalanceDialog by viewModel.showLowBalanceDialog.collectAsState()
+        val settings by viewModel.settings.collectAsState()
+
+        val snackbarHostState = remember { SnackbarHostState() }
+
+        LaunchedEffect(Unit) {
+            viewModel.messages.collectLatest { banner ->
+                val res = snackbarHostState.showSnackbar(
+                    message = banner.text,
+                    actionLabel = banner.actionLabel,
+                    duration = if (banner.actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short
+                )
+                if (res == SnackbarResult.ActionPerformed) {
+                    banner.onAction?.invoke()
+                }
+            }
+        }
+
+        BackHandler(enabled = activeGuideTaskId != null || rescueState.isVisible || currentRoute != AppRoute.Focus) {
+            when {
+                activeGuideTaskId != null -> viewModel.exitStepGuide()
+                rescueState.isVisible -> viewModel.closeRescueMode()
+                else -> onNavigateToFocus()
+            }
+        }
+
+        Box(modifier = Modifier.fillMaxSize()) {
+            // 阶段一：傻瓜救场梳理覆层
+            if (rescueState.isVisible) {
+                RescueTriageOverlay(
+                    firefight = rescueState.firefight,
+                    warmup = rescueState.warmup,
+                    aiSuggestedAlt = rescueState.aiSuggestedAlt,
+                    empathyLine = rescueState.empathyLine,
+                    isLoadingAi = rescueState.isLoadingAi,
+                    deferrableIds = rescueState.deferrableIds,
+                    timezone = settings.timezone,
+                    onDismiss = viewModel::closeRescueMode,
+                    onStartStepGuide = viewModel::startStepGuide,
+                    onOpenTaskMyself = { id ->
+                        viewModel.closeRescueMode()
+                        onNavigateToDetail(id)
+                    },
+                    onSwitchToAiAlt = viewModel::swapRescueWithAiAlt,
+                    onDeferOthersToTomorrow = viewModel::deferOthersInRescue
+                )
+            }
+
+            // 阶段二：全屏单步「教小孩式」引导覆层（仅在激活时订阅对应单任务流）
+            activeGuideTaskId?.let { guideId ->
+                val initialGuide = remember(guideId) {
+                    viewModel.tasks.value.firstOrNull { it.task.id == guideId }
+                }
+                val guideFlow = remember(guideId) { viewModel.observeTask(guideId) }
+                val guideItem by guideFlow.collectAsState(initial = initialGuide)
+                guideItem?.let { currentGuide ->
+                    FullScreenStepGuideOverlay(
+                        taskWithSubSteps = currentGuide,
+                        isBreakingDown = isBreakingDown,
+                        onCompleteCurrentStep = { sub -> viewModel.completeGuideStep(guideId, sub) },
+                        onBreakDownSmaller = { sub, text ->
+                            viewModel.breakDownGuideStepSmaller(guideId, currentGuide.task.title, sub, text)
+                        },
+                        onSuspendToTomorrow = { viewModel.suspendGuideToTomorrow(guideId) },
+                        onExitWithoutSuspend = viewModel::exitStepGuide
+                    )
+                }
+            }
+
+            // AI 批量预览勾选 + Gemini 流光磁吸手拉调分同窗口抽屉（误触遮罩自动暂存不丢失）
+            BatchPreviewSheet(
+                items = batchPreviewItems,
+                isVisible = !isBatchPreviewMinimized,
+                timezone = settings.timezone,
+                onMinimize = viewModel::minimizeBatchPreview,
+                onDiscard = viewModel::dismissBatchPreview,
+                onToggleSelect = viewModel::toggleBatchItemSelected,
+                onToggleTopPriority = viewModel::toggleBatchItemTopPriority,
+                onScoreChange = viewModel::updateBatchItemScore,
+                onUpdateItemDraft = viewModel::updateBatchItemDraft,
+                onCommitSelected = viewModel::commitBatchPreview
+            )
+
+            // 误触收起后的常驻恢复悬浮横条（避开双层底栏与软键盘，无灰闪按压 + 扩充关闭热区）
+            if (batchPreviewItems.isNotEmpty() && isBatchPreviewMinimized && currentRoute == AppRoute.Focus) {
+                Surface(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .navigationBarsPadding()
+                        .imePadding()
+                        .padding(bottom = 132.dp, start = 16.dp, end = 16.dp)
+                        .fillMaxWidth()
+                        .bounceClick(onClick = viewModel::restoreBatchPreview),
+                    shape = RoundedCornerShape(18.dp),
+                    color = tokens.surfaceCardElevated,
+                    border = BorderStroke(1.dp, tokens.accentBlue.copy(alpha = 0.55f)),
+                    shadowElevation = 8.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = null,
+                            tint = tokens.accentBlue,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "有 ${batchPreviewItems.size} 条 AI 拆解待确认 · 点击继续",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tokens.textPrimary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .bounceClick(onClick = viewModel::dismissBatchPreview),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "放弃待确认列表",
+                                tint = tokens.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // 悬浮于双层底栏上方的双主题 Snackbar（随软键盘抬升，支持 5 秒撤销按钮）
+            SnackbarHost(
+                hostState = snackbarHostState,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
+                    .imePadding()
+                    .padding(
+                        bottom = if (currentRoute == AppRoute.Focus) 132.dp else 20.dp,
+                        start = 14.dp,
+                        end = 14.dp
+                    )
+            ) { data ->
+                Snackbar(
+                    snackbarData = data,
+                    shape = RoundedCornerShape(16.dp),
+                    containerColor = tokens.surfaceCardElevated,
+                    contentColor = tokens.textPrimary,
+                    actionColor = tokens.accentBlue
+                )
+            }
+
+            // 低余额提醒弹窗（支持「已知晓，后续不弹出」）
+            if (showLowBalanceDialog && settings.lastKnownBalance != null) {
+                AlertDialog(
+                    onDismissRequest = viewModel::closeLowBalanceDialogTemporarily,
+                    containerColor = tokens.surfaceCardElevated,
+                    shape = RoundedCornerShape(24.dp),
+                    title = {
+                        Text("API 余额偏低提醒", color = tokens.textPrimary, fontWeight = FontWeight.Bold)
+                    },
+                    text = {
+                        Text(
+                            text = "当前服务商（${settings.providerPreset.displayName}）余额为 ${
+                                "%.2f".format(settings.lastKnownBalance)
+                            } ${settings.lastKnownBalanceCurrency}，已低于设定阈值 ${
+                                "%.2f".format(settings.lowBalanceThreshold)
+                            } ${settings.lastKnownBalanceCurrency}。建议及时充值以免影响 AI 解析。",
+                            color = tokens.textSecondary
+                        )
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            viewModel.closeLowBalanceDialogTemporarily()
+                            onNavigateToSettings()
+                        }) {
+                            Text("去设置查看", color = tokens.accentBlue, fontWeight = FontWeight.Bold)
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = viewModel::dismissLowBalanceAlert) {
+                            Text("已知晓，不再提醒", color = tokens.textSecondary)
+                        }
+                    }
+                )
             }
         }
     }

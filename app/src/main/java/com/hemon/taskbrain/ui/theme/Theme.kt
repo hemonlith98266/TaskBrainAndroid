@@ -268,38 +268,54 @@ val LocalAuroraAccentState = staticCompositionLocalOf<State<Color>> { mutableSta
  */
 val LocalAuroraPhaseState = staticCompositionLocalOf<State<Float>> { mutableStateOf(0f) }
 
+/**
+ * 全局系统「减弱动效」开关（主题根部仅查询一次 ContentResolver，避免每枚按钮重复 IPC 查询）
+ */
+val LocalReduceMotion = staticCompositionLocalOf { false }
+
+/**
+ * 1:1 对齐参考视频 Google Gemini 暗夜深海四色极光色带：
+ * 深海钴蓝 → 幽深祖母绿 → 暗鎏金琥珀 → 深绯紫罗兰（低明度高质感，纯黑 OLED 舞台零刺眼）
+ */
 private val AuroraHueStops = listOf(
-    Triple(Color(0xFF1D4ED8), Color(0xFF4338CA), Color(0xFF2563EB)), // 钴蓝 / 靛蓝
-    Triple(Color(0xFF7C3AED), Color(0xFFBE185D), Color(0xFF9333EA)), // 紫罗兰 / 洋红
-    Triple(Color(0xFFD97706), Color(0xFFB45309), Color(0xFFF59E0B)), // 暖琥珀 / 鎏金
-    Triple(Color(0xFF4D7C0F), Color(0xFF0F766E), Color(0xFF65A30D)), // 橄榄青绿
-    Triple(Color(0xFF059669), Color(0xFF0284C7), Color(0xFF14B8A6))  // 翡翠 / 青蓝
+    Triple(Color(0xFF184BD6), Color(0xFF0E2B85), Color(0xFF3A7BFF)), // 深海钴蓝 / 午夜蓝
+    Triple(Color(0xFF0E7A4B), Color(0xFF07482C), Color(0xFF1CC47D)), // 幽深祖母绿 / 森林极光
+    Triple(Color(0xFF8C5710), Color(0xFF5A3308), Color(0xFFD28B28)), // 暗鎏金琥珀 / 暖铜金
+    Triple(Color(0xFF7B2148), Color(0xFF471B76), Color(0xFFB5457E))  // 深绯玫瑰 / 暗紫罗兰
 )
 
 /**
- * 专供图标与玻璃棱光的高饱和宝石渐变色盘（与背景 5 段极光严格同相位，彻底剔除浅色发褐/发脏）
+ * 浅色模式专享云雾极光色带（晴空蓝 → 翡翠薄荷 → 柔杏暖金 → 淡丁香紫），保证冰白底通透不发灰
+ */
+private val AuroraLightCanvasStops = listOf(
+    Triple(Color(0xFF3B82F6), Color(0xFF6366F1), Color(0xFF38BDF8)), // 晴空蓝 / 靛蓝
+    Triple(Color(0xFF10B981), Color(0xFF14B8A6), Color(0xFF34D399)), // 翡翠薄荷 / 碧青
+    Triple(Color(0xFFF59E0B), Color(0xFFFB923C), Color(0xFFFBBF24)), // 柔杏暖金 / 晨光琥珀
+    Triple(Color(0xFF8B5CF6), Color(0xFFEC4899), Color(0xFFA78BFA))  // 淡紫罗兰 / 樱绯红
+)
+
+/**
+ * 专供图标与玻璃棱光的高饱和宝石渐变色盘（与 4 段视频极光严格同相位，彻底剔除浅色发褐/发脏）
  */
 private val AuroraIconDarkStops = listOf(
-    Triple(Color(0xFF5EEAD4), Color(0xFF38BDF8), Color(0xFF818CF8)), // 冰青 → 天蓝 → 靛紫
-    Triple(Color(0xFF60A5FA), Color(0xFFA855F7), Color(0xFFF472B6)), // 钴蓝 → 紫罗兰 → 霓虹粉
-    Triple(Color(0xFFFDE047), Color(0xFFFB923C), Color(0xFFF43F5E)), // 鎏金 → 琥珀橙 → 珊瑚红
-    Triple(Color(0xFF6EE7B7), Color(0xFF14B8A6), Color(0xFF38BDF8)), // 翡翠 → 碧青 → 晴空蓝
-    Triple(Color(0xFF5EEAD4), Color(0xFF0EA5E9), Color(0xFFA78BFA))  // 翠青 → 蔚蓝 → 浅紫
+    Triple(Color(0xFF60A5FA), Color(0xFF38BDF8), Color(0xFF818CF8)), // 钴蓝 → 晴空 → 靛紫
+    Triple(Color(0xFF6EE7B7), Color(0xFF2DD4BF), Color(0xFF38BDF8)), // 祖母绿 → 碧青 → 冰蓝
+    Triple(Color(0xFFFDE047), Color(0xFFFB923C), Color(0xFFF59E0B)), // 鎏金 → 琥珀橙 → 暖金
+    Triple(Color(0xFFF472B6), Color(0xFFA855F7), Color(0xFF60A5FA))  // 霓虹绯红 → 紫罗兰 → 钴蓝
 )
 
 private val AuroraIconLightStops = listOf(
-    Triple(Color(0xFF0284C7), Color(0xFF3B82F6), Color(0xFF7C3AED)), // 晴空蓝 → 皇家蓝 → 炫紫
-    Triple(Color(0xFF4F46E5), Color(0xFF9333EA), Color(0xFFEC4899)), // 靛蓝 → 紫罗兰 → 玫红
-    Triple(Color(0xFFF59E0B), Color(0xFFEA580C), Color(0xFFE11D48)), // 暖金 → 焦糖橙 → 绯红
+    Triple(Color(0xFF0284C7), Color(0xFF2563EB), Color(0xFF6366F1)), // 晴空蓝 → 皇家蓝 → 靛蓝
     Triple(Color(0xFF059669), Color(0xFF0D9488), Color(0xFF0284C7)), // 祖母绿 → 孔雀青 → 湖蓝
-    Triple(Color(0xFF0D9488), Color(0xFF2563EB), Color(0xFF7C3AED))  // 碧玉青 → 宝石蓝 → 紫罗兰
+    Triple(Color(0xFFD97706), Color(0xFFEA580C), Color(0xFFE11D48)), // 鎏金 → 焦糖橙 → 绯红
+    Triple(Color(0xFF7C3AED), Color(0xFFDB2777), Color(0xFF2563EB))  // 紫罗兰 → 玫红 → 宝石蓝
 )
 
 /**
- * 完整极光色相无缝循环：钴蓝/靛蓝 → 紫罗兰/洋红 → 暖琥珀/鎏金 → 橄榄青绿 → 翡翠/青蓝
+ * 完整极光色相无缝循环（深色：深钴蓝 → 幽祖母绿 → 暗鎏金 → 深绯紫；浅色：纯净柔彩四段）
  */
-fun sampleAuroraHuePalette(phase: Float): Triple<Color, Color, Color> {
-    val stops = AuroraHueStops
+fun sampleAuroraHuePalette(phase: Float, isDark: Boolean = true): Triple<Color, Color, Color> {
+    val stops = if (isDark) AuroraHueStops else AuroraLightCanvasStops
     val n = stops.size
     val p = ((phase % 1f) + 1f) % 1f
     val scaled = p * n
@@ -492,8 +508,21 @@ fun TaskBrainTheme(
     }
     val tokens = if (useDark) DarkTaskBrainTokens else LightTaskBrainTokens
     val colorScheme = if (useDark) FullDarkColorScheme else FullLightColorScheme
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val reduceMotion = androidx.compose.runtime.remember(context) {
+        runCatching {
+            android.provider.Settings.Global.getFloat(
+                context.contentResolver,
+                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
+                1f
+            ) == 0f
+        }.getOrDefault(false)
+    }
 
-    CompositionLocalProvider(LocalTaskBrainTokens provides tokens) {
+    CompositionLocalProvider(
+        LocalTaskBrainTokens provides tokens,
+        LocalReduceMotion provides reduceMotion
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = TaskBrainTypography,

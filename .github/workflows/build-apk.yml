@@ -1,4 +1,4 @@
-name: Build 叮咚记 Debug APK & Release
+name: Build 叮咚记 Release APK (R8) & Release
 
 on:
   push:
@@ -36,7 +36,7 @@ jobs:
         with:
           gradle-version: '8.11.1'
 
-      - name: Restore fixed debug keystore (if configured in Secrets)
+      - name: Restore fixed signing keystore (if configured in Secrets)
         env:
           KEYSTORE_B64: ${{ secrets.TASKBRAIN_DEBUG_KEYSTORE_B64 }}
         run: |
@@ -44,24 +44,24 @@ jobs:
             mkdir -p "$HOME/.android"
             echo "$KEYSTORE_B64" | base64 --decode > "$HOME/.android/taskbrain-debug.jks"
             echo "TASKBRAIN_KEYSTORE_PATH=$HOME/.android/taskbrain-debug.jks" >> "$GITHUB_ENV"
-            echo "Fixed debug keystore restored."
+            echo "Fixed signing keystore restored."
           else
-            echo "No TASKBRAIN_DEBUG_KEYSTORE_B64 secret found; using ephemeral Gradle debug keystore."
+            echo "No TASKBRAIN_DEBUG_KEYSTORE_B64 secret found; falling back to ephemeral debug keystore."
           fi
 
-      - name: Build Debug APK
+      - name: Build Release APK (R8 Optimized)
         env:
           TASKBRAIN_UPDATE_TOKEN: ${{ secrets.TASKBRAIN_UPDATE_TOKEN }}
-        run: gradle assembleDebug -PbuildVersionCode=${BUILD_VERSION_CODE} -PbuildVersionName=${BUILD_VERSION_NAME} --stacktrace
+        run: gradle assembleRelease -PbuildVersionCode=${BUILD_VERSION_CODE} -PbuildVersionName=${BUILD_VERSION_NAME} --stacktrace
 
       - name: Rename APK Artifact
         run: |
           mkdir -p dist
-          cp app/build/outputs/apk/debug/app-debug.apk "dist/DingDongJi-v${BUILD_VERSION_NAME}.apk"
-          cp app/build/outputs/apk/debug/app-debug.apk dist/TaskBrain-debug.apk
+          cp app/build/outputs/apk/release/app-release.apk "dist/DingDongJi-v${BUILD_VERSION_NAME}.apk"
+          cp app/build/outputs/apk/release/app-release.apk dist/TaskBrain-release.apk
           ls -lh dist/
 
-      - name: Upload TaskBrain-debug.apk
+      - name: Upload Release APK Artifact
         uses: actions/upload-artifact@v4
         with:
           name: DingDongJi-v${{ env.BUILD_VERSION_NAME }}-apk
@@ -74,7 +74,7 @@ jobs:
         run: |
           TAG="v${BUILD_VERSION_NAME}"
           COMMIT_MSG="$(git log -1 --pretty=%s)"
-          NOTES=$(printf "自动构建版本 %s (build %s)\n\n更新内容：%s" "$TAG" "$BUILD_VERSION_CODE" "$COMMIT_MSG")
+          NOTES=$(printf "自动构建 Release 优化版本 %s (build %s)\n\n更新内容：%s" "$TAG" "$BUILD_VERSION_CODE" "$COMMIT_MSG")
           gh release create "$TAG" "dist/DingDongJi-v${BUILD_VERSION_NAME}.apk" \
             --title "叮咚记 ${TAG}" \
             --notes "$NOTES" \

@@ -27,14 +27,10 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +48,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hemon.taskbrain.data.local.TaskEntity
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
+import com.hemon.taskbrain.ui.components.ObsidianInWindowBottomSheet
 import com.hemon.taskbrain.ui.components.bounceClick
 import com.hemon.taskbrain.ui.theme.LocalAuroraAccentColor
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
@@ -62,13 +59,13 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * 精简档案库弹窗：
+ * 精简档案库同窗口抽屉（零新 Window 掉帧，120Hz 丝滑滑入/滑出）：
  * - 展示精简归档的战绩可视化（近 28 天极光热力图、标签分布光谱条、星级攻坚分布柱）
  * - 下方列出极简归档时间轴（仅标题、标签、星级、完成日期），支持按标签筛选、恢复到今日、删除（可撤销）或清空档案库
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ArchiveVaultSheet(
+    visible: Boolean,
     archivedTasks: List<TaskWithSubSteps>,
     timezone: String,
     onDismiss: () -> Unit,
@@ -78,7 +75,6 @@ fun ArchiveVaultSheet(
 ) {
     val tokens = LocalTaskBrainTokens.current
     val auroraAccent = LocalAuroraAccentColor.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
     var selectedTagFilter by remember { mutableStateOf<String?>(null) }
     var chartMode by remember { mutableStateOf(0) } // 0 = 标签光谱, 1 = 星级战绩
@@ -171,31 +167,20 @@ fun ArchiveVaultSheet(
         )
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
+    ObsidianInWindowBottomSheet(
+        visible = visible,
+        onDismiss = onDismiss,
         containerColor = tokens.bgCanvas,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = null
-    ) {
+        fillMaxHeight = true,
+        maxHeightFraction = 0.88f
+    ) { _ ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .weight(1f)
                 .navigationBarsPadding()
-                .padding(top = 12.dp)
+                .padding(top = 4.dp)
         ) {
-            // 顶部拖动手柄
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterHorizontally)
-                    .width(36.dp)
-                    .height(4.dp)
-                    .clip(CircleShape)
-                    .background(tokens.textMuted.copy(alpha = 0.32f))
-            )
-
-            Spacer(Modifier.height(14.dp))
-
             // 标题栏：左侧 weight(1f) 防止右侧按钮被挤压折行
             Row(
                 modifier = Modifier

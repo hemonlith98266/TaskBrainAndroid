@@ -50,17 +50,15 @@ import androidx.compose.material.icons.filled.Repeat
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -90,6 +88,7 @@ import com.hemon.taskbrain.data.local.RecurrenceRule
 import com.hemon.taskbrain.ui.components.ObsidianCard
 import com.hemon.taskbrain.ui.components.ObsidianDateTimeDropdownField
 import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
+import com.hemon.taskbrain.ui.components.ObsidianInWindowBottomSheet
 import com.hemon.taskbrain.ui.components.TaskBrainMotion
 import com.hemon.taskbrain.ui.components.bounceClick
 import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
@@ -100,12 +99,11 @@ import com.hemon.taskbrain.util.TimeUtils
 import kotlin.math.roundToInt
 
 /**
- * 手动新增备忘底部抽屉（与 TaskBrain v2.0 温润白瓷 / 暗夜黑曜石 + 实体票据色带风格统一）
- * 取代旧版窄框 AlertDialog，采用分组浮雕卡片、无切口输入槽、自定义细轨渐变权重滑块与高辨识度胶囊选择。
+ * 手动新增备忘同窗口底部抽屉（零新 Window 冷启动掉帧，统一 120Hz 滑入/滑出）
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ManualTaskSheet(
+    visible: Boolean,
     timezone: String,
     defaultTempFocusMinutes: Int,
     existingTags: List<String> = emptyList(),
@@ -113,16 +111,14 @@ fun ManualTaskSheet(
     onConfirm: (String, String, String, Int, String, String, String, String, Boolean) -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val defaultRemind = remember(timezone) {
-        TimeUtils.formatDateTime(System.currentTimeMillis() + 60 * 60_000L, timezone)
-    }
 
     var title by remember { mutableStateOf("") }
     var nextAction by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
     var weightSlider by remember { mutableFloatStateOf(75f) }
-    var remindTime by remember { mutableStateOf(defaultRemind) }
+    var remindTime by remember {
+        mutableStateOf(TimeUtils.formatDateTime(System.currentTimeMillis() + 60 * 60_000L, timezone))
+    }
     var selectedQuickTime by remember { mutableStateOf<String?>(null) }
     var dueTime by remember { mutableStateOf("") }
     var expandedTimePicker by remember { mutableStateOf<String?>(null) }
@@ -130,6 +126,24 @@ fun ManualTaskSheet(
     var recurrence by remember { mutableStateOf(RecurrenceRule.NONE) }
     var setAsTopPriority by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
+
+    // 每次重新打开时刷新默认时间并重置表单状态
+    LaunchedEffect(visible) {
+        if (visible) {
+            title = ""
+            nextAction = ""
+            notes = ""
+            weightSlider = 75f
+            remindTime = TimeUtils.formatDateTime(System.currentTimeMillis() + 60 * 60_000L, timezone)
+            selectedQuickTime = null
+            dueTime = ""
+            expandedTimePicker = null
+            tagsText = ""
+            recurrence = RecurrenceRule.NONE
+            setAsTopPriority = false
+            showAdvanced = false
+        }
+    }
 
     val weightInt = weightSlider.roundToInt().coerceIn(0, 100)
     val weightAccent by animateColorAsState(
@@ -140,36 +154,18 @@ fun ManualTaskSheet(
     val (stubStart, stubEnd) = tokens.stubGradientForWeight(weightInt)
     val advancedFilledCount = listOf(tagsText, dueTime, notes).count { it.isNotBlank() }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        dragHandle = null,
+    ObsidianInWindowBottomSheet(
+        visible = visible,
+        onDismiss = onDismiss,
         containerColor = tokens.bgCanvas,
-        scrimColor = MaterialTheme.colorScheme.scrim,
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-    ) {
+        fillMaxHeight = true,
+        maxHeightFraction = 0.92f
+    ) { _ ->
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clearFocusOnTapOutside()
-                .imePadding()
+                .weight(1f)
         ) {
-            // 顶部精致拖拽指示条
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(top = 10.dp, bottom = 6.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .width(38.dp)
-                        .height(4.dp)
-                        .clip(CircleShape)
-                        .background(tokens.textMuted.copy(alpha = 0.34f))
-                )
-            }
-
             // 头部标题栏（与 BatchPreviewSheet 统一风格）
             Row(
                 modifier = Modifier
@@ -220,7 +216,7 @@ fun ManualTaskSheet(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f, fill = false)
+                    .weight(1f)
                     .verticalScroll(rememberScrollState())
                     .padding(horizontal = 16.dp, vertical = 8.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)

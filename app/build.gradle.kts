@@ -27,11 +27,22 @@ android {
         }
     }
 
+    val fixedKsPath = System.getenv("TASKBRAIN_KEYSTORE_PATH")
+    val hasFixedKeystore = !fixedKsPath.isNullOrBlank() && file(fixedKsPath).exists()
+
     signingConfigs {
         getByName("debug") {
-            val fixedKsPath = System.getenv("TASKBRAIN_KEYSTORE_PATH")
-            if (!fixedKsPath.isNullOrBlank() && file(fixedKsPath).exists()) {
-                storeFile = file(fixedKsPath)
+            if (hasFixedKeystore) {
+                storeFile = file(fixedKsPath!!)
+                storePassword = System.getenv("TASKBRAIN_KEYSTORE_PASS") ?: "taskbrain_debug"
+                keyAlias = System.getenv("TASKBRAIN_KEY_ALIAS") ?: "taskbrain_debug"
+                keyPassword = System.getenv("TASKBRAIN_KEY_PASS") ?: "taskbrain_debug"
+            }
+        }
+        // Release 沿用同一把固定 keystore，确保真机直接无缝覆盖旧 Debug 包不丢数据
+        create("release") {
+            if (hasFixedKeystore) {
+                storeFile = file(fixedKsPath!!)
                 storePassword = System.getenv("TASKBRAIN_KEYSTORE_PASS") ?: "taskbrain_debug"
                 keyAlias = System.getenv("TASKBRAIN_KEY_ALIAS") ?: "taskbrain_debug"
                 keyPassword = System.getenv("TASKBRAIN_KEY_PASS") ?: "taskbrain_debug"
@@ -41,7 +52,13 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            signingConfig = if (hasFixedKeystore) {
+                signingConfigs.getByName("release")
+            } else {
+                signingConfigs.getByName("debug")
+            }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

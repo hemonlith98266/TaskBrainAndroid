@@ -69,17 +69,14 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -119,8 +116,8 @@ import com.hemon.taskbrain.data.settings.ThemeMode
 import com.hemon.taskbrain.ui.components.ObsidianCard
 import com.hemon.taskbrain.ui.components.ObsidianGlassCircleButton
 import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
+import com.hemon.taskbrain.ui.components.ObsidianInWindowBottomSheet
 import com.hemon.taskbrain.ui.components.ObsidianTextField
-import com.hemon.taskbrain.ui.components.TaskBrainCanvas
 import com.hemon.taskbrain.ui.components.bounceClick
 import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
 import com.hemon.taskbrain.ui.components.resolveActionDisplayLabel
@@ -137,7 +134,6 @@ import com.hemon.taskbrain.util.TimeUtils
  * - 死磕提醒与时区配置
  * - 安卓保活体检与 SAF 备份
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     settings: SettingsState,
@@ -219,7 +215,8 @@ fun SettingsScreen(
 
     val smartLabel = remember(settings.timezone) { TimeUtils.computeSmartSnooze(settings.timezone).first }
 
-    TaskBrainCanvas {
+    // 全局唯一极光由 MainActivity 顶层 TaskBrainCanvas 承接，设置页透明叠加不断层
+    Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1549,101 +1546,100 @@ fun SettingsScreen(
                 }
             }
         }
-    }
 
-    // 槽位动作选择 BottomSheet
-    pickingSlotIndex?.let { slotIdx ->
+        // 槽位动作选择同窗口底部抽屉（零新 Window 掉帧）
+        var cachedPickingSlot by remember { mutableIntStateOf(2) }
+        pickingSlotIndex?.let { cachedPickingSlot = it }
+        ObsidianInWindowBottomSheet(
+        visible = pickingSlotIndex != null,
+        onDismiss = { pickingSlotIndex = null },
+        containerColor = tokens.surfaceCardElevated,
+        maxHeightFraction = 0.86f
+    ) { _ ->
+        val slotIdx = pickingSlotIndex ?: cachedPickingSlot
         val currentAction = if (slotIdx == 2) settings.cardSlot2 else settings.cardSlot3
-        val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-        ModalBottomSheet(
-            onDismissRequest = { pickingSlotIndex = null },
-            sheetState = sheetState,
-            containerColor = tokens.surfaceCardElevated,
-            scrimColor = MaterialTheme.colorScheme.scrim,
-            shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 18.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(
+            Text(
+                text = "自定义任务卡片快捷按钮",
+                style = MaterialTheme.typography.titleMedium,
+                color = tokens.textPrimary
+            )
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .navigationBarsPadding()
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 18.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .padding(bottom = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text(
-                    text = "自定义任务卡片快捷按钮",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = tokens.textPrimary
-                )
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(bottom = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(2 to "第 2 个按钮", 3 to "第 3 个按钮").forEach { (idx, label) ->
-                        val active = slotIdx == idx
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .bounceClick { pickingSlotIndex = idx },
-                            shape = RoundedCornerShape(999.dp),
-                            color = if (active) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.22f else 0.14f) else tokens.surfaceSubtle,
-                            border = BorderStroke(0.75.dp, if (active) tokens.accentBlue else tokens.rimBorder),
-                            tonalElevation = 0.dp
-                        ) {
-                            Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (active) tokens.accentBlue else tokens.textSecondary
-                                )
-                            }
-                        }
-                    }
-                }
-                CardQuickAction.entries.forEach { action ->
-                    val selected = action == currentAction
+                listOf(2 to "第 2 个按钮", 3 to "第 3 个按钮").forEach { (idx, label) ->
+                    val active = slotIdx == idx
                     Surface(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .bounceClick {
-                                onUpdateCardSlot(slotIdx, action)
-                                pickingSlotIndex = null
-                            },
-                        shape = RoundedCornerShape(14.dp),
-                        color = if (selected) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.20f else 0.12f) else tokens.surfaceCard,
-                        border = BorderStroke(if (selected) 1.dp else 0.7.dp, if (selected) tokens.accentBlue else tokens.rimBorder),
+                            .weight(1f)
+                            .bounceClick { pickingSlotIndex = idx },
+                        shape = RoundedCornerShape(999.dp),
+                        color = if (active) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.22f else 0.14f) else tokens.surfaceSubtle,
+                        border = BorderStroke(0.75.dp, if (active) tokens.accentBlue else tokens.rimBorder),
                         tonalElevation = 0.dp
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = action.label,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (selected) tokens.accentBlue else tokens.textPrimary
-                                )
-                                Text(
-                                    text = action.description,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = tokens.textSecondary
-                                )
-                            }
-                            if (selected) {
-                                Icon(Icons.Default.Check, null, tint = tokens.accentBlue, modifier = Modifier.size(18.dp))
-                            }
+                        Box(modifier = Modifier.padding(vertical = 8.dp), contentAlignment = Alignment.Center) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                color = if (active) tokens.accentBlue else tokens.textSecondary
+                            )
                         }
                     }
                 }
-                Spacer(modifier = Modifier.height(14.dp))
             }
+            CardQuickAction.entries.forEach { action ->
+                val selected = action == currentAction
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bounceClick {
+                            onUpdateCardSlot(slotIdx, action)
+                            pickingSlotIndex = null
+                        },
+                    shape = RoundedCornerShape(14.dp),
+                    color = if (selected) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.20f else 0.12f) else tokens.surfaceCard,
+                    border = BorderStroke(if (selected) 1.dp else 0.7.dp, if (selected) tokens.accentBlue else tokens.rimBorder),
+                    tonalElevation = 0.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = action.label,
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (selected) tokens.accentBlue else tokens.textPrimary
+                            )
+                            Text(
+                                text = action.description,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary
+                            )
+                        }
+                        if (selected) {
+                            Icon(Icons.Default.Check, null, tint = tokens.accentBlue, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+            Spacer(modifier = Modifier.height(14.dp))
         }
+    }
     }
 }
 

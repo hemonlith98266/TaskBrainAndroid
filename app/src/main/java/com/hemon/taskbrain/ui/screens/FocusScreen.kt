@@ -1,6 +1,5 @@
 package com.hemon.taskbrain.ui.screens
 
-import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -19,6 +18,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -61,6 +61,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapVert
@@ -72,23 +73,30 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
@@ -129,14 +137,14 @@ import com.hemon.taskbrain.data.settings.CardQuickAction
 import com.hemon.taskbrain.data.settings.SettingsState
 import com.hemon.taskbrain.ui.components.AuroraReactiveIcon
 import com.hemon.taskbrain.ui.components.CustomizableTaskTicketCard
+import com.hemon.taskbrain.ui.components.LocalAuroraInteractionBoost
 import com.hemon.taskbrain.ui.components.MetallicSpotlightTaskCard
 import com.hemon.taskbrain.ui.components.ObsidianCard
 import com.hemon.taskbrain.ui.components.ObsidianDateTimeDropdownField
 import com.hemon.taskbrain.ui.components.ObsidianGlassCircleButton
 import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
+import com.hemon.taskbrain.ui.components.ObsidianInWindowBottomSheet
 import com.hemon.taskbrain.ui.components.ObsidianTextField
-import com.hemon.taskbrain.ui.components.PermanentQuickCaptureBar
-import com.hemon.taskbrain.ui.components.TaskBrainCanvas
 import com.hemon.taskbrain.ui.components.TaskBrainMotion
 import com.hemon.taskbrain.ui.components.TopViewSegmentedSwitcher
 import com.hemon.taskbrain.ui.components.auroraSquircleTileSurface
@@ -146,7 +154,6 @@ import com.hemon.taskbrain.ui.components.liquidGlassSurface
 import com.hemon.taskbrain.ui.components.rememberReduceMotion
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.ui.viewmodel.CalendarIndex
-import com.hemon.taskbrain.ui.viewmodel.CaptureBarUiState
 import com.hemon.taskbrain.ui.viewmodel.FocusTab
 import com.hemon.taskbrain.ui.viewmodel.TaskSortMode
 import com.hemon.taskbrain.ui.viewmodel.TopSection
@@ -157,7 +164,6 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
-import kotlin.math.abs
 
 /**
  * 界面 1：Apple 艺术品级极简备忘录首页
@@ -176,7 +182,6 @@ fun FocusScreen(
     selectedTag: String?,
     searchActive: Boolean,
     searchQuery: String,
-    captureBarState: CaptureBarUiState,
     pickTimeTarget: TaskWithSubSteps?,
     onSelectTopSection: (TopSection) -> Unit,
     onSelectTab: (FocusTab) -> Unit,
@@ -205,19 +210,10 @@ fun FocusScreen(
     onClearArchived: () -> Unit,
     onArchiveOverdueLowPriority: () -> Unit,
     onCreateManualTask: (String, String, String, Int, String, String, String, String, Boolean) -> Unit,
-    onCaptureTextChange: (String) -> Unit,
-    onToggleCaptureTopPriority: () -> Unit,
-    onRequestVoice: () -> Unit,
-    onRequestCamera: () -> Unit,
-    onRequestGallery: () -> Unit,
-    onRequestDocument: () -> Unit,
-    onRemoveCaptureImage: (Uri) -> Unit,
-    onRemoveCaptureDocument: (String) -> Unit,
-    onSubmitCapture: () -> Unit,
-    onCancelAnalyze: () -> Unit,
     onDismissPickTime: () -> Unit,
     onApplyPickedTime: (Long, String) -> Unit,
-    onReorderTask: (Long, Long?, Long?) -> Unit
+    onReorderTask: (Long, Long?, Long?) -> Unit,
+    bottomCaptureBar: @Composable (placeholder: String) -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
     var liveNowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
@@ -334,7 +330,8 @@ fun FocusScreen(
         }
     }
 
-    TaskBrainCanvas {
+    // 全局唯一极光背景由 MainActivity 最外层 TaskBrainCanvas 承接，首页透明叠加零双倍过绘
+    Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -779,30 +776,12 @@ fun FocusScreen(
                 } else {
                     "记一条备忘，支持语音、贴图或文档..."
                 }
-                PermanentQuickCaptureBar(
-                    inputText = captureBarState.inputText,
-                    imageUris = captureBarState.imageUris,
-                    attachedDocs = captureBarState.attachedDocs,
-                    isParsingDocs = captureBarState.isParsingDocs,
-                    isAnalyzing = captureBarState.isAnalyzing,
-                    setAsTopPriority = captureBarState.setAsTopPriority,
-                    defaultTempFocusMinutes = settings.tempFocusDefaultMinutes,
-                    placeholder = placeholder,
-                    onTextChange = onCaptureTextChange,
-                    onToggleTopPriority = onToggleCaptureTopPriority,
-                    onRequestVoice = onRequestVoice,
-                    onRequestCamera = onRequestCamera,
-                    onRequestGallery = onRequestGallery,
-                    onRequestDocument = onRequestDocument,
-                    onRemoveImage = onRemoveCaptureImage,
-                    onRemoveDocument = onRemoveCaptureDocument,
-                    onSubmit = onSubmitCapture,
-                    onCancelAnalyze = onCancelAnalyze
-                )
+                // 独立状态插槽：打字仅重组输入条，彻底隔离首页列表与顶栏
+                bottomCaptureBar(placeholder)
             }
         }
 
-        // 常驻在当前窗口内渲染（不开新 Dialog Window），标签筛选在退场结束后执行
+        // 所有高频底部抽屉统一在当前窗口内渲染（零新 Dialog Window 冷启动掉帧）
         TagManageSheet(
             visible = showTagSheet,
             customTags = settings.customTags,
@@ -814,6 +793,37 @@ fun FocusScreen(
             onEnterMultiSelect = { enterMultiSelect(null) },
             onOpenArchiveOverdue = { showArchiveConfirm = true },
             onDismiss = { showTagSheet = false }
+        )
+
+        ManualTaskSheet(
+            visible = showManualDialog,
+            timezone = settings.timezone,
+            defaultTempFocusMinutes = settings.tempFocusDefaultMinutes,
+            existingTags = settings.customTags,
+            onDismiss = { showManualDialog = false },
+            onConfirm = { title, nextAction, notes, weight, remindStr, dueStr, tagsStr, recur, setTop ->
+                showManualDialog = false
+                onCreateManualTask(title, nextAction, notes, weight, remindStr, dueStr, tagsStr, recur, setTop)
+            }
+        )
+
+        ArchiveVaultSheet(
+            visible = showArchiveVault,
+            archivedTasks = archivedOnly,
+            timezone = settings.timezone,
+            onDismiss = { showArchiveVault = false },
+            onReopenTask = { id ->
+                onReopenTask(id)
+            },
+            onDeleteTask = onDeleteTask,
+            onClearArchived = onClearArchived
+        )
+
+        QuickPickTimeSheet(
+            target = pickTimeTarget,
+            timezone = settings.timezone,
+            onDismiss = onDismissPickTime,
+            onConfirm = { id, text -> onApplyPickedTime(id, text) }
         )
     }
 
@@ -836,19 +846,6 @@ fun FocusScreen(
         )
     }
 
-    if (showManualDialog) {
-        ManualTaskSheet(
-            timezone = settings.timezone,
-            defaultTempFocusMinutes = settings.tempFocusDefaultMinutes,
-            existingTags = settings.customTags,
-            onDismiss = { showManualDialog = false },
-            onConfirm = { title, nextAction, notes, weight, remindStr, dueStr, tagsStr, recur, setTop ->
-                showManualDialog = false
-                onCreateManualTask(title, nextAction, notes, weight, remindStr, dueStr, tagsStr, recur, setTop)
-            }
-        )
-    }
-
     if (showClearDoneConfirm) {
         AlertDialog(
             onDismissRequest = { showClearDoneConfirm = false },
@@ -865,19 +862,6 @@ fun FocusScreen(
             dismissButton = {
                 TextButton(onClick = { showClearDoneConfirm = false }) { Text("取消", color = tokens.textSecondary) }
             }
-        )
-    }
-
-    if (showArchiveVault) {
-        ArchiveVaultSheet(
-            archivedTasks = archivedOnly,
-            timezone = settings.timezone,
-            onDismiss = { showArchiveVault = false },
-            onReopenTask = { id ->
-                onReopenTask(id)
-            },
-            onDeleteTask = onDeleteTask,
-            onClearArchived = onClearArchived
         )
     }
 
@@ -902,16 +886,6 @@ fun FocusScreen(
             dismissButton = {
                 TextButton(onClick = { showBatchDeleteConfirm = false }) { Text("取消", color = tokens.textSecondary) }
             }
-        )
-    }
-
-    pickTimeTarget?.let { target ->
-        QuickPickTimeDialog(
-            taskTitle = target.task.title,
-            currentMillis = target.task.remindAtMillis,
-            timezone = settings.timezone,
-            onDismiss = onDismissPickTime,
-            onConfirm = { text -> onApplyPickedTime(target.task.id, text) }
         )
     }
 }
@@ -964,22 +938,6 @@ private fun ListSectionContent(
     val query = remember(searchQuery) { searchQuery.trim().lowercase() }
     val selectedTagLower = remember(selectedTag) {
         selectedTag?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
-    }
-    var draggingTaskId by remember { mutableStateOf<Long?>(null) }
-    var dragOriginIndex by remember { mutableIntStateOf(-1) }
-    var dragHoverIndex by remember { mutableIntStateOf(-1) }
-    var dragOffsetY by remember { mutableFloatStateOf(0f) }
-    var draggedItemStepPx by remember { mutableFloatStateOf(0f) }
-    var dragStartedFromNormalMode by remember { mutableStateOf(false) }
-    LaunchedEffect(isSelectionMode) {
-        if (!isSelectionMode) {
-            draggingTaskId = null
-            dragOriginIndex = -1
-            dragHoverIndex = -1
-            dragOffsetY = 0f
-            draggedItemStepPx = 0f
-            dragStartedFromNormalMode = false
-        }
     }
 
     val baseFiltered = remember(allTasks, selectedTagLower, query) {
@@ -1176,67 +1134,323 @@ private fun ListSectionContent(
             }
         }
 
-        // 三态 Tab 切换：高频操作克制在 180ms 强 ease-out 轻位移（不启用 animateItem，减弱动效降级为纯淡入淡出）
-        AnimatedContent(
-            targetState = selectedTab,
-            transitionSpec = {
-                if (reduceMotion) {
-                    fadeIn(tween(120)) togetherWith fadeOut(tween(90))
-                } else {
-                    val dir = if (targetState.ordinal > initialState.ordinal) 1 else -1
-                    (fadeIn(tween(TaskBrainMotion.TAB_ENTER_MS, easing = TaskBrainMotion.EaseOut)) +
-                        slideInHorizontally(tween(TaskBrainMotion.TAB_ENTER_MS, easing = TaskBrainMotion.EaseOut)) { it * dir / 10 }) togetherWith
-                        (fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut)) +
-                            slideOutHorizontally(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut)) { -it * dir / 10 })
-                }
-            },
-            modifier = Modifier.weight(1f),
-            label = "focusTabSwitch"
-        ) { animatedTab ->
-            // 仅对当前组合中的 Tab 做一次筛选与排序，避免切标签筛选时同时排序三份列表
-            val tabDisplayed = remember(baseFiltered, animatedTab, endOfToday, sortMode) {
-                when (animatedTab) {
-                    FocusTab.TODAY_AND_OVERDUE -> baseFiltered
-                        .filter { it.task.status == TaskStatus.TODO && it.task.remindAtMillis < endOfToday }
-                        .sortedWith(taskComparator(sortMode))
-                    FocusTab.ALL_TODO -> baseFiltered
-                        .filter { it.task.status == TaskStatus.TODO }
-                        .sortedWith(taskComparator(sortMode))
-                    FocusTab.DONE_AND_ARCHIVED -> baseFiltered
-                        .filter { it.task.status == TaskStatus.DONE }
-                        .sortedByDescending { it.task.completedAtMillis ?: it.task.updatedAtMillis }
+        // 三态 Tab 常驻保活 + 纯 GPU 交叉淡入/微位移：首次访问后保留各自 LazyListState 滚动位，切换 0ms 不再重建列表树
+        var mountedTabs by remember { mutableStateOf(setOf(selectedTab)) }
+        LaunchedEffect(selectedTab) {
+            if (selectedTab !in mountedTabs) mountedTabs = mountedTabs + selectedTab
+        }
+        val tabTransition = updateTransition(targetState = selectedTab, label = "focusTabStageTransition")
+        val tabSlidePx = with(LocalDensity.current) { 18.dp.toPx() }
+
+        Box(modifier = Modifier.weight(1f)) {
+            FocusTab.entries.forEach { tab ->
+                if (tab in mountedTabs) {
+                    val tabActive = selectedTab == tab
+                    val tabAlphaState = tabTransition.animateFloat(
+                        transitionSpec = {
+                            tween(
+                                durationMillis = if (reduceMotion) 100 else TaskBrainMotion.TAB_ENTER_MS,
+                                easing = TaskBrainMotion.EaseOut
+                            )
+                        },
+                        label = "tabAlpha_${tab.name}"
+                    ) { target -> if (target == tab) 1f else 0f }
+                    val tabOffsetState = tabTransition.animateFloat(
+                        transitionSpec = {
+                            tween(
+                                durationMillis = if (reduceMotion) 100 else TaskBrainMotion.TAB_ENTER_MS,
+                                easing = TaskBrainMotion.EaseOut
+                            )
+                        },
+                        label = "tabOffset_${tab.name}"
+                    ) { target ->
+                        when {
+                            target == tab -> 0f
+                            tab.ordinal < target.ordinal -> -1f
+                            else -> 1f
+                        }
+                    }
+
+                    FocusTabTaskList(
+                        tab = tab,
+                        isTabActive = tabActive,
+                        baseFiltered = baseFiltered,
+                        endOfToday = endOfToday,
+                        sortMode = sortMode,
+                        selectedTag = selectedTag,
+                        query = query,
+                        settings = settings,
+                        activeTempFocusItem = activeTempFocusItem,
+                        isTempFocusActive = isTempFocusActive,
+                        tempFocusRemainingMinutes = tempFocusRemainingMinutes,
+                        focusedTaskId = focusedTaskId,
+                        isSelectionMode = isSelectionMode,
+                        selectedTaskIds = selectedTaskIds,
+                        archivedCount = archivedCount,
+                        stackByTagInAll = stackByTagInAll,
+                        expandedStackTags = expandedStackTags,
+                        onExpandStackTag = { tagName -> expandedStackTags = expandedStackTags + tagName },
+                        onCollapseStackTag = { tagName -> expandedStackTags = expandedStackTags - tagName },
+                        onToggleSelectTask = onToggleSelectTask,
+                        onEnterMultiSelect = onEnterMultiSelect,
+                        onExitMultiSelect = onExitMultiSelect,
+                        onOpenArchiveVault = onOpenArchiveVault,
+                        onArchiveAllDone = onArchiveAllDone,
+                        onOpenClearDoneConfirm = onOpenClearDoneConfirm,
+                        onToggleFocus = onToggleFocus,
+                        onClearFocus = onClearFocus,
+                        onOpenTaskDetail = onOpenTaskDetail,
+                        onMarkDone = onMarkDone,
+                        onExecuteCustomAction = onExecuteCustomAction,
+                        onToggleSubStep = onToggleSubStep,
+                        onActivateTempFocus = onActivateTempFocus,
+                        onClearTempFocus = onClearTempFocus,
+                        onReopenTask = onReopenTask,
+                        onDeleteTask = onDeleteTask,
+                        onReorderTask = onReorderTask,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .zIndex(if (tabActive) 1f else 0f)
+                            .graphicsLayer {
+                                alpha = tabAlphaState.value
+                                translationX = if (reduceMotion) 0f else tabOffsetState.value * tabSlidePx
+                            }
+                            .drawWithContent {
+                                if (tabAlphaState.value > 0.001f) drawContent()
+                            }
+                            .blockInactiveSection(!tabActive)
+                            .then(if (tabActive) Modifier else Modifier.clearAndSetSemantics {})
+                    )
                 }
             }
-            val tabSpotlightItem = if (activeTempFocusItem != null && animatedTab != FocusTab.DONE_AND_ARCHIVED) {
-                activeTempFocusItem
-            } else if (animatedTab == FocusTab.TODAY_AND_OVERDUE) {
-                tabDisplayed.firstOrNull { it.task.isPinned || it.task.weight >= 90 }
-            } else null
-            val tabRemainingList = if (tabSpotlightItem != null) {
-                tabDisplayed.filterNot { it.task.id == tabSpotlightItem.task.id }
-            } else tabDisplayed
-            val tabListState = rememberLazyListState()
-            val tabHasManualFocus = focusedTaskId != null && (
-                tabSpotlightItem?.task?.id == focusedTaskId || tabRemainingList.any { it.task.id == focusedTaskId }
-            )
-            val isAllTab = animatedTab == FocusTab.ALL_TODO
-            val allowRightSwipeComplete = animatedTab == FocusTab.TODAY_AND_OVERDUE
-            val density = LocalDensity.current
-            val fallbackSwapPx = with(density) { 86.dp.toPx() }
-            LazyColumn(
-                state = tabListState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(
-                    start = if (isAllTab) 20.dp else 18.dp,
-                    end = if (isAllTab) 20.dp else 18.dp,
-                    top = if (isAllTab) 10.dp else 6.dp,
-                    bottom = if (isAllTab) 84.dp else 68.dp
-                ),
-                verticalArrangement = Arrangement.spacedBy(if (isAllTab) 16.dp else 14.dp)
-            ) {
+        }
 
-        // 4.5 已完 Tab 专属管理条：精简归档 / 档案库可视化入口 / 多选 / 清空已完成
-        if (animatedTab == FocusTab.DONE_AND_ARCHIVED && !isSelectionMode && (tabDisplayed.isNotEmpty() || archivedCount > 0)) {
+        // 方案 1A：底部悬浮三态胶囊切换条（软键盘弹起时自动隐去腾出列表视口，单手拇指秒切）
+        if (!isSelectionMode && !WindowInsets.isImeVisible) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .graphicsLayer { translationX = tabCapsuleHintX }
+                    .then(tabSwipeModifier)
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
+                    .liquidGlassSurface(cornerRadius = 999.dp, tokens = tokens, elevation = if (tokens.isDark) 6.dp else 7.dp)
+                    .padding(horizontal = 5.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceEvenly
+            ) {
+                FocusTab.entries.forEachIndexed { idx, tab ->
+                    val active = selectedTab == tab
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .bounceClick {
+                                if (!active) {
+                                    listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    onClearFocus()
+                                    onSelectTab(tab)
+                                }
+                            }
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(
+                                if (active) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.24f else 0.14f)
+                                else Color.Transparent
+                            )
+                            .padding(vertical = 7.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "${tab.label} ${tabCounts[idx]}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            color = if (active) tokens.accentBlue else tokens.textSecondary,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 单个常驻保活 Tab 的任务列表舞台（独立持守 LazyListState 滚动位 + 弹簧挤动拖拽 + 上下边缘平滑自动滚屏）
+ */
+@Composable
+private fun FocusTabTaskList(
+    tab: FocusTab,
+    isTabActive: Boolean,
+    baseFiltered: List<TaskWithSubSteps>,
+    endOfToday: Long,
+    sortMode: TaskSortMode,
+    selectedTag: String?,
+    query: String,
+    settings: SettingsState,
+    activeTempFocusItem: TaskWithSubSteps?,
+    isTempFocusActive: Boolean,
+    tempFocusRemainingMinutes: Int,
+    focusedTaskId: Long?,
+    isSelectionMode: Boolean,
+    selectedTaskIds: Set<Long>,
+    archivedCount: Int,
+    stackByTagInAll: Boolean,
+    expandedStackTags: Set<String>,
+    onExpandStackTag: (String) -> Unit,
+    onCollapseStackTag: (String) -> Unit,
+    onToggleSelectTask: (Long) -> Unit,
+    onEnterMultiSelect: (Long?) -> Unit,
+    onExitMultiSelect: () -> Unit,
+    onOpenArchiveVault: () -> Unit,
+    onArchiveAllDone: () -> Unit,
+    onOpenClearDoneConfirm: () -> Unit,
+    onToggleFocus: (Long) -> Unit,
+    onClearFocus: () -> Unit,
+    onOpenTaskDetail: (Long) -> Unit,
+    onMarkDone: (Long) -> Unit,
+    onExecuteCustomAction: (TaskWithSubSteps, CardQuickAction) -> Unit,
+    onToggleSubStep: (SubStepEntity) -> Unit,
+    onActivateTempFocus: (Long, Int?) -> Unit,
+    onClearTempFocus: () -> Unit,
+    onReopenTask: (Long) -> Unit,
+    onDeleteTask: (Long) -> Unit,
+    onReorderTask: (Long, Long?, Long?) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalTaskBrainTokens.current
+    val listView = LocalView.current
+    val density = LocalDensity.current
+    val auroraDragBoost = LocalAuroraInteractionBoost.current
+
+    val tabDisplayed = remember(baseFiltered, tab, endOfToday, sortMode) {
+        when (tab) {
+            FocusTab.TODAY_AND_OVERDUE -> baseFiltered
+                .filter { it.task.status == TaskStatus.TODO && it.task.remindAtMillis < endOfToday }
+                .sortedWith(taskComparator(sortMode))
+            FocusTab.ALL_TODO -> baseFiltered
+                .filter { it.task.status == TaskStatus.TODO }
+                .sortedWith(taskComparator(sortMode))
+            FocusTab.DONE_AND_ARCHIVED -> baseFiltered
+                .filter { it.task.status == TaskStatus.DONE }
+                .sortedByDescending { it.task.completedAtMillis ?: it.task.updatedAtMillis }
+        }
+    }
+    val tabSpotlightItem = if (activeTempFocusItem != null && tab != FocusTab.DONE_AND_ARCHIVED) {
+        activeTempFocusItem
+    } else if (tab == FocusTab.TODAY_AND_OVERDUE) {
+        tabDisplayed.firstOrNull { it.task.isPinned || it.task.weight >= 90 }
+    } else null
+    val tabRemainingList = if (tabSpotlightItem != null) {
+        tabDisplayed.filterNot { it.task.id == tabSpotlightItem.task.id }
+    } else tabDisplayed
+
+    val tabListState = rememberLazyListState()
+    val tabHasManualFocus = focusedTaskId != null && (
+        tabSpotlightItem?.task?.id == focusedTaskId || tabRemainingList.any { it.task.id == focusedTaskId }
+    )
+    val isAllTab = tab == FocusTab.ALL_TODO
+    val allowRightSwipeComplete = tab == FocusTab.TODAY_AND_OVERDUE
+    val fallbackSwapPx = with(density) { 86.dp.toPx() }
+    val edgeScrollZonePx = with(density) { 68.dp.toPx() }
+    val maxScrollStepPx = with(density) { 14.dp.toPx() }
+
+    var draggingTaskId by remember { mutableStateOf<Long?>(null) }
+    var dragOriginIndex by remember { mutableIntStateOf(-1) }
+    var dragHoverIndex by remember { mutableIntStateOf(-1) }
+    var dragOffsetY by remember { mutableFloatStateOf(0f) }
+    var draggedItemStepPx by remember { mutableFloatStateOf(0f) }
+    var dragStartedFromNormalMode by remember { mutableStateOf(false) }
+
+    LaunchedEffect(isSelectionMode, isTabActive) {
+        if (!isSelectionMode || !isTabActive) {
+            draggingTaskId = null
+            dragOriginIndex = -1
+            dragHoverIndex = -1
+            dragOffsetY = 0f
+            draggedItemStepPx = 0f
+            dragStartedFromNormalMode = false
+        }
+    }
+
+    // 拖拽中同步触发全局极光呼吸提亮加速，松手无感回落
+    LaunchedEffect(isTabActive, draggingTaskId) {
+        if (isTabActive) {
+            auroraDragBoost.value = draggingTaskId != null
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose {
+            if (draggingTaskId != null) {
+                auroraDragBoost.value = false
+            }
+        }
+    }
+
+    val latestOrderedList by rememberUpdatedState(tabRemainingList)
+
+    // 拖拽到列表上下 68dp 边缘热区时平滑自动滚屏，并精确补偿被拖卡片位移与目标槽位（零 animateItem）
+    LaunchedEffect(draggingTaskId) {
+        val activeId = draggingTaskId ?: return@LaunchedEffect
+        var lastNanos = 0L
+        while (draggingTaskId == activeId) {
+            withFrameNanos { frameNanos ->
+                val dtRatio = if (lastNanos == 0L) 1f else {
+                    ((frameNanos - lastNanos).coerceIn(4_000_000L, 48_000_000L) / 16_666_667f)
+                }
+                lastNanos = frameNanos
+                val layoutInfo = tabListState.layoutInfo
+                val vis = layoutInfo.visibleItemsInfo.firstOrNull { it.key == activeId }
+                if (vis != null && draggedItemStepPx > 1f) {
+                    val vpStart = layoutInfo.viewportStartOffset.toFloat()
+                    val vpEnd = layoutInfo.viewportEndOffset.toFloat()
+                    val visualTop = vis.offset + dragOffsetY
+                    val visualBottom = visualTop + vis.size
+                    val rawDelta = when {
+                        visualBottom > vpEnd - edgeScrollZonePx &&
+                            tabListState.canScrollForward &&
+                            (vis.offset + vis.size) > vpStart + vis.size * 0.45f -> {
+                            val depth = ((visualBottom - (vpEnd - edgeScrollZonePx)) / edgeScrollZonePx).coerceIn(0f, 1.35f)
+                            maxScrollStepPx * depth * dtRatio
+                        }
+                        visualTop < vpStart + edgeScrollZonePx &&
+                            tabListState.canScrollBackward &&
+                            vis.offset < vpEnd - vis.size * 0.45f -> {
+                            val depth = (((vpStart + edgeScrollZonePx) - visualTop) / edgeScrollZonePx).coerceIn(0f, 1.35f)
+                            -maxScrollStepPx * depth * dtRatio
+                        }
+                        else -> 0f
+                    }
+                    if (abs(rawDelta) > 0.25f) {
+                        val consumed = tabListState.dispatchRawDelta(rawDelta)
+                        if (abs(consumed) > 0.1f) {
+                            dragOffsetY += consumed
+                            val listSize = latestOrderedList.size
+                            if (listSize > 1) {
+                                val slotDelta = (dragOffsetY / draggedItemStepPx).roundToInt()
+                                val newHover = (dragOriginIndex + slotDelta).coerceIn(0, listSize - 1)
+                                if (newHover != dragHoverIndex) {
+                                    dragHoverIndex = newHover
+                                    listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    LazyColumn(
+        state = tabListState,
+        modifier = modifier,
+        contentPadding = PaddingValues(
+            start = if (isAllTab) 20.dp else 18.dp,
+            end = if (isAllTab) 20.dp else 18.dp,
+            top = if (isAllTab) 10.dp else 6.dp,
+            bottom = if (isAllTab) 84.dp else 68.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(if (isAllTab) 16.dp else 14.dp)
+    ) {
+        if (tab == FocusTab.DONE_AND_ARCHIVED && !isSelectionMode && (tabDisplayed.isNotEmpty() || archivedCount > 0)) {
             item(key = "done_manage_bar") {
                 val doneCount = tabDisplayed.size
                 Row(
@@ -1323,7 +1537,6 @@ private fun ListSectionContent(
             }
         }
 
-        // 5. 温润喷砂磨砂金属焦点卡（第一要务无条件独占，纳入统一互斥景深聚焦体系）
         if (tabSpotlightItem != null) {
             item(key = "spotlight_${tabSpotlightItem.task.id}") {
                 val isSpotFocused = !isSelectionMode && focusedTaskId == tabSpotlightItem.task.id
@@ -1367,7 +1580,6 @@ private fun ListSectionContent(
             }
         }
 
-        // 6. 精工细齿无缝纸票列表
         if (tabDisplayed.isEmpty() && tabSpotlightItem == null) {
             item(key = "empty_list") {
                 ObsidianCard(
@@ -1389,7 +1601,7 @@ private fun ListSectionContent(
                         )
                         Text(
                             text = if (query.isNotEmpty() || selectedTag != null) "没有匹配的备忘"
-                            else when (animatedTab) {
+                            else when (tab) {
                                 FocusTab.TODAY_AND_OVERDUE -> "今日已清零，保持松弛"
                                 FocusTab.ALL_TODO -> "暂无待办备忘"
                                 FocusTab.DONE_AND_ARCHIVED -> if (archivedCount > 0) "已完成已全部收入档案库" else "暂无已完成记录"
@@ -1398,16 +1610,16 @@ private fun ListSectionContent(
                             color = tokens.textPrimary
                         )
                         Text(
-                            text = if (animatedTab == FocusTab.DONE_AND_ARCHIVED) {
+                            text = if (tab == FocusTab.DONE_AND_ARCHIVED) {
                                 "右滑已完成卡片可一键恢复到今日，左滑可直接删除（支持撤销）"
                             } else {
-                                "直接在底部液态玻璃条打字、语音或发图，AI 自动为你拆解排期"
+                                "直接在底部液态玻璃条打字、拍照或传文档，AI 自动为你拆解排期"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = tokens.textSecondary,
                             textAlign = TextAlign.Center
                         )
-                        if (animatedTab == FocusTab.DONE_AND_ARCHIVED && archivedCount > 0) {
+                        if (tab == FocusTab.DONE_AND_ARCHIVED && archivedCount > 0) {
                             Spacer(Modifier.height(4.dp))
                             Box(
                                 modifier = Modifier
@@ -1429,11 +1641,10 @@ private fun ListSectionContent(
             }
         } else {
             val orderedTicketList = tabRemainingList
-            val canReorderInList = animatedTab != FocusTab.DONE_AND_ARCHIVED && orderedTicketList.size > 1
-            val useTagStacks = animatedTab == FocusTab.ALL_TODO && stackByTagInAll && selectedTag == null && query.isEmpty() && !isSelectionMode
+            val canReorderInList = tab != FocusTab.DONE_AND_ARCHIVED && orderedTicketList.size > 1
+            val useTagStacks = tab == FocusTab.ALL_TODO && stackByTagInAll && selectedTag == null && query.isEmpty() && !isSelectionMode
 
             if (useTagStacks) {
-                // 方案 4A：「全部」页按主标签自动收纳为票夹卡堆（>=2条才合堆，单条与无标签保持平铺不藏任务）
                 val groupedByTag = orderedTicketList.groupBy { it.task.tagList.firstOrNull().orEmpty() }
                 val stackableGroups = groupedByTag.entries
                     .filter { it.key.isNotEmpty() && it.value.size >= 2 }
@@ -1454,7 +1665,7 @@ private fun ListSectionContent(
                                 tagColorConfig = settings.tagColorConfigs[tagName],
                                 onExpand = {
                                     listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    expandedStackTags = expandedStackTags + tagName
+                                    onExpandStackTag(tagName)
                                 }
                             )
                         }
@@ -1465,7 +1676,7 @@ private fun ListSectionContent(
                                     .fillMaxWidth()
                                     .bounceClick {
                                         listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                        expandedStackTags = expandedStackTags - tagName
+                                        onCollapseStackTag(tagName)
                                     }
                                     .clip(RoundedCornerShape(12.dp))
                                     .background(tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.56f else 0.72f))
@@ -1497,7 +1708,7 @@ private fun ListSectionContent(
                                 }
                             }
                         }
-                        items(groupItems, key = { it.task.id }) { item ->
+                        items(groupItems, key = { it.task.id }, contentType = { "ticket_card" }) { item ->
                             val isItemFocused = focusedTaskId == item.task.id
                             val isItemTempFocus = isTempFocusActive && activeTempFocusItem?.task?.id == item.task.id
                             val isItemDimmed = when {
@@ -1533,7 +1744,7 @@ private fun ListSectionContent(
                     }
                 }
 
-                items(flatItems, key = { it.task.id }) { item ->
+                items(flatItems, key = { it.task.id }, contentType = { "ticket_card" }) { item ->
                     val isItemFocused = focusedTaskId == item.task.id
                     val isItemTempFocus = isTempFocusActive && activeTempFocusItem?.task?.id == item.task.id
                     val isItemDimmed = when {
@@ -1567,158 +1778,113 @@ private fun ListSectionContent(
                     )
                 }
             } else {
-            itemsIndexed(orderedTicketList, key = { _, it -> it.task.id }) { itemIdx, item ->
-                val isItemFocused = !isSelectionMode && focusedTaskId == item.task.id
-                val isItemTempFocus = isTempFocusActive && activeTempFocusItem?.task?.id == item.task.id
-                val isItemDimmed = if (isSelectionMode) false else when {
-                    tabHasManualFocus -> !isItemFocused
-                    isTempFocusActive -> true
-                    else -> false
-                }
-                val isThisDragging = draggingTaskId == item.task.id
-                val isOtherDragging = draggingTaskId != null && !isThisDragging
-                // 物理弹簧挤压让位偏移：被拖卡片越过中线时，途经卡片丝滑上下让位，绝不触发 animateItem 闪跳
-                val targetDisplacementY = if (isOtherDragging && dragOriginIndex >= 0 && dragHoverIndex >= 0 && draggedItemStepPx > 0f) {
-                    when {
-                        dragHoverIndex > dragOriginIndex && itemIdx in (dragOriginIndex + 1)..dragHoverIndex -> -draggedItemStepPx
-                        dragHoverIndex < dragOriginIndex && itemIdx in dragHoverIndex until dragOriginIndex -> draggedItemStepPx
-                        else -> 0f
+                itemsIndexed(
+                    items = orderedTicketList,
+                    key = { _, it -> it.task.id },
+                    contentType = { _, _ -> "ticket_card" }
+                ) { itemIdx, item ->
+                    val isItemFocused = !isSelectionMode && focusedTaskId == item.task.id
+                    val isItemTempFocus = isTempFocusActive && activeTempFocusItem?.task?.id == item.task.id
+                    val isItemDimmed = if (isSelectionMode) false else when {
+                        tabHasManualFocus -> !isItemFocused
+                        isTempFocusActive -> true
+                        else -> false
                     }
-                } else 0f
-                SelectableTaskWrapper(
-                    taskId = item.task.id,
-                    isSelectionMode = isSelectionMode,
-                    isSelected = item.task.id in selectedTaskIds,
-                    onToggleSelect = { onToggleSelectTask(item.task.id) },
-                    onEnterMultiSelect = { onEnterMultiSelect(item.task.id) },
-                    enableDragReorder = canReorderInList,
-                    isDragging = isThisDragging,
-                    isOtherDragging = isOtherDragging,
-                    targetDisplacementY = targetDisplacementY,
-                    dragOffsetYProvider = { if (draggingTaskId == item.task.id) dragOffsetY else 0f },
-                    onDragStart = { fromNormalMode ->
-                        val visibleItem = tabListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == item.task.id }
-                        val spacingPx = tabListState.layoutInfo.mainAxisItemSpacing.toFloat()
-                        draggingTaskId = item.task.id
-                        dragOriginIndex = itemIdx
-                        dragHoverIndex = itemIdx
-                        dragOffsetY = 0f
-                        draggedItemStepPx = (visibleItem?.size?.toFloat() ?: fallbackSwapPx) + spacingPx
-                        dragStartedFromNormalMode = fromNormalMode
-                    },
-                    onDragDelta = { deltaY ->
-                        if (draggingTaskId == item.task.id && draggedItemStepPx > 1f) {
-                            dragOffsetY += deltaY
-                            val slotDelta = (dragOffsetY / draggedItemStepPx).roundToInt()
-                            val newHover = (dragOriginIndex + slotDelta).coerceIn(0, orderedTicketList.lastIndex)
-                            if (newHover != dragHoverIndex) {
-                                dragHoverIndex = newHover
-                                listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            }
+                    val isThisDragging = draggingTaskId == item.task.id
+                    val isOtherDragging = draggingTaskId != null && !isThisDragging
+                    val targetDisplacementY = if (isOtherDragging && dragOriginIndex >= 0 && dragHoverIndex >= 0 && draggedItemStepPx > 0f) {
+                        when {
+                            dragHoverIndex > dragOriginIndex && itemIdx in (dragOriginIndex + 1)..dragHoverIndex -> -draggedItemStepPx
+                            dragHoverIndex < dragOriginIndex && itemIdx in dragHoverIndex until dragOriginIndex -> draggedItemStepPx
+                            else -> 0f
                         }
-                    },
-                    onDragEnd = {
-                        val origin = dragOriginIndex
-                        val target = dragHoverIndex
-                        val shouldExitSelection = dragStartedFromNormalMode
-                        if (origin >= 0 && target >= 0 && target != origin && origin < orderedTicketList.size) {
-                            val finalOrder = orderedTicketList.map { it.task.id }.toMutableList()
-                            val moved = finalOrder.removeAt(origin)
-                            finalOrder.add(target.coerceIn(0, finalOrder.size), moved)
-                            val aboveId = finalOrder.getOrNull(target - 1) ?: tabSpotlightItem?.task?.id
-                            val belowId = finalOrder.getOrNull(target + 1)
-                            onReorderTask(item.task.id, aboveId, belowId)
-                        }
-                        draggingTaskId = null
-                        dragOriginIndex = -1
-                        dragHoverIndex = -1
-                        dragOffsetY = 0f
-                        draggedItemStepPx = 0f
-                        dragStartedFromNormalMode = false
-                        if (shouldExitSelection) { onExitMultiSelect() }
-                    },
-                    onDragCancel = {
-                        val shouldExitSelection = dragStartedFromNormalMode
-                        draggingTaskId = null
-                        dragOriginIndex = -1
-                        dragHoverIndex = -1
-                        dragOffsetY = 0f
-                        draggedItemStepPx = 0f
-                        dragStartedFromNormalMode = false
-                        if (shouldExitSelection) { onExitMultiSelect() }
-                    }
-                ) {
-                    CustomizableTaskTicketCard(
-                        item = item,
-                        timezone = settings.timezone,
-                        isFocused = isItemFocused,
-                        isDimmed = isItemDimmed,
-                        slot2Action = settings.cardSlot2,
-                        slot3Action = settings.cardSlot3,
-                        onToggleFocus = { onToggleFocus(item.task.id) },
-                        onLeftSwipeTempFocus = { onActivateTempFocus(item.task.id, null) },
-                        onClick = { onOpenTaskDetail(item.task.id) },
-                        onDone = { onMarkDone(item.task.id) },
-                        onExecuteCustomAction = { action -> onExecuteCustomAction(item, action) },
-                        onToggleSubStep = onToggleSubStep,
-                        onReopen = { onReopenTask(item.task.id) },
-                        onDelete = { onDeleteTask(item.task.id) },
-                        onLongPress = if (canReorderInList) null else { { onEnterMultiSelect(item.task.id) } },
-                        isTempFocus = isItemTempFocus,
-                        onKeycapDoubleTap = {
-                            if (isItemTempFocus) onClearTempFocus()
-                            else onActivateTempFocus(item.task.id, null)
+                    } else 0f
+                    SelectableTaskWrapper(
+                        taskId = item.task.id,
+                        isSelectionMode = isSelectionMode,
+                        isSelected = item.task.id in selectedTaskIds,
+                        onToggleSelect = { onToggleSelectTask(item.task.id) },
+                        onEnterMultiSelect = { onEnterMultiSelect(item.task.id) },
+                        enableDragReorder = canReorderInList,
+                        isDragging = isThisDragging,
+                        isOtherDragging = isOtherDragging,
+                        targetDisplacementY = targetDisplacementY,
+                        dragOffsetYProvider = { if (draggingTaskId == item.task.id) dragOffsetY else 0f },
+                        onDragStart = { fromNormalMode ->
+                            val visibleItem = tabListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == item.task.id }
+                            val spacingPx = tabListState.layoutInfo.mainAxisItemSpacing.toFloat()
+                            draggingTaskId = item.task.id
+                            dragOriginIndex = itemIdx
+                            dragHoverIndex = itemIdx
+                            dragOffsetY = 0f
+                            draggedItemStepPx = (visibleItem?.size?.toFloat() ?: fallbackSwapPx) + spacingPx
+                            dragStartedFromNormalMode = fromNormalMode
                         },
-                        enableRightSwipe = allowRightSwipeComplete,
-                        tagColorConfigs = settings.tagColorConfigs
-                    )
-                }
-            }
-            }
-        }
-    }
-        }
-
-        // 方案 1A：底部悬浮三态胶囊切换条（软键盘弹起时自动隐去腾出列表视口，单手拇指秒切）
-        if (!isSelectionMode && !WindowInsets.isImeVisible) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .graphicsLayer { translationX = tabCapsuleHintX }
-                    .then(tabSwipeModifier)
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .liquidGlassSurface(cornerRadius = 999.dp, tokens = tokens, elevation = if (tokens.isDark) 6.dp else 7.dp)
-                    .padding(horizontal = 5.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceEvenly
-            ) {
-                FocusTab.entries.forEachIndexed { idx, tab ->
-                    val active = selectedTab == tab
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .bounceClick {
-                                if (!active) {
+                        onDragDelta = { deltaY ->
+                            if (draggingTaskId == item.task.id && draggedItemStepPx > 1f) {
+                                dragOffsetY += deltaY
+                                val slotDelta = (dragOffsetY / draggedItemStepPx).roundToInt()
+                                val newHover = (dragOriginIndex + slotDelta).coerceIn(0, orderedTicketList.lastIndex)
+                                if (newHover != dragHoverIndex) {
+                                    dragHoverIndex = newHover
                                     listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    onClearFocus()
-                                    onSelectTab(tab)
                                 }
                             }
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(
-                                if (active) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.24f else 0.14f)
-                                else Color.Transparent
-                            )
-                            .padding(vertical = 7.dp),
-                        contentAlignment = Alignment.Center
+                        },
+                        onDragEnd = {
+                            val origin = dragOriginIndex
+                            val target = dragHoverIndex
+                            val shouldExitSelection = dragStartedFromNormalMode
+                            if (origin >= 0 && target >= 0 && target != origin && origin < orderedTicketList.size) {
+                                val finalOrder = orderedTicketList.map { it.task.id }.toMutableList()
+                                val moved = finalOrder.removeAt(origin)
+                                finalOrder.add(target.coerceIn(0, finalOrder.size), moved)
+                                val aboveId = finalOrder.getOrNull(target - 1) ?: tabSpotlightItem?.task?.id
+                                val belowId = finalOrder.getOrNull(target + 1)
+                                onReorderTask(item.task.id, aboveId, belowId)
+                            }
+                            draggingTaskId = null
+                            dragOriginIndex = -1
+                            dragHoverIndex = -1
+                            dragOffsetY = 0f
+                            draggedItemStepPx = 0f
+                            dragStartedFromNormalMode = false
+                            if (shouldExitSelection) { onExitMultiSelect() }
+                        },
+                        onDragCancel = {
+                            val shouldExitSelection = dragStartedFromNormalMode
+                            draggingTaskId = null
+                            dragOriginIndex = -1
+                            dragHoverIndex = -1
+                            dragOffsetY = 0f
+                            draggedItemStepPx = 0f
+                            dragStartedFromNormalMode = false
+                            if (shouldExitSelection) { onExitMultiSelect() }
+                        }
                     ) {
-                        Text(
-                            text = "${tab.label} ${tabCounts[idx]}",
-                            style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            color = if (active) tokens.accentBlue else tokens.textSecondary,
-                            maxLines = 1,
-                            softWrap = false
+                        CustomizableTaskTicketCard(
+                            item = item,
+                            timezone = settings.timezone,
+                            isFocused = isItemFocused,
+                            isDimmed = isItemDimmed,
+                            slot2Action = settings.cardSlot2,
+                            slot3Action = settings.cardSlot3,
+                            onToggleFocus = { onToggleFocus(item.task.id) },
+                            onLeftSwipeTempFocus = { onActivateTempFocus(item.task.id, null) },
+                            onClick = { onOpenTaskDetail(item.task.id) },
+                            onDone = { onMarkDone(item.task.id) },
+                            onExecuteCustomAction = { action -> onExecuteCustomAction(item, action) },
+                            onToggleSubStep = onToggleSubStep,
+                            onReopen = { onReopenTask(item.task.id) },
+                            onDelete = { onDeleteTask(item.task.id) },
+                            onLongPress = if (canReorderInList) null else { { onEnterMultiSelect(item.task.id) } },
+                            isTempFocus = isItemTempFocus,
+                            onKeycapDoubleTap = {
+                                if (isItemTempFocus) onClearTempFocus()
+                                else onActivateTempFocus(item.task.id, null)
+                            },
+                            enableRightSwipe = allowRightSwipeComplete,
+                            tagColorConfigs = settings.tagColorConfigs
                         )
                     }
                 }
@@ -2266,9 +2432,9 @@ private fun SelectableTaskWrapper(
         animationSpec = spring(dampingRatio = 0.82f, stiffness = 440f),
         label = "dragSqueezeDisplacement"
     )
-    // 仅在拖拽中启用极光流光相位（纯绘制层驱动，零重组卡顿）
+    // 仅在拖拽中启用量化至 ~30fps 的极光流光相位（纯绘制层驱动，零重组且控制 GPU 着色器重建）
     val flowPhaseState = if (isDragging) {
-        rememberInfiniteTransition(label = "dragAuroraFlow").animateFloat(
+        val rawFlow = rememberInfiniteTransition(label = "dragAuroraFlow").animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -2277,6 +2443,9 @@ private fun SelectableTaskWrapper(
             ),
             label = "dragAuroraPhase"
         )
+        remember(rawFlow) {
+            derivedStateOf { ((rawFlow.value * 60f).toInt() % 60) / 60f }
+        }
     } else null
 
     Row(
@@ -2376,43 +2545,47 @@ private fun SelectableTaskWrapper(
                 )
                 .then(
                     if (isDragging) {
-                        Modifier.drawWithContent {
-                            drawContent()
-                            val aurora = auroraState.value
-                            val phase = flowPhaseState?.value ?: 0f
-                            val (c1, c2, c3) = sampleAuroraHuePalette(phase)
-                            val (_, _, c4) = sampleAuroraHuePalette((phase + 0.45f) % 1f)
+                        Modifier.drawWithCache {
                             val r = 19.dp.toPx()
                             val cr = CornerRadius(r, r)
-                            // 柔和外扩极光晕光 + 高亮极光流光边框（严格贴合圆角卡片不旋转变形）
-                            drawRoundRect(
-                                brush = Brush.sweepGradient(
-                                    colorStops = arrayOf(
-                                        0.00f to aurora.copy(alpha = 0.42f),
-                                        0.25f to c1.copy(alpha = 0.36f),
-                                        0.50f to c2.copy(alpha = 0.40f),
-                                        0.75f to c4.copy(alpha = 0.38f),
-                                        1.00f to aurora.copy(alpha = 0.42f)
+                            val center = Offset(size.width * 0.5f, size.height * 0.5f)
+                            val outerStroke = Stroke(width = 4.5.dp.toPx())
+                            val innerStroke = Stroke(width = 1.8.dp.toPx())
+                            onDrawWithContent {
+                                drawContent()
+                                val aurora = auroraState.value
+                                val phase = flowPhaseState?.value ?: 0f
+                                val (c1, c2, c3) = sampleAuroraHuePalette(phase, isDark = tokens.isDark)
+                                val (_, _, c4) = sampleAuroraHuePalette((phase + 0.45f) % 1f, isDark = tokens.isDark)
+                                drawRoundRect(
+                                    brush = Brush.sweepGradient(
+                                        colorStops = arrayOf(
+                                            0.00f to aurora.copy(alpha = 0.42f),
+                                            0.25f to c1.copy(alpha = 0.36f),
+                                            0.50f to c2.copy(alpha = 0.40f),
+                                            0.75f to c4.copy(alpha = 0.38f),
+                                            1.00f to aurora.copy(alpha = 0.42f)
+                                        ),
+                                        center = center
                                     ),
-                                    center = Offset(size.width * 0.5f, size.height * 0.5f)
-                                ),
-                                cornerRadius = cr,
-                                style = Stroke(width = 4.5.dp.toPx())
-                            )
-                            drawRoundRect(
-                                brush = Brush.sweepGradient(
-                                    colorStops = arrayOf(
-                                        0.00f to aurora.copy(alpha = 0.96f),
-                                        0.25f to c1.copy(alpha = 0.92f),
-                                        0.50f to c3.copy(alpha = 0.95f),
-                                        0.75f to c4.copy(alpha = 0.90f),
-                                        1.00f to aurora.copy(alpha = 0.96f)
+                                    cornerRadius = cr,
+                                    style = outerStroke
+                                )
+                                drawRoundRect(
+                                    brush = Brush.sweepGradient(
+                                        colorStops = arrayOf(
+                                            0.00f to aurora.copy(alpha = 0.96f),
+                                            0.25f to c1.copy(alpha = 0.92f),
+                                            0.50f to c3.copy(alpha = 0.95f),
+                                            0.75f to c4.copy(alpha = 0.90f),
+                                            1.00f to aurora.copy(alpha = 0.96f)
+                                        ),
+                                        center = center
                                     ),
-                                    center = Offset(size.width * 0.5f, size.height * 0.5f)
-                                ),
-                                cornerRadius = cr,
-                                style = Stroke(width = 1.8.dp.toPx())
-                            )
+                                    cornerRadius = cr,
+                                    style = innerStroke
+                                )
+                            }
                         }
                     } else Modifier
                 )
@@ -2512,39 +2685,87 @@ private fun BorderlessFilterItem(
     }
 }
 
+/**
+ * 快速改期同窗口底部抽屉（替代窄 AlertDialog，内联下拉月历宽敞舒展、滑入滑出零掉帧）
+ */
 @Composable
-private fun QuickPickTimeDialog(
-    taskTitle: String,
-    currentMillis: Long,
+private fun QuickPickTimeSheet(
+    target: TaskWithSubSteps?,
     timezone: String,
     onDismiss: () -> Unit,
-    onConfirm: (String) -> Unit
+    onConfirm: (Long, String) -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
-    var timeText by remember(currentMillis) {
-        mutableStateOf(TimeUtils.formatDateTime(currentMillis, timezone))
+    var cachedTarget by remember { mutableStateOf(target) }
+    if (target != null) {
+        cachedTarget = target
     }
-    var pickerExpanded by remember { mutableStateOf(false) }
+    val active = cachedTarget
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = tokens.surfaceCardElevated,
-        shape = RoundedCornerShape(24.dp),
-        title = { Text("快速改期 · $taskTitle", color = tokens.textPrimary, style = MaterialTheme.typography.titleMedium) },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ObsidianDateTimeDropdownField(
-                    label = "提醒时间",
-                    value = timeText,
-                    placeholder = "点击选择提醒日期与时间",
-                    timezone = timezone,
-                    expanded = pickerExpanded,
-                    allowClear = false,
-                    onToggleExpand = { pickerExpanded = !pickerExpanded },
-                    onSelectDateTime = { timeText = it },
-                    modifier = Modifier.fillMaxWidth()
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+    ObsidianInWindowBottomSheet(
+        visible = target != null,
+        onDismiss = onDismiss,
+        containerColor = tokens.surfaceCardElevated
+    ) { _ ->
+        if (active != null) {
+            var timeText by remember(active.task.id, active.task.remindAtMillis) {
+                mutableStateOf(TimeUtils.formatDateTime(active.task.remindAtMillis, timezone))
+            }
+            var pickerExpanded by remember(active.task.id) { mutableStateOf(true) }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    ObsidianIconSquircle(
+                        icon = Icons.Default.Schedule,
+                        tint = tokens.accentBlue,
+                        size = 36.dp,
+                        iconSize = 19.dp
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "快速改期",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = tokens.textPrimary
+                        )
+                        Text(
+                            text = active.task.title,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Surface(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .bounceClick(onClick = onDismiss),
+                        shape = CircleShape,
+                        color = tokens.surfaceSubtle,
+                        border = BorderStroke(0.75.dp, tokens.rimBorder)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "关闭",
+                                tint = tokens.textSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+                }
+
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     item {
                         BorderlessFilterItem("+30m", true, {
                             timeText = TimeUtils.formatDateTime(System.currentTimeMillis() + 30 * 60_000L, timezone)
@@ -2566,17 +2787,56 @@ private fun QuickPickTimeDialog(
                         })
                     }
                 }
+
+                ObsidianDateTimeDropdownField(
+                    label = "提醒时间",
+                    value = timeText,
+                    placeholder = "点击选择提醒日期与时间",
+                    timezone = timezone,
+                    expanded = pickerExpanded,
+                    allowClear = false,
+                    onToggleExpand = { pickerExpanded = !pickerExpanded },
+                    onSelectDateTime = { timeText = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(top = 2.dp, bottom = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Surface(
+                        modifier = Modifier
+                            .weight(0.85f)
+                            .bounceClick(onClick = onDismiss),
+                        shape = RoundedCornerShape(999.dp),
+                        color = tokens.surfaceSubtle,
+                        border = BorderStroke(0.75.dp, tokens.rimBorderStrong)
+                    ) {
+                        Box(
+                            modifier = Modifier.padding(vertical = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text("取消", color = tokens.textSecondary, fontWeight = FontWeight.Medium)
+                        }
+                    }
+                    Button(
+                        onClick = { onConfirm(active.task.id, timeText) },
+                        shape = RoundedCornerShape(999.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = tokens.accentBlue,
+                            contentColor = tokens.onAccent
+                        ),
+                        contentPadding = PaddingValues(vertical = 12.dp),
+                        modifier = Modifier.weight(1.4f)
+                    ) {
+                        Text("确认改期", fontWeight = FontWeight.Bold)
+                    }
+                }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { onConfirm(timeText) }) {
-                Text("确认改期", color = tokens.accentBlue, fontWeight = FontWeight.Bold)
-            }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) { Text("取消", color = tokens.textSecondary) }
         }
-    )
+    }
 }
 
 /** 非激活常驻分区屏蔽触摸穿透（Initial 阶段消费按压事件），不影响激活分区手势与拖拽 */

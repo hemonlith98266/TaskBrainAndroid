@@ -68,7 +68,6 @@ import com.hemon.taskbrain.data.local.TaskWithSubSteps
 import com.hemon.taskbrain.ui.components.ObsidianCard
 import com.hemon.taskbrain.ui.components.ObsidianGlassCircleButton
 import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
-import com.hemon.taskbrain.ui.components.TaskBrainCanvas
 import com.hemon.taskbrain.ui.components.bounceClick
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.util.TimeUtils
@@ -99,7 +98,7 @@ fun RescueTriageOverlay(
         mutableStateOf(firefight?.task?.id ?: warmup?.task?.id)
     }
 
-    TaskBrainCanvas {
+    Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -401,7 +400,7 @@ fun FullScreenStepGuideOverlay(
     var lastClickAt by remember { mutableLongStateOf(0L) }
     var showSuspendDialog by remember { mutableStateOf(false) }
 
-    TaskBrainCanvas {
+    Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()

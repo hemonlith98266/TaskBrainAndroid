@@ -1,15 +1,19 @@
 package com.hemon.taskbrain.ui.components
 
 import android.graphics.BitmapFactory
+import android.graphics.Paint as AndroidPaint
+import android.graphics.RuntimeShader
 import android.net.Uri
 import android.os.Build
-import android.provider.Settings
 import android.view.HapticFeedbackConstants
+import androidx.activity.compose.BackHandler
+import androidx.annotation.RequiresApi
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
+import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
@@ -25,16 +29,28 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.material.icons.outlined.AttachFile
 import androidx.compose.material.icons.outlined.CameraAlt
 import androidx.compose.material.icons.outlined.Mic
 import androidx.compose.material.icons.outlined.PhotoLibrary
+import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.MutableState
+import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.staticCompositionLocalOf
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.layout.onSizeChanged
 import com.hemon.taskbrain.data.settings.TagColorConfig
 import com.hemon.taskbrain.ui.theme.LocalAuroraAccentColor
 import com.hemon.taskbrain.ui.theme.LocalAuroraAccentState
 import com.hemon.taskbrain.ui.theme.LocalAuroraPhaseState
+import com.hemon.taskbrain.ui.theme.LocalReduceMotion
 import com.hemon.taskbrain.ui.theme.sampleAuroraHuePalette
 import com.hemon.taskbrain.ui.theme.sampleAuroraIconGradient
 import androidx.compose.ui.graphics.lerp
@@ -128,7 +144,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.drawWithCache
@@ -152,6 +167,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -187,15 +203,15 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.cos
 import kotlin.math.sin
-import kotlin.random.Random
 
 /**
  * 点击空白区域自动清除焦点并收起软键盘（不拦截子组件点击与滑动）
  */
-fun Modifier.clearFocusOnTapOutside(): Modifier = composed {
+@Composable
+fun Modifier.clearFocusOnTapOutside(): Modifier {
     val focusManager = LocalFocusManager.current
     val keyboardController = LocalSoftwareKeyboardController.current
-    pointerInput(Unit) {
+    return this.pointerInput(focusManager, keyboardController) {
         detectTapGestures(onTap = {
             focusManager.clearFocus()
             keyboardController?.hide()
@@ -230,47 +246,45 @@ object TaskBrainMotion {
 }
 
 /**
- * 读取系统减弱动效 / 关闭动画设置（MagicOS / Android 通用），开启时自动降级为纯淡入淡出
+ * 读取全局缓存的系统「减弱动效」状态（仅在主题根部查询一次，零 IPC 开销）
  */
 @Composable
-fun rememberReduceMotion(): Boolean {
-    val context = LocalContext.current
-    return remember(context) {
-        runCatching {
-            Settings.Global.getFloat(
-                context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f
-            ) == 0f
-        }.getOrDefault(false)
-    }
+fun rememberReduceMotion(): Boolean = LocalReduceMotion.current
+
+/**
+ * 全局极光临时活跃态信号槽（供首页卡片拖拽等局部高互动手势零重组触发全局极光呼吸提亮）
+ */
+val LocalAuroraInteractionBoost = staticCompositionLocalOf<MutableState<Boolean>> {
+    mutableStateOf(false)
 }
 
 /**
- * Apple 级跟手按压反馈修饰符（按下即响应 120ms 强 ease-out + graphicsLayer 零重组，支持减弱动效降级）
+ * Apple 级跟手按压反馈修饰符（零 composed 子组合 + graphicsLayer 推迟读取，按压动画全程零重组）
  */
+@Composable
 fun Modifier.bounceClick(
     enabled: Boolean = true,
     onClick: () -> Unit
-): Modifier = composed {
-    val reduceMotion = rememberReduceMotion()
+): Modifier {
+    val reduceMotion = LocalReduceMotion.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val scale by animateFloatAsState(
+    val scaleState = animateFloatAsState(
         targetValue = if (isPressed && enabled && !reduceMotion) 0.968f else 1f,
         animationSpec = tween(durationMillis = TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut),
         label = "bounceScale"
     )
-    val pressAlpha by animateFloatAsState(
+    val pressAlphaState = animateFloatAsState(
         targetValue = if (isPressed && enabled && reduceMotion) 0.80f else 1f,
         animationSpec = tween(durationMillis = TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut),
         label = "bounceAlpha"
     )
-    this
+    return this
         .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-            alpha = pressAlpha
+            val s = scaleState.value
+            scaleX = s
+            scaleY = s
+            alpha = pressAlphaState.value
         }
         .clickable(
             enabled = enabled,
@@ -283,12 +297,14 @@ fun Modifier.bounceClick(
 /**
  * 5 层光学菲涅尔液态水晶玻璃表面（仅在绘制阶段读取极光态，零重组卡顿）
  */
+@Composable
 fun Modifier.liquidGlassSurface(
     cornerRadius: Dp,
     tokens: TaskBrainTokens,
     elevation: Dp = if (tokens.isDark) 12.dp else 10.dp
-): Modifier = composed {
+): Modifier {
     val auroraState = LocalAuroraAccentState.current
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
     val bgBrush = remember(tokens.glassBgTop, tokens.glassBgBottom) {
         Brush.verticalGradient(listOf(tokens.glassBgTop, tokens.glassBgBottom))
     }
@@ -302,36 +318,41 @@ fun Modifier.liquidGlassSurface(
             )
         )
     }
-    this
+    return this
         .shadow(
             elevation = elevation,
-            shape = RoundedCornerShape(cornerRadius),
+            shape = shape,
             ambientColor = tokens.shadowAmbient,
             spotColor = tokens.shadowContact
         )
-        .clip(RoundedCornerShape(cornerRadius))
-        .drawBehind {
-            val auroraAccent = auroraState.value
+        .clip(shape)
+        .drawWithCache {
             val r = cornerRadius.toPx()
             val cr = CornerRadius(r, r)
-            val strokePx = 1.05.dp.toPx()
-            val fresnelBrush = Brush.sweepGradient(
-                colorStops = arrayOf(
-                    0.00f to auroraAccent.copy(alpha = if (tokens.isDark) 0.36f else 0.30f),
-                    0.16f to tokens.glassFresnelBottom,
-                    0.26f to auroraAccent.copy(alpha = if (tokens.isDark) 0.28f else 0.22f),
-                    0.38f to tokens.glassFresnelSide,
-                    0.50f to auroraAccent.copy(alpha = if (tokens.isDark) 0.22f else 0.18f),
-                    0.65f to tokens.glassFresnelTop,
-                    0.75f to auroraAccent.copy(alpha = if (tokens.isDark) 0.42f else 0.36f),
-                    0.85f to tokens.glassFresnelTop.copy(alpha = tokens.glassFresnelTop.alpha * 0.7f),
-                    1.00f to auroraAccent.copy(alpha = if (tokens.isDark) 0.36f else 0.30f)
-                ),
-                center = Offset(size.width * 0.5f, size.height * 0.5f)
-            )
-            drawRoundRect(brush = bgBrush, cornerRadius = cr)
-            drawRoundRect(brush = volumeBrush, cornerRadius = cr)
-            drawRoundRect(brush = fresnelBrush, cornerRadius = cr, style = Stroke(width = strokePx))
+            val stroke = Stroke(width = 1.05.dp.toPx())
+            val center = Offset(size.width * 0.5f, size.height * 0.5f)
+            val isDark = tokens.isDark
+            val fresnelTopSoft = tokens.glassFresnelTop.copy(alpha = tokens.glassFresnelTop.alpha * 0.7f)
+            onDrawBehind {
+                val auroraAccent = auroraState.value
+                val fresnelBrush = Brush.sweepGradient(
+                    colorStops = arrayOf(
+                        0.00f to auroraAccent.copy(alpha = if (isDark) 0.36f else 0.30f),
+                        0.16f to tokens.glassFresnelBottom,
+                        0.26f to auroraAccent.copy(alpha = if (isDark) 0.28f else 0.22f),
+                        0.38f to tokens.glassFresnelSide,
+                        0.50f to auroraAccent.copy(alpha = if (isDark) 0.22f else 0.18f),
+                        0.65f to tokens.glassFresnelTop,
+                        0.75f to auroraAccent.copy(alpha = if (isDark) 0.42f else 0.36f),
+                        0.85f to fresnelTopSoft,
+                        1.00f to auroraAccent.copy(alpha = if (isDark) 0.36f else 0.30f)
+                    ),
+                    center = center
+                )
+                drawRoundRect(brush = bgBrush, cornerRadius = cr)
+                drawRoundRect(brush = volumeBrush, cornerRadius = cr)
+                drawRoundRect(brush = fresnelBrush, cornerRadius = cr, style = stroke)
+            }
         }
 }
 
@@ -363,6 +384,7 @@ private fun geminiRotatingSweepStops(phase: Float, alpha: Float): Array<Pair<Flo
     }
 }
 
+@Composable
 fun Modifier.auroraSquircleTileSurface(
     cornerRadius: Dp,
     tokens: TaskBrainTokens,
@@ -370,9 +392,9 @@ fun Modifier.auroraSquircleTileSurface(
     accentGlow: Boolean = false,
     geminiNeonBorder: Boolean = false,
     auroraPhaseOffset: Float = 0f
-): Modifier = composed {
+): Modifier {
     val phaseState = LocalAuroraPhaseState.current
-    val reduceMotion = rememberReduceMotion()
+    val reduceMotion = LocalReduceMotion.current
     val geminiRingPhaseState = if (geminiNeonBorder && !reduceMotion) {
         val raw = rememberInfiniteTransition(label = "geminiKeycapRing").animateFloat(
             initialValue = 0f,
@@ -383,15 +405,15 @@ fun Modifier.auroraSquircleTileSurface(
             ),
             label = "geminiRingPhase"
         )
-        // 量化至 ~17fps（72档/周），视觉丝滑且大幅降低 120Hz 下的 SweepGradient 着色器重建开销
+        // 量化至 ~24fps（100档/周），视觉丝滑且与全局图标极光节拍统一，大幅压低着色器重建开销
         remember(raw) {
-            androidx.compose.runtime.derivedStateOf {
-                ((raw.value * 72f).toInt() % 72) / 72f
+            derivedStateOf {
+                ((raw.value * 100f).toInt() % 100) / 100f
             }
         }
     } else null
-    val shape = RoundedCornerShape(cornerRadius)
-    this
+    val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
+    return this
         .shadow(
             elevation = elevation,
             shape = shape,
@@ -399,161 +421,154 @@ fun Modifier.auroraSquircleTileSurface(
             spotColor = if (tokens.isDark) Color(0xEE000000) else Color(0x423E5AA0)
         )
         .clip(shape)
-        .drawBehind {
+        .drawWithCache {
             val r = cornerRadius.toPx()
             val cr = CornerRadius(r, r)
-            if (tokens.isDark) {
-                if (geminiNeonBorder) {
-                    val ringPhase = geminiRingPhaseState?.value ?: 0f
-                    // 纯黑曜石底 + 左上柔和钴蓝漫射 + 官方四色环绕流光边框（单次 SweepGradient，零重组）
-                    drawRoundRect(color = Color(0xFF020308), cornerRadius = cr)
-                    drawRoundRect(
-                        brush = Brush.radialGradient(
-                            colorStops = arrayOf(
-                                0.00f to Color(0xFF3B6EFF).copy(alpha = 0.44f),
-                                0.42f to Color(0xFF1D3E9E).copy(alpha = 0.20f),
-                                1.00f to Color.Transparent
+            val center = Offset(size.width * 0.5f, size.height * 0.5f)
+            val darkBaseBrush = Brush.verticalGradient(
+                colors = listOf(Color(0xDC0E1322), Color(0xEC070912))
+            )
+            val darkGeminiGlow = Brush.radialGradient(
+                colorStops = arrayOf(
+                    0.00f to Color(0xFF3B6EFF).copy(alpha = 0.44f),
+                    0.42f to Color(0xFF1D3E9E).copy(alpha = 0.20f),
+                    1.00f to Color.Transparent
+                ),
+                center = Offset(size.width * 0.16f, size.height * 0.16f),
+                radius = size.width * 0.88f
+            )
+            val lightBaseBrush = Brush.linearGradient(
+                colorStops = arrayOf(
+                    0.00f to Color(0xFFFFFFFF),
+                    0.55f to Color(0xFFF6F9FF),
+                    1.00f to Color(0xFFE7EEF9)
+                ),
+                start = Offset.Zero,
+                end = Offset(size.width, size.height)
+            )
+            val inset = 1.dp.toPx()
+            val insetSize = androidx.compose.ui.geometry.Size(size.width - inset * 2f, size.height - inset * 2f)
+            val insetCr = CornerRadius((r - inset).coerceAtLeast(0f), (r - inset).coerceAtLeast(0f))
+            val lightBevelBrush = Brush.linearGradient(
+                colorStops = arrayOf(
+                    0.00f to Color.White,
+                    0.50f to Color.White.copy(alpha = 0.55f),
+                    1.00f to Color.Transparent
+                ),
+                start = Offset.Zero,
+                end = Offset(size.width, size.height)
+            )
+            val darkGeminiStroke = Stroke(width = 1.65.dp.toPx())
+            val darkRimStroke = Stroke(width = 1.1.dp.toPx())
+            val lightBevelStroke = Stroke(width = 1.4.dp.toPx())
+            val lightGeminiStroke = Stroke(width = 1.6.dp.toPx())
+            val lightRimStroke = Stroke(width = 0.95.dp.toPx())
+            val topLineY = 0.75.dp.toPx()
+            val topLineWidth = 0.95.dp.toPx()
+            val glowCenter = Offset(size.width * 0.35f, size.height * 0.14f)
+            val darkGlowRadius = size.width * 0.98f
+            val lightGlowRadius = size.width * 0.95f
+            onDrawBehind {
+                if (tokens.isDark) {
+                    if (geminiNeonBorder) {
+                        val ringPhase = geminiRingPhaseState?.value ?: 0f
+                        drawRoundRect(color = Color(0xFF020308), cornerRadius = cr)
+                        drawRoundRect(brush = darkGeminiGlow, cornerRadius = cr)
+                        val ringBrush = Brush.sweepGradient(
+                            colorStops = geminiRotatingSweepStops(ringPhase, alpha = 0.96f),
+                            center = center
+                        )
+                        drawRoundRect(brush = ringBrush, cornerRadius = cr, style = darkGeminiStroke)
+                    } else {
+                        val grad = sampleAuroraIconGradient(phaseState.value + auroraPhaseOffset, isDark = true)
+                        val c0 = grad[0]
+                        val c2 = grad[2]
+                        drawRoundRect(brush = darkBaseBrush, cornerRadius = cr)
+                        drawRoundRect(
+                            brush = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.0f to c0.copy(alpha = if (accentGlow) 0.24f else 0.16f),
+                                    0.60f to c2.copy(alpha = 0.06f),
+                                    1.0f to Color.Transparent
+                                ),
+                                center = glowCenter,
+                                radius = darkGlowRadius
                             ),
-                            center = Offset(size.width * 0.16f, size.height * 0.16f),
-                            radius = size.width * 0.88f
-                        ),
-                        cornerRadius = cr
-                    )
-                    val ringBrush = Brush.sweepGradient(
-                        colorStops = geminiRotatingSweepStops(ringPhase, alpha = 0.96f),
-                        center = Offset(size.width * 0.5f, size.height * 0.5f)
-                    )
-                    drawRoundRect(
-                        brush = ringBrush,
-                        cornerRadius = cr,
-                        style = Stroke(width = 1.65.dp.toPx())
-                    )
+                            cornerRadius = cr
+                        )
+                        drawRoundRect(
+                            brush = Brush.linearGradient(
+                                colorStops = arrayOf(
+                                    0.00f to Color.White.copy(alpha = if (accentGlow) 0.46f else 0.36f),
+                                    0.36f to c0.copy(alpha = if (accentGlow) 0.54f else 0.38f),
+                                    0.74f to c2.copy(alpha = if (accentGlow) 0.34f else 0.22f),
+                                    1.00f to Color.White.copy(alpha = 0.09f)
+                                ),
+                                start = Offset.Zero,
+                                end = Offset(size.width, size.height)
+                            ),
+                            cornerRadius = cr,
+                            style = darkRimStroke
+                        )
+                        drawLine(
+                            brush = Brush.horizontalGradient(
+                                colorStops = arrayOf(
+                                    0.10f to Color.Transparent,
+                                    0.36f to Color.White.copy(alpha = 0.38f),
+                                    0.66f to c0.copy(alpha = 0.42f),
+                                    0.90f to Color.Transparent
+                                )
+                            ),
+                            start = Offset(r * 0.42f, topLineY),
+                            end = Offset(size.width - r * 0.42f, topLineY),
+                            strokeWidth = topLineWidth
+                        )
+                    }
                 } else {
-                    val grad = sampleAuroraIconGradient(phaseState.value + auroraPhaseOffset, isDark = true)
-                    val c0 = grad[0]
-                    val c2 = grad[2]
-                    val strokePx = 1.1.dp.toPx()
-                    // 极深通透黑曜玻璃底色（随极光折射）
+                    drawRoundRect(brush = lightBaseBrush, cornerRadius = cr)
                     drawRoundRect(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(Color(0xDC0E1322), Color(0xEC070912))
-                        ),
-                        cornerRadius = cr
+                        brush = lightBevelBrush,
+                        topLeft = Offset(inset, inset),
+                        size = insetSize,
+                        cornerRadius = insetCr,
+                        style = lightBevelStroke
                     )
-                    // 极光动态折射内光晕
-                    drawRoundRect(
-                        brush = Brush.radialGradient(
-                            colorStops = arrayOf(
-                                0.0f to c0.copy(alpha = if (accentGlow) 0.24f else 0.16f),
-                                0.60f to c2.copy(alpha = 0.06f),
-                                1.0f to Color.Transparent
+                    if (geminiNeonBorder) {
+                        val ringPhase = geminiRingPhaseState?.value ?: 0f
+                        val ringBrush = Brush.sweepGradient(
+                            colorStops = geminiRotatingSweepStops(ringPhase, alpha = 0.90f),
+                            center = center
+                        )
+                        drawRoundRect(brush = ringBrush, cornerRadius = cr, style = lightGeminiStroke)
+                    } else {
+                        val grad = sampleAuroraIconGradient(phaseState.value + auroraPhaseOffset, isDark = false)
+                        val c0 = grad[0]
+                        val c2 = grad[2]
+                        drawRoundRect(
+                            brush = Brush.radialGradient(
+                                colorStops = arrayOf(
+                                    0.0f to c0.copy(alpha = if (accentGlow) 0.14f else 0.08f),
+                                    0.72f to Color.Transparent
+                                ),
+                                center = glowCenter,
+                                radius = lightGlowRadius
                             ),
-                            center = Offset(size.width * 0.35f, size.height * 0.14f),
-                            radius = size.width * 0.98f
-                        ),
-                        cornerRadius = cr
-                    )
-                    // 极光动态玻璃棱边
-                    drawRoundRect(
-                        brush = Brush.linearGradient(
-                            colorStops = arrayOf(
-                                0.00f to Color.White.copy(alpha = if (accentGlow) 0.46f else 0.36f),
-                                0.36f to c0.copy(alpha = if (accentGlow) 0.54f else 0.38f),
-                                0.74f to c2.copy(alpha = if (accentGlow) 0.34f else 0.22f),
-                                1.00f to Color.White.copy(alpha = 0.09f)
+                            cornerRadius = cr
+                        )
+                        drawRoundRect(
+                            brush = Brush.linearGradient(
+                                colorStops = arrayOf(
+                                    0.00f to Color.White,
+                                    0.46f to c0.copy(alpha = 0.24f),
+                                    1.00f to c2.copy(alpha = 0.34f)
+                                ),
+                                start = Offset.Zero,
+                                end = Offset(size.width, size.height)
                             ),
-                            start = Offset(0f, 0f),
-                            end = Offset(size.width, size.height)
-                        ),
-                        cornerRadius = cr,
-                        style = Stroke(width = strokePx)
-                    )
-                    // 顶棱极光镜面高光
-                    drawLine(
-                        brush = Brush.horizontalGradient(
-                            colorStops = arrayOf(
-                                0.10f to Color.Transparent,
-                                0.36f to Color.White.copy(alpha = 0.38f),
-                                0.66f to c0.copy(alpha = 0.42f),
-                                0.90f to Color.Transparent
-                            )
-                        ),
-                        start = Offset(r * 0.42f, 0.75.dp.toPx()),
-                        end = Offset(size.width - r * 0.42f, 0.75.dp.toPx()),
-                        strokeWidth = 0.95.dp.toPx()
-                    )
-                }
-            } else {
-                // 3D 饱满冰瓷白键帽底色
-                drawRoundRect(
-                    brush = Brush.linearGradient(
-                        colorStops = arrayOf(
-                            0.00f to Color(0xFFFFFFFF),
-                            0.55f to Color(0xFFF6F9FF),
-                            1.00f to Color(0xFFE7EEF9)
-                        ),
-                        start = Offset(0f, 0f),
-                        end = Offset(size.width, size.height)
-                    ),
-                    cornerRadius = cr
-                )
-                // 内层左上纯白倒角高光（3D 瓷釉厚度）
-                val inset = 1.dp.toPx()
-                drawRoundRect(
-                    brush = Brush.linearGradient(
-                        colorStops = arrayOf(
-                            0.00f to Color.White,
-                            0.50f to Color.White.copy(alpha = 0.55f),
-                            1.00f to Color.Transparent
-                        ),
-                        start = Offset(0f, 0f),
-                        end = Offset(size.width, size.height)
-                    ),
-                    topLeft = Offset(inset, inset),
-                    size = androidx.compose.ui.geometry.Size(size.width - inset * 2f, size.height - inset * 2f),
-                    cornerRadius = CornerRadius((r - inset).coerceAtLeast(0f), (r - inset).coerceAtLeast(0f)),
-                    style = Stroke(width = 1.4.dp.toPx())
-                )
-                if (geminiNeonBorder) {
-                    val ringPhase = geminiRingPhaseState?.value ?: 0f
-                    val ringBrush = Brush.sweepGradient(
-                        colorStops = geminiRotatingSweepStops(ringPhase, alpha = 0.90f),
-                        center = Offset(size.width * 0.5f, size.height * 0.5f)
-                    )
-                    drawRoundRect(
-                        brush = ringBrush,
-                        cornerRadius = cr,
-                        style = Stroke(width = 1.6.dp.toPx())
-                    )
-                } else {
-                    val grad = sampleAuroraIconGradient(phaseState.value + auroraPhaseOffset, isDark = false)
-                    val c0 = grad[0]
-                    val c2 = grad[2]
-                    drawRoundRect(
-                        brush = Brush.radialGradient(
-                            colorStops = arrayOf(
-                                0.0f to c0.copy(alpha = if (accentGlow) 0.14f else 0.08f),
-                                0.72f to Color.Transparent
-                            ),
-                            center = Offset(size.width * 0.35f, size.height * 0.15f),
-                            radius = size.width * 0.95f
-                        ),
-                        cornerRadius = cr
-                    )
-                    // 外缘极光折射微棱边
-                    drawRoundRect(
-                        brush = Brush.linearGradient(
-                            colorStops = arrayOf(
-                                0.00f to Color.White,
-                                0.46f to c0.copy(alpha = 0.24f),
-                                1.00f to c2.copy(alpha = 0.34f)
-                            ),
-                            start = Offset(0f, 0f),
-                            end = Offset(size.width, size.height)
-                        ),
-                        cornerRadius = cr,
-                        style = Stroke(width = 0.95.dp.toPx())
-                    )
+                            cornerRadius = cr,
+                            style = lightRimStroke
+                        )
+                    }
                 }
             }
         }
@@ -611,211 +626,295 @@ fun AuroraReactiveIcon(
 
 
 /**
- * 4 层 Z 轴空气舞台背景画布（常驻 Gemini 动态极光背景）
- * - 深色模式：下半屏纯黑 OLED，顶部 ~50% 绘制 4 团大半径柔和羽化极光幕帘高速流动漂移
- * - 完整色相循环约 10.5s：钴蓝/靛蓝 → 紫罗兰/洋红 → 暖琥珀/鎏金 → 橄榄青绿 → 翡翠/青蓝
- * - 浅色模式：显著提升极光饱和度与流光存在感，柔和铺展至中上部并保持深色文字高对比
- * - GPU Canvas 满帧渲染，并按 24 档量化输出 LocalAuroraAccentColor，避免触发卡片重组卡顿
+ * Android 13+ (API 33+) 单 Pass AGSL 流体极光着色器（1:1 对齐参考视频 Google Gemini 暗夜深海流场）
+ * - 零 Overdraw、零每帧对象分配，单次全屏 drawRect 完成四股有机云雾光带合成
+ * - 深色：深钴蓝→幽祖母绿→暗鎏金琥珀→深绯紫，沿左上/右中/底部柔和飘动，中央自然沉淀 OLED 纯黑
+ * - 动静呼吸联动：iEnergy=0 待机态沉静收敛，iEnergy=1 思考/专注/拖拽态柔和提亮舒展
+ * - OLED 零色带：尾端三角微抖动消除 8-bit 暗部阶梯条纹
+ */
+private const val GEMINI_AURORA_AGSL = """
+uniform float2 iResolution;
+uniform float iDrift;
+uniform float iEnergy;
+uniform float iIsDark;
+uniform float3 iColA;
+uniform float3 iColB;
+uniform float3 iColC;
+uniform float3 iBaseTop;
+uniform float3 iBaseBottom;
+
+float2 rot2d(float2 p, float a) {
+    float c = cos(a);
+    float s = sin(a);
+    return float2(p.x * c - p.y * s, p.x * s + p.y * c);
+}
+
+float softBlob(float2 uv, float2 center, float2 radii, float angle) {
+    float2 d = rot2d(uv - center, angle) / radii;
+    return exp(-dot(d, d));
+}
+
+half4 main(float2 fragCoord) {
+    float2 res = max(iResolution, float2(1.0, 1.0));
+    float2 uv = fragCoord / res;
+
+    // 柔和低频有机云雾域扭曲（告别死板正圆）
+    float2 warp = float2(
+        sin(uv.y * 2.5 + iDrift * 0.85) * 0.062 + cos(uv.x * 2.0 - iDrift * 0.65) * 0.042,
+        cos(uv.x * 2.1 + iDrift * 0.72) * 0.052 + sin(uv.y * 2.4 + iDrift * 0.55) * 0.036
+    );
+    float2 wuv = uv + warp;
+
+    // 活跃态（AI思考/专注/拖拽）光雾略微外扩舒展
+    float spread = mix(1.0, 1.18, iEnergy);
+
+    // 1. 左上→顶中主力幕帘（对齐视频顶部左起云雾）
+    float2 c1 = float2(0.24 + 0.24 * sin(iDrift), 0.10 + 0.045 * cos(iDrift * 2.0));
+    float b1 = softBlob(wuv, c1, float2(0.68, 0.24) * spread, -0.26 + 0.12 * sin(iDrift));
+
+    // 2. 右缘→中右倾泻极光（对齐视频 00:03-00:06 右侧倾泻光带）
+    float2 c2 = float2(0.84 + 0.12 * cos(iDrift + 0.85), 0.23 + 0.075 * sin(iDrift - 0.50));
+    float b2 = softBlob(wuv, c2, float2(0.56, 0.30) * spread, 0.34 - 0.10 * cos(iDrift));
+
+    // 3. 顶部柔光高光芯部居中漂移
+    float2 c3 = float2(0.50 - 0.22 * sin(iDrift + 1.15), 0.15 + 0.045 * sin(iDrift * 2.0 + 0.60));
+    float b3 = softBlob(wuv, c3, float2(0.52, 0.19) * spread, 0.10);
+
+    // 4. 底部/右下与左下双股托底微光（托起底栏，呼应视频 00:01-00:09 底部反光）
+    float2 c4 = float2(0.72 - 0.28 * sin(iDrift + 0.45), 0.93 + 0.032 * cos(iDrift * 2.0));
+    float b4 = softBlob(wuv, c4, float2(0.66, 0.21) * spread, 0.22);
+
+    float2 c5 = float2(0.24 + 0.20 * cos(iDrift + 1.35), 0.95 - 0.028 * sin(iDrift * 2.0));
+    float b5 = softBlob(wuv, c5, float2(0.54, 0.18) * spread, -0.18);
+
+    // 中央阅读舞台自然柔和留静（无生硬遮罩切线）
+    float2 midD = (uv - float2(0.50, 0.56)) / float2(0.66, 0.26);
+    float centerDepth = mix(0.82, 0.58, iEnergy);
+    float centerCalm = 1.0 - centerDepth * exp(-dot(midD, midD));
+
+    float3 baseCol = mix(iBaseTop, iBaseBottom, uv.y);
+    float3 col;
+
+    if (iIsDark > 0.5) {
+        // 深色 OLED 暗夜宝石叠加：待机沉静克制，活跃态饱满灵动
+        float topGain = mix(0.46, 0.88, iEnergy);
+        float botGain = mix(0.30, 0.64, iEnergy);
+        float3 auroraLight =
+            iColA * (b1 * 0.66 + b3 * 0.34) * topGain +
+            iColB * (b2 * 0.68 + b3 * 0.18) * topGain +
+            iColC * (b4 * 0.58 + b5 * 0.42) * botGain;
+        col = baseCol + auroraLight * centerCalm;
+    } else {
+        // 浅色温润冰白柔雾染：避免加法过曝变白，保持通透高级感
+        float topGain = mix(0.24, 0.42, iEnergy);
+        float botGain = mix(0.16, 0.32, iEnergy);
+        float wTop = clamp((b1 * 0.62 + b2 * 0.58 + b3 * 0.32) * topGain * centerCalm, 0.0, 0.48);
+        float wBot = clamp((b4 * 0.58 + b5 * 0.42) * botGain * centerCalm, 0.0, 0.36);
+        float3 topTint = (iColA * (b1 + 0.001) + iColB * (b2 + b3 * 0.5 + 0.001)) / (b1 + b2 + b3 * 0.5 + 0.002);
+        col = mix(baseCol, topTint, wTop);
+        col = mix(col, iColC, wBot);
+    }
+
+    // OLED 零色带微抖动（彻底消除 8-bit 暗部阶梯条纹）
+    float dither = fract(sin(dot(fragCoord, float2(12.9898, 78.233))) * 43758.5453) - 0.5;
+    col = clamp(col + dither * (1.25 / 255.0), 0.0, 1.0);
+    return half4(half3(col), 1.0);
+}
+"""
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private class AgslAuroraRenderer {
+    val shader: RuntimeShader = RuntimeShader(GEMINI_AURORA_AGSL)
+    val paint: AndroidPaint = AndroidPaint().apply {
+        isAntiAlias = false
+        shader = this@AgslAuroraRenderer.shader
+    }
+}
+
+@RequiresApi(Build.VERSION_CODES.TIRAMISU)
+private fun tryCreateAgslAuroraRenderer(): AgslAuroraRenderer? = runCatching {
+    AgslAuroraRenderer()
+}.getOrNull()
+
+/**
+ * 全局唯一单实例背景极光舞台（建议仅挂载于 MainActivity 最外层，切页永不跳色、零双倍过绘）
+ * - Android 13+ (MagicOS 主力机)：AGSL RuntimeShader 单 Pass 全屏渲染，60fps 零过绘零 OLED 色带
+ * - Android 8–12：同色系 30fps 低开销回退渲染
+ * - 帧时钟连续积分：待机（~22s 慢流沉静）↔ 活跃（~9s 提亮呼吸）切换丝滑无相位跳变
+ * - 按钮图标与玻璃高光通过 LocalAuroraPhaseState 以 24fps 平滑同步，消除 4fps 跳变卡顿
  */
 @Composable
 fun TaskBrainCanvas(
     modifier: Modifier = Modifier,
+    auroraHighEnergy: Boolean = false,
     content: @Composable () -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
     val reduceMotion = rememberReduceMotion()
-    val staticZeroState = remember { mutableFloatStateOf(0f) }
-    val huePhaseState: androidx.compose.runtime.State<Float>
-    val driftPhaseState: androidx.compose.runtime.State<Float>
-    if (reduceMotion) {
-        huePhaseState = staticZeroState
-        driftPhaseState = staticZeroState
-    } else {
-        val infiniteTransition = rememberInfiniteTransition(label = "geminiAurora")
-        huePhaseState = infiniteTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 12_000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "auroraHuePhase"
-        )
-        driftPhaseState = infiniteTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = (2.0 * Math.PI).toFloat(),
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 14_000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "auroraDriftPhase"
-        )
-    }
+    val dragBoostState = remember { mutableStateOf(false) }
+    val effectiveHighEnergy = auroraHighEnergy || dragBoostState.value
 
-    // 量化极光相位：背景 ~15fps、按钮与图标离屏 FBO ~4fps（12秒慢周期肉眼平滑，GPU 与离屏 FBO 开销直降 8–30 倍）
-    val bgHueState = remember(huePhaseState) {
-        androidx.compose.runtime.derivedStateOf {
-            ((huePhaseState.value * 180f).toInt() % 180) / 180f
-        }
-    }
-    val bgDriftState = remember(driftPhaseState) {
-        androidx.compose.runtime.derivedStateOf {
-            val step = (driftPhaseState.value * 28f).toInt()
-            step / 28f
-        }
-    }
-    val iconPhaseState = remember(huePhaseState) {
-        androidx.compose.runtime.derivedStateOf {
-            ((huePhaseState.value * 48f).toInt() % 48) / 48f
-        }
-    }
-    val auroraAccentState = remember(iconPhaseState) {
-        androidx.compose.runtime.derivedStateOf {
-            sampleAuroraHuePalette(iconPhaseState.value).third
+    // 呼吸能量平滑过渡（不以 by 读取，推迟到时钟协程与绘制层，实现 0 重组）
+    val energyState = animateFloatAsState(
+        targetValue = if (effectiveHighEnergy && !reduceMotion) 1f else 0f,
+        animationSpec = tween(
+            durationMillis = if (effectiveHighEnergy) 620 else 920,
+            easing = TaskBrainMotion.EaseOut
+        ),
+        label = "auroraEnergyBreath"
+    )
+
+    val bgHueState = remember { mutableFloatStateOf(0f) }
+    val bgDriftState = remember { mutableFloatStateOf(0f) }
+    val iconPhaseState = remember { mutableFloatStateOf(0f) }
+    val auroraAccentState = remember(tokens.isDark) {
+        derivedStateOf {
+            sampleAuroraHuePalette(iconPhaseState.floatValue, isDark = tokens.isDark).third
         }
     }
 
-    val fadeTarget = if (tokens.isDark) Color(0xFF000000) else tokens.bgCanvasBottom
-    val fadeBrush = remember(tokens.isDark, fadeTarget) {
-        // 上下双端透出极光、中央舞台自然沉淀为纯黑 OLED（浅色则为纯净浅底）
-        Brush.verticalGradient(
-            colorStops = arrayOf(
-                0.00f to Color.Transparent,
-                0.28f to fadeTarget.copy(alpha = if (tokens.isDark) 0.28f else 0.10f),
-                0.44f to fadeTarget.copy(alpha = if (tokens.isDark) 0.96f else 0.78f),
-                0.54f to fadeTarget,
-                0.65f to fadeTarget.copy(alpha = if (tokens.isDark) 0.96f else 0.80f),
-                0.80f to fadeTarget.copy(alpha = if (tokens.isDark) 0.42f else 0.26f),
-                1.00f to fadeTarget.copy(alpha = if (tokens.isDark) 0.14f else 0.12f)
-            )
-        )
+    val agslRenderer = remember {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            tryCreateAgslAuroraRenderer()
+        } else null
     }
+
+    // 单一帧时钟连续积分：统一推进背景（60fps AGSL / 30fps 回退）与图标（24fps 丝滑同步）
+    LaunchedEffect(reduceMotion, agslRenderer != null) {
+        if (reduceMotion) {
+            bgHueState.floatValue = 0f
+            bgDriftState.floatValue = 0f
+            iconPhaseState.floatValue = 0f
+            return@LaunchedEffect
+        }
+        val bgIntervalNanos = if (agslRenderer != null) 16_000_000L else 33_000_000L
+        val iconIntervalNanos = 41_000_000L // ~24fps，丝滑变色无跳格感
+        var lastFrameNanos = 0L
+        var lastBgEmitNanos = 0L
+        var lastIconEmitNanos = 0L
+        var hueAcc = bgHueState.floatValue
+        var driftAcc = bgDriftState.floatValue
+        val twoPi = (2.0 * Math.PI).toFloat()
+
+        while (true) {
+            withFrameNanos { frameNanos ->
+                if (lastFrameNanos == 0L) {
+                    lastFrameNanos = frameNanos
+                    lastBgEmitNanos = frameNanos
+                    lastIconEmitNanos = frameNanos
+                } else {
+                    val dtSec = ((frameNanos - lastFrameNanos).coerceIn(0L, 64_000_000L)) / 1_000_000_000f
+                    lastFrameNanos = frameNanos
+                    val energy = energyState.value
+                    // 待机 22s/周沉静慢流，思考/专注/拖拽态无缝平滑加速至 9s/周
+                    val hueSpeed = (1f / 22f) + energy * (1f / 9f - 1f / 22f)
+                    val driftSpeed = (twoPi / 20f) + energy * (twoPi / 8f - twoPi / 20f)
+                    hueAcc = (hueAcc + dtSec * hueSpeed) % 1f
+                    driftAcc = (driftAcc + dtSec * driftSpeed) % twoPi
+
+                    if (frameNanos - lastBgEmitNanos >= bgIntervalNanos) {
+                        lastBgEmitNanos = frameNanos
+                        bgHueState.floatValue = hueAcc
+                        bgDriftState.floatValue = driftAcc
+                    }
+                    if (frameNanos - lastIconEmitNanos >= iconIntervalNanos) {
+                        lastIconEmitNanos = frameNanos
+                        iconPhaseState.floatValue = hueAcc
+                    }
+                }
+            }
+        }
+    }
+
+    val baseTopColor = if (tokens.isDark) Color(0xFF000000) else tokens.bgCanvas
+    val baseBottomColor = if (tokens.isDark) Color(0xFF020306) else tokens.bgCanvasBottom
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(if (tokens.isDark) Color(0xFF000000) else tokens.bgCanvas)
+            .background(baseTopColor)
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val huePhase = bgHueState.value
-            val driftPhase = bgDriftState.value
-            val (cPrimary, cSecondary, cAccent) = sampleAuroraHuePalette(huePhase)
-            val (_, _, cWave) = sampleAuroraHuePalette((huePhase + 0.35f) % 1f)
-            // 底部错色极光（与顶部固定错开 +0.42 周期，冷暖/邻近色呼应且绝不撞色）
-            val (bPrimary, bSecondary, _) = sampleAuroraHuePalette((huePhase + 0.42f) % 1f)
+            val huePhase = bgHueState.floatValue
+            val driftPhase = bgDriftState.floatValue
+            val energy = energyState.value
 
-            val w = size.width
-            val h = size.height
-            val baseAlpha = if (tokens.isDark) 0.54f else 0.38f
-            val midAlpha = if (tokens.isDark) 0.38f else 0.28f
-            val bottomAlpha = if (tokens.isDark) 0.38f else 0.26f
+            val (cPrimary, _, cAccent) = sampleAuroraHuePalette(huePhase, isDark = tokens.isDark)
+            val (cSecondary, _, _) = sampleAuroraHuePalette((huePhase + 0.28f) % 1f, isDark = tokens.isDark)
+            val (bPrimary, _, _) = sampleAuroraHuePalette((huePhase + 0.45f) % 1f, isDark = tokens.isDark)
 
-            // 严格整数倍频谐波（1x/2x/3x），确保 2π -> 0 周期衔接完全平滑、零跳变
-            val d1x = sin(driftPhase) * w * 0.22f
-            val d1y = cos(driftPhase * 2f) * h * 0.052f
-            val d2x = cos(driftPhase) * w * 0.24f
-            val d2y = sin(driftPhase * 2f + 0.9f) * h * 0.046f
-            val d3x = sin(driftPhase * 3f + 1.2f) * w * 0.17f
+            if (agslRenderer != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val colA = lerp(cPrimary, cAccent, 0.22f)
+                val shader = agslRenderer.shader
+                shader.setFloatUniform("iResolution", size.width, size.height)
+                shader.setFloatUniform("iDrift", driftPhase)
+                shader.setFloatUniform("iEnergy", energy)
+                shader.setFloatUniform("iIsDark", if (tokens.isDark) 1f else 0f)
+                shader.setFloatUniform("iColA", colA.red, colA.green, colA.blue)
+                shader.setFloatUniform("iColB", cSecondary.red, cSecondary.green, cSecondary.blue)
+                shader.setFloatUniform("iColC", bPrimary.red, bPrimary.green, bPrimary.blue)
+                shader.setFloatUniform("iBaseTop", baseTopColor.red, baseTopColor.green, baseTopColor.blue)
+                shader.setFloatUniform("iBaseBottom", baseBottomColor.red, baseBottomColor.green, baseBottomColor.blue)
+                drawContext.canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, agslRenderer.paint)
+            } else {
+                // Android 8–12 低开销回退路径（3 股精简斜向云雾光团，统一 30fps 节拍）
+                val w = size.width
+                val h = size.height
+                val topAlpha = if (tokens.isDark) (0.34f + energy * 0.26f) else (0.20f + energy * 0.14f)
+                val botAlpha = if (tokens.isDark) (0.24f + energy * 0.20f) else (0.14f + energy * 0.10f)
+                val d1x = sin(driftPhase) * w * 0.22f
+                val d1y = cos(driftPhase * 2f) * h * 0.045f
+                val d2x = cos(driftPhase + 0.85f) * w * 0.14f
+                val d2y = sin(driftPhase - 0.50f) * h * 0.065f
 
-            // 光晕 1：顶部主极光幕帘大范围左右 sweep
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.00f to cPrimary.copy(alpha = baseAlpha),
-                        0.46f to cPrimary.copy(alpha = baseAlpha * 0.42f),
-                        1.00f to Color.Transparent
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.00f to cPrimary.copy(alpha = topAlpha),
+                            0.48f to cPrimary.copy(alpha = topAlpha * 0.36f),
+                            1.00f to Color.Transparent
+                        ),
+                        center = Offset(w * 0.26f + d1x, h * 0.09f + d1y),
+                        radius = w * 0.92f
                     ),
-                    center = Offset(w * 0.25f + d1x, h * 0.06f + d1y),
-                    radius = w * 0.96f
-                ),
-                radius = w * 0.96f,
-                center = Offset(w * 0.25f + d1x, h * 0.06f + d1y)
-            )
-
-            // 光晕 2：顶部次色相反向呼应流动
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.00f to cSecondary.copy(alpha = midAlpha * 1.22f),
-                        0.48f to cSecondary.copy(alpha = midAlpha * 0.40f),
-                        1.00f to Color.Transparent
+                    radius = w * 0.92f,
+                    center = Offset(w * 0.26f + d1x, h * 0.09f + d1y)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.00f to cSecondary.copy(alpha = topAlpha * 0.92f),
+                            0.50f to cSecondary.copy(alpha = topAlpha * 0.30f),
+                            1.00f to Color.Transparent
+                        ),
+                        center = Offset(w * 0.82f + d2x, h * 0.22f + d2y),
+                        radius = w * 0.86f
                     ),
-                    center = Offset(w * 0.80f + d2x, h * 0.10f + d2y),
-                    radius = w * 0.88f
-                ),
-                radius = w * 0.88f,
-                center = Offset(w * 0.80f + d2x, h * 0.10f + d2y)
-            )
-
-            // 光晕 3：顶部高光芯部居中飘荡
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.00f to cAccent.copy(alpha = midAlpha * 1.05f),
-                        0.50f to cAccent.copy(alpha = midAlpha * 0.28f),
-                        1.00f to Color.Transparent
+                    radius = w * 0.86f,
+                    center = Offset(w * 0.82f + d2x, h * 0.22f + d2y)
+                )
+                drawCircle(
+                    brush = Brush.radialGradient(
+                        colorStops = arrayOf(
+                            0.00f to bPrimary.copy(alpha = botAlpha),
+                            0.52f to bPrimary.copy(alpha = botAlpha * 0.30f),
+                            1.00f to Color.Transparent
+                        ),
+                        center = Offset(w * 0.68f - d1x * 0.8f, h * 0.94f - d1y * 0.6f),
+                        radius = w * 0.88f
                     ),
-                    center = Offset(w * 0.50f - d1x * 0.7f, h * 0.18f - d2y),
-                    radius = w * 0.78f
-                ),
-                radius = w * 0.78f,
-                center = Offset(w * 0.50f - d1x * 0.7f, h * 0.18f - d2y)
-            )
-
-            // 光晕 4：中上部流动反波
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.00f to cWave.copy(alpha = midAlpha * 0.78f),
-                        0.52f to cWave.copy(alpha = midAlpha * 0.18f),
-                        1.00f to Color.Transparent
-                    ),
-                    center = Offset(w * 0.56f + d3x, h * 0.30f + d1y * 0.5f),
-                    radius = w * 0.72f
-                ),
-                radius = w * 0.72f,
-                center = Offset(w * 0.56f + d3x, h * 0.30f + d1y * 0.5f)
-            )
-
-            // 光晕 5：底部主错色极光（托起底部三态栏与方案 A 玻璃方瓷砖）
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.00f to bPrimary.copy(alpha = bottomAlpha),
-                        0.48f to bPrimary.copy(alpha = bottomAlpha * 0.36f),
-                        1.00f to Color.Transparent
-                    ),
-                    center = Offset(w * 0.76f - d1x * 0.85f, h * 0.94f - d1y * 0.7f),
-                    radius = w * 0.92f
-                ),
-                radius = w * 0.92f,
-                center = Offset(w * 0.76f - d1x * 0.85f, h * 0.94f - d1y * 0.7f)
-            )
-
-            // 光晕 6：底部次错色极光反向呼吸
-            drawCircle(
-                brush = Brush.radialGradient(
-                    colorStops = arrayOf(
-                        0.00f to bSecondary.copy(alpha = bottomAlpha * 0.86f),
-                        0.52f to bSecondary.copy(alpha = bottomAlpha * 0.28f),
-                        1.00f to Color.Transparent
-                    ),
-                    center = Offset(w * 0.22f - d2x * 0.75f, h * 0.90f + d2y * 0.7f),
-                    radius = w * 0.84f
-                ),
-                radius = w * 0.84f,
-                center = Offset(w * 0.22f - d2x * 0.75f, h * 0.90f + d2y * 0.7f)
-            )
-
-            // 上下双端自然沉淀为中央纯黑 OLED（缓存渐变，零帧分配）
-            drawRect(brush = fadeBrush)
+                    radius = w * 0.88f,
+                    center = Offset(w * 0.68f - d1x * 0.8f, h * 0.94f - d1y * 0.6f)
+                )
+            }
         }
 
         CompositionLocalProvider(
             LocalContentColor provides tokens.textPrimary,
             LocalAuroraAccentColor provides tokens.accentBlue,
             LocalAuroraAccentState provides auroraAccentState,
-            LocalAuroraPhaseState provides iconPhaseState
+            LocalAuroraPhaseState provides iconPhaseState,
+            LocalAuroraInteractionBoost provides dragBoostState
         ) {
             content()
         }
@@ -1167,10 +1266,11 @@ fun ObsidianCard(
                 spotColor = tokens.shadowContact
             )
             .clip(shape)
-            .drawBehind {
-                val auroraAccent = auroraState.value
+            .drawWithCache {
                 val r = cornerRadius.toPx()
                 val cr = CornerRadius(r, r)
+                val strokeWidth = 0.85.dp.toPx()
+                val stroke = Stroke(width = strokeWidth)
                 val fillBrush = if (containerColor != null) {
                     SolidColor(containerColor)
                 } else {
@@ -1180,22 +1280,27 @@ fun ObsidianCard(
                         end = Offset(size.width, size.height)
                     )
                 }
-                val outerRimBrush = Brush.linearGradient(
-                    colors = listOf(
-                        (borderColor ?: auroraAccent).copy(alpha = if (tokens.isDark) 0.34f else 0.26f),
-                        tokens.rimBorder
-                    ),
-                    start = Offset(0f, 0f),
-                    end = Offset(size.width, size.height)
-                )
-                drawRoundRect(brush = fillBrush, cornerRadius = cr)
-                drawRoundRect(brush = outerRimBrush, cornerRadius = cr, style = Stroke(width = 0.85.dp.toPx()))
-                drawLine(
-                    brush = topRimBrush,
-                    start = Offset(r * 0.7f, 0.5.dp.toPx()),
-                    end = Offset(size.width - r * 0.7f, 0.5.dp.toPx()),
-                    strokeWidth = 0.85.dp.toPx()
-                )
+                val topLineStart = Offset(r * 0.7f, 0.5.dp.toPx())
+                val topLineEnd = Offset(size.width - r * 0.7f, 0.5.dp.toPx())
+                onDrawBehind {
+                    val auroraAccent = auroraState.value
+                    val outerRimBrush = Brush.linearGradient(
+                        colors = listOf(
+                            (borderColor ?: auroraAccent).copy(alpha = if (tokens.isDark) 0.34f else 0.26f),
+                            tokens.rimBorder
+                        ),
+                        start = Offset(0f, 0f),
+                        end = Offset(size.width, size.height)
+                    )
+                    drawRoundRect(brush = fillBrush, cornerRadius = cr)
+                    drawRoundRect(brush = outerRimBrush, cornerRadius = cr, style = stroke)
+                    drawLine(
+                        brush = topRimBrush,
+                        start = topLineStart,
+                        end = topLineEnd,
+                        strokeWidth = strokeWidth
+                    )
+                }
             }
     ) {
         CompositionLocalProvider(LocalContentColor provides tokens.textPrimary) {
@@ -1395,50 +1500,35 @@ fun MetallicSpotlightTaskCard(
 ) {
     val tokens = LocalTaskBrainTokens.current
     val auroraState = LocalAuroraAccentState.current
+    val reduceMotion = rememberReduceMotion()
     val view = LocalView.current
     val task = item.task
-    val isUrgent = task.weight >= 90
     val smartLabel = remember(timezone) { TimeUtils.computeSmartSnooze(timezone).first }
 
-    val focusPulse by rememberInfiniteTransition(label = "spotlightFocusPulse").animateFloat(
-        initialValue = 0.22f,
-        targetValue = 0.42f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "spotlightEdgeBreath"
-    )
+    // 根治 120Hz 全卡重组：仅在此刻专注态启用，并推迟到 drawBehind 阶段读取量化状态，常态 0 开销
+    val focusPulseState: State<Float>? = if (isTempFocusMode && !reduceMotion) {
+        val rawPulse = rememberInfiniteTransition(label = "spotlightFocusPulse").animateFloat(
+            initialValue = 0.22f,
+            targetValue = 0.42f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 2200, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "spotlightEdgeBreath"
+        )
+        remember(rawPulse) {
+            derivedStateOf {
+                val stepped = ((rawPulse.value - 0.22f) / 0.20f * 24f).toInt().coerceIn(0, 24)
+                0.22f + (stepped / 24f) * 0.20f
+            }
+        }
+    } else null
 
     val focusAlpha by animateFloatAsState(
         targetValue = if (isDimmed) 0.58f else 1f,
         animationSpec = tween(durationMillis = 150),
         label = "metalFocusAlpha"
     )
-
-    // 温润喷砂磨砂金属色板（柔和低对比哑光，零塑料锐光）
-    val baseGradient = when {
-        isTempFocusMode && tokens.isDark -> listOf(Color(0xFF4F485A), Color(0xFF3A3545), Color(0xFF2B2835))
-        isTempFocusMode && !tokens.isDark -> listOf(Color(0xFF5C5873), Color(0xFF49465E))
-        isUrgent && tokens.isDark -> listOf(Color(0xFF474961), Color(0xFF34374B), Color(0xFF272A39))
-        isUrgent && !tokens.isDark -> listOf(Color(0xFF5A6484), Color(0xFF47516E))
-        tokens.isDark -> listOf(Color(0xFF424652), Color(0xFF2F333D))
-        else -> listOf(Color(0xFF5C6679), Color(0xFF4A5365))
-    }
-
-    // 确定性喷砂微颗粒点阵（轻量 48 点，保证展开/收起动画 120Hz 满帧零掉帧）
-    val beadGrains = remember {
-        val rng = Random(20261223L)
-        List(48) {
-            floatArrayOf(
-                rng.nextFloat(),
-                rng.nextFloat(),
-                0.55f + rng.nextFloat() * 0.55f,
-                if (rng.nextBoolean()) 1f else 0f,
-                0.024f + rng.nextFloat() * 0.034f
-            )
-        }
-    }
 
     val previewSubSteps = remember(item.subSteps) {
         item.subSteps.sortedWith(compareBy<SubStepEntity> { it.isDone }.thenBy { it.sortOrder }).take(2)
@@ -1574,8 +1664,7 @@ fun MetallicSpotlightTaskCard(
                     spotColor = tokens.shadowContact
                 )
                 .clip(RoundedCornerShape(20.dp))
-                .drawBehind {
-                    val auroraAccent = auroraState.value
+                .drawWithCache {
                     val r = 20.dp.toPx()
                     val cr = CornerRadius(r, r)
                     val bg = if (tokens.isDark) {
@@ -1591,26 +1680,6 @@ fun MetallicSpotlightTaskCard(
                             end = Offset(size.width * 0.85f, size.height)
                         )
                     }
-                    val auroraTint = Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.0f to (if (isTempFocusMode) Color(0xFF2DD4BF) else auroraAccent).copy(
-                                alpha = if (isTempFocusMode) focusPulse * 0.38f else 0.14f
-                            ),
-                            0.65f to Color.Transparent
-                        ),
-                        center = Offset(size.width * 0.18f, 0f),
-                        radius = size.width * 0.85f
-                    )
-                    val borderBrush = Brush.linearGradient(
-                        listOf(
-                            if (isTempFocusMode) Color(0xFF2DD4BF).copy(alpha = (focusPulse + 0.28f).coerceAtMost(0.85f))
-                            else auroraAccent.copy(alpha = if (tokens.isDark) 0.50f else 0.58f),
-                            if (isTempFocusMode) auroraAccent.copy(alpha = (focusPulse + 0.16f).coerceAtMost(0.75f))
-                            else if (tokens.isDark) Color.White.copy(alpha = 0.20f)
-                            else Color.White.copy(alpha = 0.85f),
-                            auroraAccent.copy(alpha = if (tokens.isDark) 0.26f else 0.32f)
-                        )
-                    )
                     val topArc = Brush.horizontalGradient(
                         listOf(
                             Color.Transparent,
@@ -1618,19 +1687,49 @@ fun MetallicSpotlightTaskCard(
                             Color.Transparent
                         )
                     )
-                    drawRoundRect(brush = bg, cornerRadius = cr)
-                    drawRoundRect(brush = auroraTint, cornerRadius = cr)
-                    drawRoundRect(
-                        brush = borderBrush,
-                        cornerRadius = cr,
-                        style = Stroke(width = (if (isTempFocusMode || isFocused) 1.15.dp else 0.95.dp).toPx())
-                    )
-                    drawLine(
-                        brush = topArc,
-                        start = Offset(20.dp.toPx(), 0.75.dp.toPx()),
-                        end = Offset(size.width - 20.dp.toPx(), 0.75.dp.toPx()),
-                        strokeWidth = 0.9.dp.toPx()
-                    )
+                    val borderStroke = Stroke(width = (if (isTempFocusMode || isFocused) 1.15.dp else 0.95.dp).toPx())
+                    val topLineStart = Offset(20.dp.toPx(), 0.75.dp.toPx())
+                    val topLineEnd = Offset(size.width - 20.dp.toPx(), 0.75.dp.toPx())
+                    val topLineWidth = 0.9.dp.toPx()
+                    val tintCenter = Offset(size.width * 0.18f, 0f)
+                    val tintRadius = size.width * 0.85f
+                    onDrawBehind {
+                        val auroraAccent = auroraState.value
+                        val pulse = focusPulseState?.value ?: 0.30f
+                        val auroraTint = Brush.radialGradient(
+                            colorStops = arrayOf(
+                                0.0f to (if (isTempFocusMode) Color(0xFF2DD4BF) else auroraAccent).copy(
+                                    alpha = if (isTempFocusMode) pulse * 0.38f else 0.14f
+                                ),
+                                0.65f to Color.Transparent
+                            ),
+                            center = tintCenter,
+                            radius = tintRadius
+                        )
+                        val borderBrush = Brush.linearGradient(
+                            listOf(
+                                if (isTempFocusMode) Color(0xFF2DD4BF).copy(alpha = (pulse + 0.28f).coerceAtMost(0.85f))
+                                else auroraAccent.copy(alpha = if (tokens.isDark) 0.50f else 0.58f),
+                                if (isTempFocusMode) auroraAccent.copy(alpha = (pulse + 0.16f).coerceAtMost(0.75f))
+                                else if (tokens.isDark) Color.White.copy(alpha = 0.20f)
+                                else Color.White.copy(alpha = 0.85f),
+                                auroraAccent.copy(alpha = if (tokens.isDark) 0.26f else 0.32f)
+                            )
+                        )
+                        drawRoundRect(brush = bg, cornerRadius = cr)
+                        drawRoundRect(brush = auroraTint, cornerRadius = cr)
+                        drawRoundRect(
+                            brush = borderBrush,
+                            cornerRadius = cr,
+                            style = borderStroke
+                        )
+                        drawLine(
+                            brush = topArc,
+                            start = topLineStart,
+                            end = topLineEnd,
+                            strokeWidth = topLineWidth
+                        )
+                    }
                 }
                 .padding(horizontal = 18.dp, vertical = 16.dp)
         ) {
@@ -2258,8 +2357,7 @@ fun CustomizableTaskTicketCard(
                     spotColor = tokens.shadowContact
                 )
                 .clip(RoundedCornerShape(19.dp))
-                .drawBehind {
-                    val auroraAccent = auroraState.value
+                .drawWithCache {
                     val r = 19.dp.toPx()
                     val cr = CornerRadius(r, r)
                     val bgBrush = if (tokens.isDark) {
@@ -2267,20 +2365,24 @@ fun CustomizableTaskTicketCard(
                     } else {
                         Brush.verticalGradient(listOf(tokens.surfaceCardStart, tokens.surfaceCardEnd))
                     }
-                    val rimBrush = Brush.linearGradient(
-                        listOf(
-                            if (isTempFocus) Color(0xFF2DD4BF).copy(alpha = 0.55f)
-                            else auroraAccent.copy(alpha = if (isFocused) 0.52f else if (tokens.isDark) 0.28f else 0.30f),
-                            if (isFocused) Color.White.copy(alpha = if (tokens.isDark) 0.22f else 0.72f)
-                            else tokens.rimBorder
+                    val stroke = Stroke(width = (if (isFocused) 1.dp else 0.85.dp).toPx())
+                    onDrawBehind {
+                        val auroraAccent = auroraState.value
+                        val rimBrush = Brush.linearGradient(
+                            listOf(
+                                if (isTempFocus) Color(0xFF2DD4BF).copy(alpha = 0.55f)
+                                else auroraAccent.copy(alpha = if (isFocused) 0.52f else if (tokens.isDark) 0.28f else 0.30f),
+                                if (isFocused) Color.White.copy(alpha = if (tokens.isDark) 0.22f else 0.72f)
+                                else tokens.rimBorder
+                            )
                         )
-                    )
-                    drawRoundRect(brush = bgBrush, cornerRadius = cr)
-                    drawRoundRect(
-                        brush = rimBrush,
-                        cornerRadius = cr,
-                        style = Stroke(width = (if (isFocused) 1.dp else 0.85.dp).toPx())
-                    )
+                        drawRoundRect(brush = bgBrush, cornerRadius = cr)
+                        drawRoundRect(
+                            brush = rimBrush,
+                            cornerRadius = cr,
+                            style = stroke
+                        )
+                    }
                 }
         ) {
             // 上半部：去锯齿大圆角半透烟熏玻璃主卡（左侧单击 0ms 展开，右侧键帽独立双击专注）
@@ -3518,6 +3620,187 @@ fun ObsidianDateTimeDropdownField(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * 全端统一高性能同窗口底部抽屉（替代冷开新 Dialog Window 的 ModalBottomSheet 与窄 AlertDialog）：
+ * - 零新 Window 创建开销，单 Animatable 在绘制/图层阶段驱动遮罩与位移（动画帧零重组）
+ * - 支持顶部拖拽条跟手下拉关闭、遮罩点击关闭与 BackHandler 返回拦截
+ * - 退场动画完成后才卸载内容，进出场全程 120Hz 丝滑不闪断
+ */
+@Composable
+fun ObsidianInWindowBottomSheet(
+    visible: Boolean,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier,
+    containerColor: Color? = null,
+    maxHeightFraction: Float = 0.90f,
+    fillMaxHeight: Boolean = false,
+    showDragHandle: Boolean = true,
+    enableDragToDismiss: Boolean = true,
+    content: @Composable ColumnScope.(requestClose: () -> Unit) -> Unit
+) {
+    val tokens = LocalTaskBrainTokens.current
+    val reduceMotion = rememberReduceMotion()
+    val scrimColor = MaterialTheme.colorScheme.scrim
+    val latestOnDismiss by rememberUpdatedState(onDismiss)
+
+    var isRendered by remember { mutableStateOf(visible) }
+    val progress = remember { Animatable(if (visible) 1f else 0f) }
+    val dragExtraOffsetPx = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+
+    LaunchedEffect(visible) {
+        if (visible) {
+            isRendered = true
+            dragExtraOffsetPx.snapTo(0f)
+            progress.animateTo(
+                targetValue = 1f,
+                animationSpec = tween(
+                    durationMillis = if (reduceMotion) 100 else 210,
+                    easing = TaskBrainMotion.EaseDrawer
+                )
+            )
+        } else if (isRendered) {
+            progress.animateTo(
+                targetValue = 0f,
+                animationSpec = tween(
+                    durationMillis = if (reduceMotion) 80 else 155,
+                    easing = FastOutLinearInEasing
+                )
+            )
+            dragExtraOffsetPx.snapTo(0f)
+            isRendered = false
+        }
+    }
+
+    BackHandler(enabled = visible) {
+        latestOnDismiss()
+    }
+
+    if (!isRendered) return
+
+    val sheetShape = remember { RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp) }
+    val scrimInteraction = remember { MutableInteractionSource() }
+    val panelInteraction = remember { MutableInteractionSource() }
+    val dismissThresholdPx = with(LocalDensity.current) { 56.dp.toPx() }
+    var panelHeightPx by remember { mutableIntStateOf(1400) }
+    val requestClose: () -> Unit = remember { { latestOnDismiss() } }
+
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .zIndex(50f),
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        // 遮罩：drawBehind 直接读取动画进度，不分配额外全屏离屏缓冲
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .drawBehind {
+                    val alpha = progress.value.coerceIn(0f, 1f)
+                    if (alpha > 0.001f) {
+                        drawRect(color = scrimColor, alpha = alpha)
+                    }
+                }
+                .clickable(
+                    interactionSource = scrimInteraction,
+                    indication = null
+                ) {
+                    if (visible) latestOnDismiss()
+                }
+        )
+
+    val screenMaxHeight = (LocalConfiguration.current.screenHeightDp * maxHeightFraction).dp
+
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .statusBarsPadding()
+                .then(
+                    if (fillMaxHeight) Modifier.fillMaxHeight(maxHeightFraction)
+                    else Modifier.heightIn(max = screenMaxHeight)
+                )
+                .onSizeChanged { panelHeightPx = it.height.coerceAtLeast(1) }
+                .graphicsLayer {
+                    val p = progress.value
+                    translationY = ((1f - p) * panelHeightPx) + dragExtraOffsetPx.value
+                    alpha = (p * 1.6f).coerceIn(0f, 1f)
+                }
+                .clickable(
+                    interactionSource = panelInteraction,
+                    indication = null
+                ) {},
+            color = containerColor ?: tokens.bgCanvas,
+            shape = sheetShape,
+            tonalElevation = 0.dp,
+            shadowElevation = 0.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .then(if (fillMaxHeight) Modifier.fillMaxHeight() else Modifier)
+                    .clearFocusOnTapOutside()
+                    .imePadding()
+            ) {
+                if (showDragHandle) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(26.dp)
+                            .then(
+                                if (enableDragToDismiss) {
+                                    Modifier.pointerInput(dismissThresholdPx) {
+                                        var dragY = 0f
+                                        detectVerticalDragGestures(
+                                            onDragStart = { dragY = 0f },
+                                            onVerticalDrag = { change, dragAmount ->
+                                                change.consume()
+                                                dragY = (dragY + dragAmount).coerceAtLeast(0f)
+                                                scope.launch { dragExtraOffsetPx.snapTo(dragY * 0.72f) }
+                                            },
+                                            onDragEnd = {
+                                                if (dragY >= dismissThresholdPx) {
+                                                    dragY = 0f
+                                                    latestOnDismiss()
+                                                } else {
+                                                    dragY = 0f
+                                                    scope.launch {
+                                                        dragExtraOffsetPx.animateTo(
+                                                            0f,
+                                                            spring(dampingRatio = 0.82f, stiffness = 520f)
+                                                        )
+                                                    }
+                                                }
+                                            },
+                                            onDragCancel = {
+                                                dragY = 0f
+                                                scope.launch {
+                                                    dragExtraOffsetPx.animateTo(
+                                                        0f,
+                                                        spring(dampingRatio = 0.82f, stiffness = 520f)
+                                                    )
+                                                }
+                                            }
+                                        )
+                                    }
+                                } else Modifier
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(38.dp)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(tokens.textMuted.copy(alpha = 0.34f))
+                        )
+                    }
+                }
+                content(requestClose)
             }
         }
     }
