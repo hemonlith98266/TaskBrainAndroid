@@ -283,10 +283,10 @@ val LocalReduceMotion = staticCompositionLocalOf { false }
  * 璀璨电光宝蓝 → 翡翠极光祖母绿 → 鎏金暖琥珀 → 玫瑰洋红绯紫（纯净单色系主副层次，零混色发灰）
  */
 private val AuroraHueStops = listOf(
-    Triple(Color(0xFF1F6BFF), Color(0xFF4548FF), Color(0xFF38B6FF)), // 璀璨宝蓝 / 靛蓝 / 冰天蓝芯
-    Triple(Color(0xFF14B86E), Color(0xFF0E8F8A), Color(0xFF34E89E)), // 翡翠祖母绿 / 青碧 / 薄荷亮芯
-    Triple(Color(0xFFD9871C), Color(0xFFA85414), Color(0xFFF6B747)), // 鎏金琥珀 / 暖铜 / 晨金亮芯
-    Triple(Color(0xFFC42F7E), Color(0xFF6B2DD6), Color(0xFFEC5DA8))  // 玫瑰洋红 / 紫罗兰 / 绯粉亮芯
+    Triple(Color(0xFF145CF5), Color(0xFF3E4CFF), Color(0xFF2FA8FF)), // 0.00 深海宝蓝 / 靛蓝 / 冰天蓝芯
+    Triple(Color(0xFF0DCC6B), Color(0xFF0A9E7E), Color(0xFF2CE68E)), // 0.25 温润北极光翡翠绿 / 青碧 / 翠亮芯
+    Triple(Color(0xFFDB911C), Color(0xFFA85414), Color(0xFFF6B747)), // 0.50 温润暖鎏金 / 暖铜 / 晨金亮芯
+    Triple(Color(0xFFC2296B), Color(0xFF6B2DD6), Color(0xFFEC5DA8))  // 0.75 暗珊瑚绯红 / 紫罗兰 / 绯粉亮芯
 )
 
 /**
@@ -300,13 +300,13 @@ private val AuroraLightCanvasStops = listOf(
 )
 
 /**
- * 专供图标与玻璃棱光的高饱和宝石渐变色盘（与 4 段视频极光严格同相位，彻底剔除浅色发褐/发脏）
+ * 专供图标与玻璃棱光的高饱和宝石渐变色盘（与 V3-A B方案水面极光严格同相位，蓝→冰青→翡翠丝滑衔接）
  */
 private val AuroraIconDarkStops = listOf(
-    Triple(Color(0xFF60A5FA), Color(0xFF38BDF8), Color(0xFF818CF8)), // 钴蓝 → 晴空 → 靛紫
-    Triple(Color(0xFF6EE7B7), Color(0xFF2DD4BF), Color(0xFF38BDF8)), // 祖母绿 → 碧青 → 冰蓝
-    Triple(Color(0xFFFDE047), Color(0xFFFB923C), Color(0xFFF59E0B)), // 鎏金 → 琥珀橙 → 暖金
-    Triple(Color(0xFFF472B6), Color(0xFFA855F7), Color(0xFF60A5FA))  // 霓虹绯红 → 紫罗兰 → 钴蓝
+    Triple(Color(0xFF5CA8FF), Color(0xFF38BDF8), Color(0xFF818CF8)), // 深海钴蓝 → 晴空 → 靛紫
+    Triple(Color(0xFF33E68F), Color(0xFF2DD4BF), Color(0xFF38BDF8)), // 翡翠绿 → 冰青碧 → 冰蓝
+    Triple(Color(0xFFFAD04B), Color(0xFFFB923C), Color(0xFFF59E0B)), // 鎏金 → 琥珀橙 → 暖金
+    Triple(Color(0xFFF56B94), Color(0xFFA855F7), Color(0xFF60A5FA))  // 珊瑚绯红 → 紫罗兰 → 钴蓝
 )
 
 private val AuroraIconLightStops = listOf(
@@ -316,48 +316,71 @@ private val AuroraIconLightStops = listOf(
     Triple(Color(0xFF7C3AED), Color(0xFFDB2777), Color(0xFF2563EB))  // 紫罗兰 → 玫红 → 宝石蓝
 )
 
-private fun blendFourCyclicColors(c0: Color, c1: Color, c2: Color, c3: Color, phase: Float): Color {
-    // 与 AGSL 完全同源的三次余弦软瓣恒等式（w0+w1+w2+w3 ≡ 1.25），C∞ 无穷阶光滑、4 色交界绝不刹停卡顿
-    val a = (phase * 6.283185307179586).toDouble()
+private fun warpAuroraHueB(rawPhase: Float): Float {
+    val tau = rawPhase * 6.283185307179586
+    // B方案 C∞ 无穷阶光滑周期相位扭曲：蓝 35% / 翡翠绿 33% / 黄 15% / 绯紫 17%
+    return (rawPhase - 0.070 * kotlin.math.sin(tau) + 0.066 * kotlin.math.cos(tau)).toFloat()
+}
+
+private fun blendFourCyclicColors(
+    c0: Color,
+    c1: Color,
+    c2: Color,
+    c3: Color,
+    phase: Float,
+    bgBridge: Color
+): Color {
+    // 与 AGSL 1:1 同源：三次余弦软瓣 + 蓝→绿象限冰青过渡桥（两端值与导数皆归零，零亮度凹陷）
+    val p = warpAuroraHueB(phase)
+    val a = (p * 6.283185307179586).toDouble()
     val ca = kotlin.math.cos(a).toFloat()
     val sa = kotlin.math.sin(a).toFloat()
     val u0 = 0.5f + 0.5f * ca
     val u1 = 0.5f + 0.5f * sa
     val u2 = 0.5f - 0.5f * ca
     val u3 = 0.5f - 0.5f * sa
-    val w0 = u0 * u0 * u0 * 0.8f
-    val w1 = u1 * u1 * u1 * 0.8f
-    val w2 = u2 * u2 * u2 * 0.8f
-    val w3 = u3 * u3 * u3 * 0.8f
+    val w0 = u0 * u0 * u0
+    val w1 = u1 * u1 * u1
+    val w2 = u2 * u2 * u2
+    val w3 = u3 * u3 * u3
+    val bgMid = ca.coerceAtLeast(0f) * sa.coerceAtLeast(0f)
+    val wBg = bgMid * bgMid * 2.2f
+    val invSum = 1f / (w0 + w1 + w2 + w3 + wBg).coerceAtLeast(0.0001f)
     return Color(
-        red = (c0.red * w0 + c1.red * w1 + c2.red * w2 + c3.red * w3).coerceIn(0f, 1f),
-        green = (c0.green * w0 + c1.green * w1 + c2.green * w2 + c3.green * w3).coerceIn(0f, 1f),
-        blue = (c0.blue * w0 + c1.blue * w1 + c2.blue * w2 + c3.blue * w3).coerceIn(0f, 1f),
+        red = ((c0.red * w0 + c1.red * w1 + c2.red * w2 + c3.red * w3 + bgBridge.red * wBg) * invSum).coerceIn(0f, 1f),
+        green = ((c0.green * w0 + c1.green * w1 + c2.green * w2 + c3.green * w3 + bgBridge.green * wBg) * invSum).coerceIn(0f, 1f),
+        blue = ((c0.blue * w0 + c1.blue * w1 + c2.blue * w2 + c3.blue * w3 + bgBridge.blue * wBg) * invSum).coerceIn(0f, 1f),
         alpha = 1f
     )
 }
 
 /**
- * 完整极光色相无穷阶光滑循环（深色：深钴蓝 → 翡翠绿 → 鎏金琥珀 → 玫瑰绯紫；浅色：纯净柔彩四段）
+ * 完整极光色相无穷阶光滑循环（B方案：深海宝蓝 → 冰青碧 → 翡翠绿 → 鎏金琥珀 → 珊瑚绯紫）
  */
 fun sampleAuroraHuePalette(phase: Float, isDark: Boolean = true): Triple<Color, Color, Color> {
     val stops = if (isDark) AuroraHueStops else AuroraLightCanvasStops
+    val bridge0 = if (isDark) Color(0xFF0AADDB) else Color(0xFF0EA5E9)
+    val bridge1 = if (isDark) Color(0xFF0D94B8) else Color(0xFF06B6D4)
+    val bridge2 = if (isDark) Color(0xFF28D8E6) else Color(0xFF22D3EE)
     return Triple(
-        blendFourCyclicColors(stops[0].first, stops[1].first, stops[2].first, stops[3].first, phase),
-        blendFourCyclicColors(stops[0].second, stops[1].second, stops[2].second, stops[3].second, phase),
-        blendFourCyclicColors(stops[0].third, stops[1].third, stops[2].third, stops[3].third, phase)
+        blendFourCyclicColors(stops[0].first, stops[1].first, stops[2].first, stops[3].first, phase, bridge0),
+        blendFourCyclicColors(stops[0].second, stops[1].second, stops[2].second, stops[3].second, phase, bridge1),
+        blendFourCyclicColors(stops[0].third, stops[1].third, stops[2].third, stops[3].third, phase, bridge2)
     )
 }
 
 /**
- * 采样与当前极光相位同步的 3 色宝石渐变（仅在绘制阶段调用，零重组，与 AGSL 三次余弦光谱 1:1 同源）
+ * 采样与当前极光相位同步的 3 色宝石渐变（仅在绘制阶段调用，零重组，与 AGSL B方案 1:1 同源）
  */
 fun sampleAuroraIconGradient(phase: Float, isDark: Boolean): List<Color> {
     val stops = if (isDark) AuroraIconDarkStops else AuroraIconLightStops
+    val bridge0 = if (isDark) Color(0xFF22D3EE) else Color(0xFF0284C7)
+    val bridge1 = if (isDark) Color(0xFF2DD4BF) else Color(0xFF0891B2)
+    val bridge2 = if (isDark) Color(0xFF38BDF8) else Color(0xFF0EA5E9)
     return listOf(
-        blendFourCyclicColors(stops[0].first, stops[1].first, stops[2].first, stops[3].first, phase),
-        blendFourCyclicColors(stops[0].second, stops[1].second, stops[2].second, stops[3].second, phase),
-        blendFourCyclicColors(stops[0].third, stops[1].third, stops[2].third, stops[3].third, phase)
+        blendFourCyclicColors(stops[0].first, stops[1].first, stops[2].first, stops[3].first, phase, bridge0),
+        blendFourCyclicColors(stops[0].second, stops[1].second, stops[2].second, stops[3].second, phase, bridge1),
+        blendFourCyclicColors(stops[0].third, stops[1].third, stops[2].third, stops[3].third, phase, bridge2)
     )
 }
 

@@ -639,10 +639,10 @@ fun AuroraReactiveIcon(
 
 
 /**
- * Android 13+ (API 33+) 单 Pass AGSL「Gemini 原版极简流光」着色器（C∞ 无穷阶光滑零跳变版）：
- * - 根治色彩衔接卡顿：采用三次余弦软瓣恒等式（w0+w1+w2+w3 ≡ 1.25）取代分段 smoothstep，0 刹停、0 折角、0 分支
- * - 根治边缘光团回绕跳闪：采用全宽安全轨道（-0.75..+1.75）+ 两端严格归零 sin² 窗函数 + 3 股能量守恒接力，永无跳变
- * - 灵动水面微澜：保留约 55% 深黑 OLED 留白的同时，在云雾内部叠加双频水面波光荡漾，正常态轻盈灵动、AI/聚焦平滑提速 2.55x
+ * Android 13+ (API 33+) 单 Pass AGSL「V3-A B方案 · 丝绒水波极光」着色器（蓝绿冰青过渡桥精修版）：
+ * - V3-A 丝绒体积星云 + 斜向纯黑峡谷 + 宽幅水面微澜波光融合，零竖条纹、零回绕跳闪
+ * - C∞ 无穷阶光滑周期相位扭曲（蓝 35% / 翡翠绿 33% / 暖金 15% / 绯紫 17%）
+ * - 蓝→绿象限专属冰青过渡桥（宝蓝 → 冰青碧 → 翡翠绿），消除线性混色亮度凹陷
  */
 private const val GEMINI_AURORA_AGSL = """
 uniform float2 iResolution;
@@ -654,7 +654,13 @@ uniform float iIsDark;
 uniform float3 iBaseTop;
 uniform float3 iBaseBottom;
 
-float3 blend4Cyclic(float3 c0, float3 c1, float3 c2, float3 c3, float p) {
+float warpAuroraHueB(float p) {
+    float tau = p * 6.2831853;
+    return p - 0.070 * sin(tau) + 0.066 * cos(tau);
+}
+
+float3 blend4Bridge(float3 c0, float3 c1, float3 c2, float3 c3, float3 cBgBridge, float rawP) {
+    float p = warpAuroraHueB(rawP);
     float a = p * 6.2831853;
     float ca = cos(a);
     float sa = sin(a);
@@ -662,125 +668,130 @@ float3 blend4Cyclic(float3 c0, float3 c1, float3 c2, float3 c3, float p) {
     float u1 = 0.5 + 0.5 * sa;
     float u2 = 0.5 - 0.5 * ca;
     float u3 = 0.5 - 0.5 * sa;
-    return (c0 * (u0 * u0 * u0) + c1 * (u1 * u1 * u1) + c2 * (u2 * u2 * u2) + c3 * (u3 * u3 * u3)) * 0.8;
+    float w0 = u0 * u0 * u0;
+    float w1 = u1 * u1 * u1;
+    float w2 = u2 * u2 * u2;
+    float w3 = u3 * u3 * u3;
+    float bgMid = max(0.0, ca) * max(0.0, sa);
+    float wBg = bgMid * bgMid * 2.2;
+    float invSum = 1.0 / max(w0 + w1 + w2 + w3 + wBg, 0.0001);
+    return (c0 * w0 + c1 * w1 + c2 * w2 + c3 * w3 + cBgBridge * wBg) * invSum;
 }
 
 float3 sampleDarkMain(float p) {
-    return blend4Cyclic(
-        float3(0.11, 0.43, 1.00),
-        float3(0.08, 0.74, 0.46),
-        float3(0.92, 0.56, 0.10),
-        float3(0.82, 0.18, 0.54),
-        p
-    );
-}
-
-float3 sampleDarkGlow(float p) {
-    return blend4Cyclic(
-        float3(0.28, 0.76, 1.00),
-        float3(0.26, 0.94, 0.68),
-        float3(0.98, 0.76, 0.30),
-        float3(0.95, 0.42, 0.74),
+    return blend4Bridge(
+        float3(0.08, 0.36, 0.96),
+        float3(0.05, 0.80, 0.42),
+        float3(0.86, 0.57, 0.11),
+        float3(0.76, 0.16, 0.42),
+        float3(0.04, 0.68, 0.86),
         p
     );
 }
 
 float3 sampleLightMain(float p) {
-    return blend4Cyclic(
+    return blend4Bridge(
         float3(0.23, 0.51, 0.96),
         float3(0.06, 0.73, 0.51),
         float3(0.96, 0.62, 0.04),
         float3(0.66, 0.33, 0.97),
+        float3(0.06, 0.65, 0.91),
         p
     );
 }
 
-float flowingMist(float2 uv, float startX, float speed, float yCenter, float2 rad, float tilt) {
-    float phase = fract(startX + iFlow * speed);
-    // 全宽安全轨道（-0.75 -> +1.75）+ sin² 平滑诞生/消散包络，彻底消灭边界瞬移跳闪
-    float cx = phase * 2.50 - 0.75;
-    float edgeFade = sin(phase * 3.14159265);
-    edgeFade = edgeFade * edgeFade;
-    // 全局连续时间驱动柔和垂直水面起伏（绝不依赖回绕的 cx）
-    float cy = yCenter + sin(iFlow * 0.92 + startX * 6.2831853) * 0.036;
-    float2 p = uv - float2(cx, cy);
-    float c = cos(tilt);
-    float s = sin(tilt);
-    float2 rp = float2(p.x * c - p.y * s, p.x * s + p.y * c) / rad;
-    return exp(-dot(rp, rp)) * edgeFade;
+float velvetCloud(float2 uv, float2 center, float2 radii, float angle) {
+    float2 p = uv - center;
+    float c = cos(angle);
+    float s = sin(angle);
+    float2 rp = float2(p.x * c - p.y * s, p.x * s + p.y * c) / radii;
+    return exp(-dot(rp, rp));
 }
 
 half4 main(float2 fragCoord) {
     float2 res = max(iResolution, float2(1.0, 1.0));
     float2 uv = fragCoord / res;
+    float t = iFlow;
 
-    // 灵动双频水面波纹域扭曲（单向从左向右轻盈荡漾）
-    float2 waterWarp = float2(
-        sin(uv.y * 4.4 - iFlow * 1.10) * 0.040 + cos(uv.x * 3.2 - iFlow * 0.72) * 0.022,
-        cos(uv.x * 3.9 - iFlow * 1.25) * 0.032 + sin(uv.y * 3.6 - iFlow * 0.85) * 0.018
+    // 双阶液态星云 + 水面波纹域扭曲
+    float2 q = float2(
+        sin(uv.y * 2.6 - t * 0.62) * 0.075 + cos(uv.x * 2.2 - t * 0.46) * 0.048,
+        cos(uv.x * 2.5 - t * 0.54) * 0.068 + sin(uv.y * 2.2 + t * 0.42) * 0.040
     );
-    float2 wuv = uv + waterWarp;
+    float2 wuv = uv + q;
+    float2 r = float2(
+        sin(wuv.y * 3.8 - t * 0.88 + q.x * 1.8) * 0.032,
+        cos(wuv.x * 3.4 - t * 0.80 + q.y * 1.8) * 0.028
+    );
+    float2 fuv = wuv + r;
 
-    // 水面微澜明暗荡漾层：赋予 Gemini 云雾轻盈灵动的生命感
-    float waterShimmer = 0.84 + 0.16 * sin(wuv.x * 5.6 - iFlow * 1.95 + sin(wuv.y * 4.2 - iFlow * 0.90) * 1.10);
+    // 色彩空间分布：从左上柔和斜向右下弥漫流淌
+    float huePos = iHue - (fuv.x * 0.14 + fuv.y * 0.06);
 
-    // 水平行进色相场：新色从左向右无穷阶光滑流淌，与顶底图标坐标采样 100% 一致
-    float huePos = iHue - uv.x * 0.24 + uv.y * 0.05;
+    float brTop = mix(0.86, 1.16, 0.5 + 0.5 * sin(t * 0.92));
+    float brSide = mix(0.82, 1.20, 0.5 + 0.5 * sin(t * 0.80 - 1.4));
+    float brBot = mix(0.84, 1.15, 0.5 + 0.5 * sin(t * 0.74 - 2.6));
+    float energyMul = mix(1.0, 1.35, iEnergy);
+    float spread = mix(1.0, 1.12, iEnergy);
 
-    float breathA = mix(0.84, 1.16, 0.5 + 0.5 * sin(iBreath));
-    float breathB = mix(0.78, 1.20, 0.5 + 0.5 * sin(iBreath - 1.55));
-    float energyBoost = mix(1.0, 1.38, iEnergy);
+    // V3-A 立体丝绒星云构图（顶弧 + 右侧倾泻光瀑 + 左上呼应云 + 底部拱形柔托 + 克制中段）
+    float2 cTop = float2(0.42 + 0.24 * sin(t * 0.52), 0.06 + 0.04 * cos(t * 0.68));
+    float bTop = velvetCloud(fuv, cTop, float2(0.76, 0.25) * spread, -0.14 + 0.10 * sin(t * 0.4));
 
-    // 顶部 3 股 1/3 错相能量守恒接力（sin² 三项之和恒为 1.5，总亮度永不断档）
-    float mTop1 = flowingMist(wuv, 0.00, 0.135, 0.10, float2(0.56, 0.23), -0.18);
-    float mTop2 = flowingMist(wuv, 0.333, 0.135, 0.16, float2(0.54, 0.25), 0.20);
-    float mTop3 = flowingMist(wuv, 0.667, 0.135, 0.12, float2(0.52, 0.22), -0.10);
+    float2 cRight = float2(0.92 + 0.10 * cos(t * 0.48), 0.31 + 0.11 * sin(t * 0.56 - 0.6));
+    float bRight = velvetCloud(fuv, cRight, float2(0.54, 0.36) * spread, 0.28 - 0.08 * sin(t * 0.45));
 
-    // 右缘轻盈斜落云雾（2 股半周期接力）
-    float mRight = (
-        flowingMist(wuv, 0.18, 0.11, 0.33, float2(0.46, 0.27), 0.32) +
-        flowingMist(wuv, 0.68, 0.11, 0.36, float2(0.44, 0.25), 0.26)
-    ) * smoothstep(0.18, 0.92, uv.x);
+    float2 cLeft = float2(0.06 + 0.14 * sin(t * 0.44 + 1.2), 0.24 + 0.08 * cos(t * 0.52));
+    float bLeft = velvetCloud(fuv, cLeft, float2(0.44, 0.22) * spread, -0.26);
 
-    // 任务卡区极克制柔和横向余韵（2 股半周期接力）
-    float mMidWhisper = (
-        flowingMist(wuv, 0.10, 0.12, 0.57, float2(0.52, 0.14), -0.16) +
-        flowingMist(wuv, 0.60, 0.12, 0.60, float2(0.50, 0.14), 0.14)
-    ) * 0.30;
+    float2 cBot = float2(0.50 + 0.22 * cos(t * 0.46 + 0.8), 0.98 + 0.03 * sin(t * 0.62));
+    float bBot = velvetCloud(fuv, cBot, float2(0.68, 0.20) * spread, 0.06);
 
-    // 底部 2 股半周期能量守恒接力托底柔光
-    float mBot1 = flowingMist(wuv, 0.15, 0.125, 0.93, float2(0.60, 0.18), -0.10);
-    float mBot2 = flowingMist(wuv, 0.65, 0.125, 0.94, float2(0.56, 0.17), 0.12);
+    float2 cMid = float2(0.56 + 0.32 * sin(t * 0.58 - 0.9), 0.57 + 0.08 * cos(t * 0.48));
+    float bMid = velvetCloud(fuv, cMid, float2(0.62, 0.18) * spread, -0.22) * 0.22;
+
+    // B方案水面微澜 × 柔和丝绸极光融合场（宽幅液态水光起伏，零竖条纹）
+    float waterA = 0.5 + 0.5 * sin(fuv.x * 5.2 - t * 1.45 + sin(fuv.y * 3.8 - t * 0.78) * 1.05);
+    float waterB = 0.5 + 0.5 * sin(fuv.x * 7.6 - fuv.y * 3.4 - t * 1.12 + cos(fuv.y * 3.0 + t * 0.55) * 0.85);
+    waterB = waterB * waterB;
+    float wave = (waterA - 0.5) * 0.30 + (waterB - 0.38) * 0.22;
+    float waterShimmer = clamp(1.0 + wave, 0.72, 1.32);
+    float cloudEnvelope = clamp(bTop * 0.80 + bRight * 0.78 + bLeft * 0.50 + bBot * 0.45, 0.0, 1.0);
 
     float3 baseCol = mix(iBaseTop, iBaseBottom, uv.y);
     float3 col;
 
     if (iIsDark > 0.5) {
         float3 colMain = sampleDarkMain(huePos);
-        float3 colNear = sampleDarkMain(huePos + 0.085);
-        float3 colGlow = sampleDarkGlow(huePos - 0.03);
+        float3 colLead = sampleDarkMain(huePos + 0.08);
 
-        float topSum = (mTop1 + mTop2 + mTop3) * 0.78 * breathA * waterShimmer;
+        // 斜向深黑夜空峡谷（保持 OLED 深邃黑底对比）
+        float2 canyonD = (uv - float2(0.36, 0.60)) / float2(0.55, 0.26);
+        float darkCanyon = 1.0 - 0.58 * exp(-dot(canyonD, canyonD));
+
         float3 raw =
-            colMain * (topSum * 0.96 + mMidWhisper * breathB * waterShimmer + (mBot1 + mBot2) * 0.62) +
-            colNear * (mRight * 0.76 * breathB * waterShimmer + mTop2 * 0.32);
+            colMain * (bTop * 0.90 * brTop + bLeft * 0.54 * brSide + bMid * brSide + bBot * 0.60 * brBot) * waterShimmer +
+            colLead * (bRight * 0.88 * brSide + bTop * 0.22 + bBot * 0.20) * (1.0 + wave * 0.75);
 
-        float peak = pow(clamp(topSum * 0.62 + mRight * 0.42, 0.0001, 1.0), 2.1);
-        raw += colGlow * (peak * 0.34 * energyBoost);
-        raw *= energyBoost;
+        float crest = max(wave, 0.0);
+        raw += mix(colMain, float3(0.76, 0.98, 0.90), 0.20) * (crest * cloudEnvelope * 0.32);
 
-        float3 mapped = (float3(1.0) - exp(-raw * 0.94)) * mix(0.82, 0.94, iEnergy);
+        float core = clamp(bTop * 0.54 + bRight * 0.46 + bBot * 0.28, 0.0001, 1.0);
+        raw += mix(colMain, float3(0.86, 0.98, 0.94), 0.18) * (pow(core, 2.4) * 0.22);
+
+        raw *= darkCanyon * energyMul;
+        float3 mapped = (float3(1.0) - exp(-raw * 0.95)) * mix(0.84, 0.94, iEnergy);
         col = baseCol + mapped;
     } else {
         float3 colMain = sampleLightMain(huePos);
-        float3 colNear = sampleLightMain(huePos + 0.085);
+        float3 colLead = sampleLightMain(huePos + 0.08);
 
-        float topW = clamp(((mTop1 + mTop2 + mTop3) * 0.44 + mRight * 0.42) * mix(0.24, 0.38, iEnergy) * breathA * waterShimmer, 0.0, 0.42);
-        float midW = clamp(mMidWhisper * mix(0.24, 0.38, iEnergy) * breathB, 0.0, 0.16);
-        float botW = clamp((mBot1 + mBot2) * mix(0.18, 0.30, iEnergy), 0.0, 0.28);
-        float3 tint = mix(colMain, colNear, clamp(mRight / (mTop1 + mTop2 + mTop3 + mRight + 0.001), 0.0, 1.0));
+        float topW = clamp((bTop * 0.46 + bRight * 0.42 + bLeft * 0.24) * mix(0.24, 0.38, iEnergy) * brTop * waterShimmer, 0.0, 0.42);
+        float midW = clamp(bMid * mix(0.24, 0.38, iEnergy) * brSide, 0.0, 0.16);
+        float botW = clamp(bBot * mix(0.18, 0.30, iEnergy) * brBot, 0.0, 0.28);
+        float3 tint = mix(colMain, colLead, clamp(bRight / (bTop + bRight + bLeft + 0.001), 0.0, 1.0));
         col = mix(baseCol, tint, topW);
-        col = mix(col, colNear, midW);
+        col = mix(col, colLead, midW);
         col = mix(col, colMain, botW);
     }
 
@@ -968,11 +979,11 @@ fun TaskBrainCanvas(
                     val rate = if (targetE > energyAcc) 4.2f else 1.75f
                     energyAcc += (targetE - energyAcc) * (dtSec * rate).coerceAtMost(1f)
 
-                    // 轻盈灵动的水面微澜待机节奏（13s/周）<-> AI 识别/聚焦 2.55x 平滑提速（~5.1s/周）
-                    val speedMul = 1f + energyAcc * 1.55f
-                    flowAcc += dtSec * 0.68f * speedMul
-                    hueAcc = (hueAcc + dtSec * (1f / 13.0f) * speedMul) % 1f
-                    breathAcc = (breathAcc + dtSec * (twoPi / 3.8f) * (1f + energyAcc * 0.90f)) % twoPi
+                    // B方案丝绒水波待机节奏（11.5s/周）<-> AI 识别/聚焦 2.40x 平滑提速
+                    val speedMul = 1f + energyAcc * 1.40f
+                    flowAcc += dtSec * 1.15f * speedMul
+                    hueAcc = (hueAcc + dtSec * (1f / 11.5f) * speedMul) % 1f
+                    breathAcc = (breathAcc + dtSec * (twoPi / 2.3f) * (1f + energyAcc * 0.65f)) % twoPi
 
                     // AGSL 每帧严格锁定系统原生最高 VSync（120Hz->120fps / 144Hz->144fps 无上限零抖动）
                     if (useAgsl || (frameIndex and 1L) == 0L) {
@@ -2950,13 +2961,30 @@ fun PermanentQuickCaptureBar(
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.CenterStart
                 ) {
-                    if (inputText.isEmpty()) {
-                        Text(
-                            text = if (placeholder.contains("日")) placeholder else "记备忘…",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = tokens.textMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                    if (inputText.isEmpty() && !isInputFocused) {
+                        val breathState = LocalAuroraBreathState.current
+                        val accentState = LocalAuroraAccentState.current
+                        val reduceMotion = LocalReduceMotion.current
+                        Box(
+                            modifier = Modifier
+                                .width(2.dp)
+                                .height(16.dp)
+                                .drawBehind {
+                                    val breathAlpha = if (reduceMotion) 0.78f else (0.18f + 0.74f * breathState.value)
+                                    val baseCol = if (tokens.isDark) Color(0xFFF4F8FF) else tokens.accentBlue
+                                    val glowCol = if (tokens.isDark) accentState.value else tokens.accentBlue
+                                    val cr = CornerRadius(size.width * 0.5f, size.width * 0.5f)
+                                    drawRoundRect(
+                                        color = glowCol.copy(alpha = breathAlpha * 0.35f),
+                                        topLeft = Offset(-1.5.dp.toPx(), -1.dp.toPx()),
+                                        size = androidx.compose.ui.geometry.Size(size.width + 3.dp.toPx(), size.height + 2.dp.toPx()),
+                                        cornerRadius = CornerRadius(size.width, size.width)
+                                    )
+                                    drawRoundRect(
+                                        color = baseCol.copy(alpha = breathAlpha),
+                                        cornerRadius = cr
+                                    )
+                                }
                         )
                     }
                     BasicTextField(
