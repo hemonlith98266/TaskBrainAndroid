@@ -269,19 +269,24 @@ val LocalAuroraAccentState = staticCompositionLocalOf<State<Color>> { mutableSta
 val LocalAuroraPhaseState = staticCompositionLocalOf<State<Float>> { mutableStateOf(0f) }
 
 /**
+ * 实时动态极光呼吸波（0f..1f）：供卡片微光边框与玻璃高光在绘制阶段同步呼吸，零重组。
+ */
+val LocalAuroraBreathState = staticCompositionLocalOf<State<Float>> { mutableStateOf(0.5f) }
+
+/**
  * 全局系统「减弱动效」开关（主题根部仅查询一次 ContentResolver，避免每枚按钮重复 IPC 查询）
  */
 val LocalReduceMotion = staticCompositionLocalOf { false }
 
 /**
- * 1:1 对齐参考视频 Google Gemini 暗夜深海四色极光色带：
- * 深海钴蓝 → 幽深祖母绿 → 暗鎏金琥珀 → 深绯紫罗兰（低明度高质感，纯黑 OLED 舞台零刺眼）
+ * 1:1 对齐参考视频 Google Gemini 暗夜四色极光宝石光谱：
+ * 璀璨电光宝蓝 → 翡翠极光祖母绿 → 鎏金暖琥珀 → 玫瑰洋红绯紫（纯净单色系主副层次，零混色发灰）
  */
 private val AuroraHueStops = listOf(
-    Triple(Color(0xFF184BD6), Color(0xFF0E2B85), Color(0xFF3A7BFF)), // 深海钴蓝 / 午夜蓝
-    Triple(Color(0xFF0E7A4B), Color(0xFF07482C), Color(0xFF1CC47D)), // 幽深祖母绿 / 森林极光
-    Triple(Color(0xFF8C5710), Color(0xFF5A3308), Color(0xFFD28B28)), // 暗鎏金琥珀 / 暖铜金
-    Triple(Color(0xFF7B2148), Color(0xFF471B76), Color(0xFFB5457E))  // 深绯玫瑰 / 暗紫罗兰
+    Triple(Color(0xFF1F6BFF), Color(0xFF4548FF), Color(0xFF38B6FF)), // 璀璨宝蓝 / 靛蓝 / 冰天蓝芯
+    Triple(Color(0xFF14B86E), Color(0xFF0E8F8A), Color(0xFF34E89E)), // 翡翠祖母绿 / 青碧 / 薄荷亮芯
+    Triple(Color(0xFFD9871C), Color(0xFFA85414), Color(0xFFF6B747)), // 鎏金琥珀 / 暖铜 / 晨金亮芯
+    Triple(Color(0xFFC42F7E), Color(0xFF6B2DD6), Color(0xFFEC5DA8))  // 玫瑰洋红 / 紫罗兰 / 绯粉亮芯
 )
 
 /**

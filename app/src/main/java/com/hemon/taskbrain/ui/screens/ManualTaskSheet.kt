@@ -439,24 +439,26 @@ fun ManualTaskSheet(
                             modifier = Modifier.fillMaxWidth()
                         )
 
-                        // 快捷时间胶囊组
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val quickTimes = listOf(
-                                "+30m" to { TimeUtils.formatDateTime(System.currentTimeMillis() + 30 * 60_000L, timezone) },
-                                "+2h" to { TimeUtils.formatDateTime(System.currentTimeMillis() + 120 * 60_000L, timezone) },
-                                "今晚20:00" to { TimeUtils.formatDateTime(TimeUtils.computeTonight20(timezone), timezone) },
-                                "明早9:30" to { TimeUtils.formatDateTime(TimeUtils.computeNextMorning930(timezone), timezone) }
-                            )
-                            items(quickTimes) { (label, compute) ->
-                                SheetSelectPill(
-                                    label = label,
-                                    selected = selectedQuickTime == label,
-                                    activeColor = tokens.accentBlue,
-                                    onClick = {
-                                        remindTime = compute()
-                                        selectedQuickTime = label
-                                    }
+                        // 收起态快捷时间胶囊组（展开时间面板时隐藏，消除框内外重复按钮与拥挤）
+                        if (expandedTimePicker != "remind") {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                val quickTimes = listOf(
+                                    "+30m" to { TimeUtils.formatDateTime(System.currentTimeMillis() + 30 * 60_000L, timezone) },
+                                    "+2h" to { TimeUtils.formatDateTime(System.currentTimeMillis() + 120 * 60_000L, timezone) },
+                                    "今晚20:00" to { TimeUtils.formatDateTime(TimeUtils.computeTonight20(timezone), timezone) },
+                                    "明早9:30" to { TimeUtils.formatDateTime(TimeUtils.computeNextMorning930(timezone), timezone) }
                                 )
+                                items(quickTimes) { (label, compute) ->
+                                    SheetSelectPill(
+                                        label = label,
+                                        selected = selectedQuickTime == label,
+                                        activeColor = tokens.accentBlue,
+                                        onClick = {
+                                            remindTime = compute()
+                                            selectedQuickTime = label
+                                        }
+                                    )
+                                }
                             }
                         }
 

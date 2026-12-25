@@ -1950,7 +1950,7 @@ private fun TagTaskStackCard(
                 .clip(RoundedCornerShape(19.dp))
                 .background(
                     if (tokens.isDark) {
-                        Brush.verticalGradient(listOf(Color(0xE0131722), Color(0xEC0B0E15)))
+                        Brush.verticalGradient(listOf(Color(0xB810141F), Color(0xCE080B12)))
                     } else {
                         Brush.verticalGradient(listOf(tokens.surfaceCardStart, tokens.surfaceCardEnd))
                     }

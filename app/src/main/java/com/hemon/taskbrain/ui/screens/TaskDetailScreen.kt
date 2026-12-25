@@ -755,33 +755,35 @@ fun TaskDetailScreen(
                             modifier = Modifier.fillMaxWidth()
                         )
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            DetailQuickPill(
-                                text = "+30m",
-                                tint = tokens.textPrimary,
-                                active = false,
-                                modifier = Modifier.weight(1f)
+                        if (expandedTimePicker != "remind") {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                remindTimeText = TimeUtils.formatDateTime(System.currentTimeMillis() + 30 * 60_000L, timezone)
-                            }
-                            DetailQuickPill(
-                                text = "+2h",
-                                tint = tokens.textPrimary,
-                                active = false,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                remindTimeText = TimeUtils.formatDateTime(System.currentTimeMillis() + 120 * 60_000L, timezone)
-                            }
-                            DetailQuickPill(
-                                text = "明早 9:30",
-                                tint = tokens.accentBlue,
-                                active = false,
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                remindTimeText = TimeUtils.formatDateTime(TimeUtils.computeNextMorning930(timezone), timezone)
+                                DetailQuickPill(
+                                    text = "+30m",
+                                    tint = tokens.textPrimary,
+                                    active = false,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    remindTimeText = TimeUtils.formatDateTime(System.currentTimeMillis() + 30 * 60_000L, timezone)
+                                }
+                                DetailQuickPill(
+                                    text = "+2h",
+                                    tint = tokens.textPrimary,
+                                    active = false,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    remindTimeText = TimeUtils.formatDateTime(System.currentTimeMillis() + 120 * 60_000L, timezone)
+                                }
+                                DetailQuickPill(
+                                    text = "明早 9:30",
+                                    tint = tokens.accentBlue,
+                                    active = false,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    remindTimeText = TimeUtils.formatDateTime(TimeUtils.computeNextMorning930(timezone), timezone)
+                                }
                             }
                         }
 
