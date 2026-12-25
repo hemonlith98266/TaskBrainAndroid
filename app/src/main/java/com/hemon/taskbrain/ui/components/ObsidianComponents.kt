@@ -5,6 +5,7 @@ import android.graphics.Paint as AndroidPaint
 import android.graphics.RuntimeShader
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
 import androidx.annotation.RequiresApi
@@ -66,6 +67,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
@@ -139,6 +142,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -2546,7 +2550,8 @@ fun CustomizableTaskTicketCard(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    // 左侧主体区：纯粹单击 0ms 展开/切换（严禁整卡双击）
+                    // 左侧主体区：单击 0ms 即时展开/收起；280ms 内双击直达任务详情（保持 onDoubleClick=null 避免单击延迟）
+                    var lastCardTapMillis by remember { mutableLongStateOf(0L) }
                     Column(
                         modifier = Modifier
                             .weight(1f)
@@ -2555,8 +2560,17 @@ fun CustomizableTaskTicketCard(
                                 indication = null,
                                 onClick = {
                                     if (!isCompleting) {
-                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                        onToggleFocus()
+                                        val now = SystemClock.uptimeMillis()
+                                        if (now - lastCardTapMillis <= 280L) {
+                                            lastCardTapMillis = 0L
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            if (isFocused) onToggleFocus()
+                                            onClick()
+                                        } else {
+                                            lastCardTapMillis = now
+                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            onToggleFocus()
+                                        }
                                     }
                                 },
                                 onDoubleClick = null,
@@ -2727,69 +2741,75 @@ fun CustomizableTaskTicketCard(
                             .fillMaxWidth()
                             .padding(top = 1.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        if (isTodo) {
-                            ExpandedGlassActionChip(
-                                text = "完成",
-                                icon = Icons.Default.Check,
-                                tint = tokens.semanticGreen,
-                                emphasized = true,
-                                onClick = { triggerTearComplete() }
-                            )
-                            ExpandedGlassActionChip(
-                                text = resolveActionDisplayLabel(slot2Action, smartLabel, task.isPinned),
-                                tint = if (slot2Action == CardQuickAction.AI_MICRO_STEP) tokens.accentBlue else tokens.textPrimary,
-                                emphasized = slot2Action == CardQuickAction.AI_MICRO_STEP,
-                                onClick = {
-                                    onToggleFocus()
-                                    onExecuteCustomAction(slot2Action)
-                                }
-                            )
-                            ExpandedGlassActionChip(
-                                text = resolveActionDisplayLabel(slot3Action, smartLabel, task.isPinned),
-                                tint = if (slot3Action == CardQuickAction.AI_MICRO_STEP) tokens.accentBlue else tokens.textPrimary,
-                                emphasized = slot3Action == CardQuickAction.AI_MICRO_STEP,
-                                onClick = {
-                                    onToggleFocus()
-                                    onExecuteCustomAction(slot3Action)
-                                }
-                            )
-                            if (isOverdue && slot2Action != CardQuickAction.TOMORROW_930 && slot3Action != CardQuickAction.TOMORROW_930) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .horizontalScroll(rememberScrollState()),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                        ) {
+                            if (isTodo) {
                                 ExpandedGlassActionChip(
-                                    text = "明早9:30",
+                                    text = "完成",
+                                    icon = Icons.Default.Check,
+                                    tint = tokens.semanticGreen,
+                                    emphasized = true,
+                                    onClick = { triggerTearComplete() }
+                                )
+                                ExpandedGlassActionChip(
+                                    text = resolveActionDisplayLabel(slot2Action, smartLabel, task.isPinned),
+                                    tint = if (slot2Action == CardQuickAction.AI_MICRO_STEP) tokens.accentBlue else tokens.textPrimary,
+                                    emphasized = slot2Action == CardQuickAction.AI_MICRO_STEP,
+                                    onClick = {
+                                        onToggleFocus()
+                                        onExecuteCustomAction(slot2Action)
+                                    }
+                                )
+                                ExpandedGlassActionChip(
+                                    text = resolveActionDisplayLabel(slot3Action, smartLabel, task.isPinned),
+                                    tint = if (slot3Action == CardQuickAction.AI_MICRO_STEP) tokens.accentBlue else tokens.textPrimary,
+                                    emphasized = slot3Action == CardQuickAction.AI_MICRO_STEP,
+                                    onClick = {
+                                        onToggleFocus()
+                                        onExecuteCustomAction(slot3Action)
+                                    }
+                                )
+                                if (isOverdue && slot2Action != CardQuickAction.TOMORROW_930 && slot3Action != CardQuickAction.TOMORROW_930) {
+                                    ExpandedGlassActionChip(
+                                        text = "明早9:30",
+                                        tint = tokens.accentBlue,
+                                        emphasized = false,
+                                        onClick = {
+                                            onToggleFocus()
+                                            onExecuteCustomAction(CardQuickAction.TOMORROW_930)
+                                        }
+                                    )
+                                }
+                            } else {
+                                ExpandedGlassActionChip(
+                                    text = "恢复待办",
+                                    icon = Icons.Default.Restore,
                                     tint = tokens.accentBlue,
+                                    emphasized = true,
+                                    onClick = {
+                                        onToggleFocus()
+                                        onReopen()
+                                    }
+                                )
+                                ExpandedGlassActionChip(
+                                    text = "删除",
+                                    icon = Icons.Default.DeleteOutline,
+                                    tint = tokens.semanticUrgent,
                                     emphasized = false,
                                     onClick = {
                                         onToggleFocus()
-                                        onExecuteCustomAction(CardQuickAction.TOMORROW_930)
+                                        onDelete()
                                     }
                                 )
                             }
-                        } else {
-                            ExpandedGlassActionChip(
-                                text = "恢复待办",
-                                icon = Icons.Default.Restore,
-                                tint = tokens.accentBlue,
-                                emphasized = true,
-                                onClick = {
-                                    onToggleFocus()
-                                    onReopen()
-                                }
-                            )
-                            ExpandedGlassActionChip(
-                                text = "删除",
-                                icon = Icons.Default.DeleteOutline,
-                                tint = tokens.semanticUrgent,
-                                emphasized = false,
-                                onClick = {
-                                    onToggleFocus()
-                                    onDelete()
-                                }
-                            )
                         }
-
-                        Spacer(modifier = Modifier.weight(1f))
 
                         Row(
                             modifier = Modifier
@@ -2797,14 +2817,16 @@ fun CustomizableTaskTicketCard(
                                     onToggleFocus()
                                     onClick()
                                 }
-                                .padding(horizontal = 4.dp, vertical = 4.dp),
+                                .padding(start = 4.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = "详情",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = tokens.textSecondary,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                softWrap = false
                             )
                             Icon(
                                 imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
