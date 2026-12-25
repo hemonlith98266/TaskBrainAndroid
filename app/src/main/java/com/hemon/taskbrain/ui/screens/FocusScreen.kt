@@ -137,6 +137,7 @@ import com.hemon.taskbrain.data.settings.CardQuickAction
 import com.hemon.taskbrain.data.settings.SettingsState
 import com.hemon.taskbrain.ui.components.AuroraReactiveIcon
 import com.hemon.taskbrain.ui.components.CustomizableTaskTicketCard
+import com.hemon.taskbrain.ui.components.LocalAuroraCardFocusBoost
 import com.hemon.taskbrain.ui.components.LocalAuroraInteractionBoost
 import com.hemon.taskbrain.ui.components.MetallicSpotlightTaskCard
 import com.hemon.taskbrain.ui.components.ObsidianCard
@@ -250,6 +251,11 @@ fun FocusScreen(
     var visibleMonth by remember { mutableStateOf(YearMonth.from(todayDate)) }
     var selectedDate by remember { mutableStateOf(todayDate) }
     var focusedTaskId by remember { mutableStateOf<Long?>(null) }
+    val auroraCardFocusBoost = LocalAuroraCardFocusBoost.current
+    DisposableEffect(focusedTaskId) {
+        auroraCardFocusBoost.value = focusedTaskId != null
+        onDispose { auroraCardFocusBoost.value = false }
+    }
     var showArchiveConfirm by remember { mutableStateOf(false) }
     var showManualDialog by remember { mutableStateOf(false) }
     var showTagSheet by remember { mutableStateOf(false) }
@@ -429,11 +435,13 @@ fun FocusScreen(
                             icon = if (searchActive) Icons.Rounded.Close else Icons.Rounded.Search,
                             contentDescription = "搜索",
                             tint = if (searchActive) tokens.accentBlue else null,
+                            auroraPhaseOffset = -0.18f,
                             onClick = { onToggleSearch(!searchActive) }
                         )
                         ObsidianGlassCircleButton(
                             icon = Icons.Rounded.Settings,
                             contentDescription = "设置",
+                            auroraPhaseOffset = -0.21f,
                             onClick = onOpenSettings
                         )
                     }
@@ -1102,13 +1110,15 @@ private fun ListSectionContent(
                                 .auroraSquircleTileSurface(
                                     cornerRadius = 10.5.dp,
                                     tokens = tokens,
-                                    elevation = if (tokens.isDark) 7.dp else 9.dp
+                                    elevation = if (tokens.isDark) 7.dp else 9.dp,
+                                    auroraPhaseOffset = -0.17f
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
                             AuroraReactiveIcon(
                                 imageVector = Icons.Rounded.Tag,
                                 contentDescription = "标签筛选与管理",
+                                auroraPhaseOffset = -0.17f,
                                 modifier = Modifier.size(22.dp)
                             )
                         }
@@ -1120,13 +1130,15 @@ private fun ListSectionContent(
                             .auroraSquircleTileSurface(
                                 cornerRadius = 10.5.dp,
                                 tokens = tokens,
-                                elevation = if (tokens.isDark) 7.dp else 9.dp
+                                elevation = if (tokens.isDark) 7.dp else 9.dp,
+                                auroraPhaseOffset = -0.20f
                             ),
                         contentAlignment = Alignment.Center
                     ) {
                         AuroraReactiveIcon(
                             imageVector = Icons.Rounded.Add,
                             contentDescription = "手动新增备忘",
+                            auroraPhaseOffset = -0.20f,
                             modifier = Modifier.size(24.dp)
                         )
                     }
@@ -2432,9 +2444,9 @@ private fun SelectableTaskWrapper(
         animationSpec = spring(dampingRatio = 0.82f, stiffness = 440f),
         label = "dragSqueezeDisplacement"
     )
-    // 仅在拖拽中启用量化至 ~30fps 的极光流光相位（纯绘制层驱动，零重组且控制 GPU 着色器重建）
+    // 仅在拖拽中启用原生满刷极光流光相位（纯绘制层驱动，零重组且与 120Hz/144Hz+ 手指跟手同频）
     val flowPhaseState = if (isDragging) {
-        val rawFlow = rememberInfiniteTransition(label = "dragAuroraFlow").animateFloat(
+        rememberInfiniteTransition(label = "dragAuroraFlow").animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -2443,9 +2455,6 @@ private fun SelectableTaskWrapper(
             ),
             label = "dragAuroraPhase"
         )
-        remember(rawFlow) {
-            derivedStateOf { ((rawFlow.value * 60f).toInt() % 60) / 60f }
-        }
     } else null
 
     Row(

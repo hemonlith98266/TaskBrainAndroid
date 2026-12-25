@@ -326,7 +326,8 @@ fun sampleAuroraHuePalette(phase: Float, isDark: Boolean = true): Triple<Color, 
     val scaled = p * n
     val idx = scaled.toInt().coerceIn(0, n - 1)
     val next = (idx + 1) % n
-    val frac = scaled - idx
+    val rawFrac = scaled - idx
+    val frac = rawFrac * rawFrac * (3f - 2f * rawFrac)
     val a = stops[idx]
     val b = stops[next]
     return Triple(
@@ -337,7 +338,7 @@ fun sampleAuroraHuePalette(phase: Float, isDark: Boolean = true): Triple<Color, 
 }
 
 /**
- * 采样与当前极光相位同步的 3 色宝石渐变（仅在绘制阶段调用，零重组）
+ * 采样与当前极光相位同步的 3 色宝石渐变（仅在绘制阶段调用，零重组，smoothstep 与 AGSL 1:1 同源）
  */
 fun sampleAuroraIconGradient(phase: Float, isDark: Boolean): List<Color> {
     val stops = if (isDark) AuroraIconDarkStops else AuroraIconLightStops
@@ -346,7 +347,8 @@ fun sampleAuroraIconGradient(phase: Float, isDark: Boolean): List<Color> {
     val scaled = p * n
     val idx = scaled.toInt().coerceIn(0, n - 1)
     val next = (idx + 1) % n
-    val frac = scaled - idx
+    val rawFrac = scaled - idx
+    val frac = rawFrac * rawFrac * (3f - 2f * rawFrac)
     val a = stops[idx]
     val b = stops[next]
     return listOf(

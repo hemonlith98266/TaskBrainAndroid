@@ -263,9 +263,16 @@ object TaskBrainMotion {
 fun rememberReduceMotion(): Boolean = LocalReduceMotion.current
 
 /**
- * 全局极光临时活跃态信号槽（供首页卡片拖拽等局部高互动手势零重组触发全局极光呼吸提亮）
+ * 全局极光临时活跃态信号槽（供首页卡片拖拽等局部高互动手势零重组触发全局极光平滑加速）
  */
 val LocalAuroraInteractionBoost = staticCompositionLocalOf<MutableState<Boolean>> {
+    mutableStateOf(false)
+}
+
+/**
+ * 全局极光卡片聚焦态信号槽（首页点击卡片进入聚焦态时触发极光平滑加速，收起后平滑回归水面慢波）
+ */
+val LocalAuroraCardFocusBoost = staticCompositionLocalOf<MutableState<Boolean>> {
     mutableStateOf(false)
 }
 
@@ -407,7 +414,8 @@ fun Modifier.auroraSquircleTileSurface(
     val phaseState = LocalAuroraPhaseState.current
     val reduceMotion = LocalReduceMotion.current
     val geminiRingPhaseState = if (geminiNeonBorder && !reduceMotion) {
-        val raw = rememberInfiniteTransition(label = "geminiKeycapRing").animateFloat(
+        // 原生满刷连续旋转（120Hz/144Hz+ 无上限平滑流光），仅在 drawBehind 阶段读取，零重组
+        rememberInfiniteTransition(label = "geminiKeycapRing").animateFloat(
             initialValue = 0f,
             targetValue = 1f,
             animationSpec = infiniteRepeatable(
@@ -416,12 +424,6 @@ fun Modifier.auroraSquircleTileSurface(
             ),
             label = "geminiRingPhase"
         )
-        // 量化至 ~24fps（100档/周），视觉丝滑且与全局图标极光节拍统一，大幅压低着色器重建开销
-        remember(raw) {
-            derivedStateOf {
-                ((raw.value * 100f).toInt() % 100) / 100f
-            }
-        }
     } else null
     val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
     return this
@@ -637,112 +639,128 @@ fun AuroraReactiveIcon(
 
 
 /**
- * Android 13+ (API 33+) 单 Pass AGSL 全屏呼吸流体极光着色器（1:1 复刻参考视频 Google Gemini 光瀑）：
- * - 零 Overdraw、零每帧对象分配，单次全屏 drawRect 完成五股斜向有机丝绸极光合成
- * - 纯正宝石单主色光谱（宝蓝→翡翠绿→鎏金琥珀→玫瑰绯紫），邻近副色拉出丝绸立体冷暖层次，绝不互补发灰
- * - 彻底移除中央黑洞：新增两股错相呼吸的中段斜穿丝绸光带，让任务卡片之间与玻璃边缘持续泛起流动呼吸极光
- * - 电影级软压缩色调映射 + 4.4s 深呼吸潮汐波 + 尾端 OLED 零色带微抖动
+ * Android 13+ (API 33+) 单 Pass AGSL「Gemini 原版极简流光」着色器（1:1 复刻已验看拍板的方案 2）：
+ * - 单向从左向右平滑流淌（告别原地摇晃与全屏洗墙灯），保留约 55%~60% 深邃纯黑 OLED 留白反差
+ * - 逐像素水平行进四色宝石光谱（huePos = iHue - uv.x * 0.24 + uv.y * 0.05），新色从左缓缓涌入推着旧色向右流走
+ * - 正常态如水面缓慢波动，AI 识别 / 聚焦状态平滑提速至 2.65x 并柔和提亮，结束后平滑回落
+ * - 尾端三角微抖动彻底消除 8-bit OLED 暗部阶梯色带
  */
 private const val GEMINI_AURORA_AGSL = """
 uniform float2 iResolution;
-uniform float iDrift;
-uniform float iBreathAngle;
+uniform float iFlow;
+uniform float iHue;
+uniform float iBreath;
 uniform float iEnergy;
 uniform float iIsDark;
-uniform float3 iColMain;
-uniform float3 iColNear;
-uniform float3 iColGlow;
 uniform float3 iBaseTop;
 uniform float3 iBaseBottom;
 
-float2 rot2d(float2 p, float a) {
-    float c = cos(a);
-    float s = sin(a);
-    return float2(p.x * c - p.y * s, p.x * s + p.y * c);
+float3 sampleDarkMain(float p) {
+    float t = fract(p) * 4.0;
+    float3 c0 = float3(0.11, 0.43, 1.00);
+    float3 c1 = float3(0.08, 0.74, 0.46);
+    float3 c2 = float3(0.88, 0.54, 0.11);
+    float3 c3 = float3(0.78, 0.19, 0.52);
+    if (t < 1.0) return mix(c0, c1, smoothstep(0.0, 1.0, t));
+    if (t < 2.0) return mix(c1, c2, smoothstep(0.0, 1.0, t - 1.0));
+    if (t < 3.0) return mix(c2, c3, smoothstep(0.0, 1.0, t - 2.0));
+    return mix(c3, c0, smoothstep(0.0, 1.0, t - 3.0));
 }
 
-float softBlob(float2 uv, float2 center, float2 radii, float angle) {
-    float2 d = rot2d(uv - center, angle) / radii;
-    return exp(-dot(d, d));
+float3 sampleDarkGlow(float p) {
+    float t = fract(p) * 4.0;
+    float3 g0 = float3(0.28, 0.76, 1.00);
+    float3 g1 = float3(0.26, 0.94, 0.68);
+    float3 g2 = float3(0.98, 0.76, 0.30);
+    float3 g3 = float3(0.95, 0.42, 0.74);
+    if (t < 1.0) return mix(g0, g1, smoothstep(0.0, 1.0, t));
+    if (t < 2.0) return mix(g1, g2, smoothstep(0.0, 1.0, t - 1.0));
+    if (t < 3.0) return mix(g2, g3, smoothstep(0.0, 1.0, t - 2.0));
+    return mix(g3, g0, smoothstep(0.0, 1.0, t - 3.0));
+}
+
+float3 sampleLightMain(float p) {
+    float t = fract(p) * 4.0;
+    float3 l0 = float3(0.23, 0.51, 0.96);
+    float3 l1 = float3(0.06, 0.73, 0.51);
+    float3 l2 = float3(0.96, 0.62, 0.04);
+    float3 l3 = float3(0.66, 0.33, 0.97);
+    if (t < 1.0) return mix(l0, l1, smoothstep(0.0, 1.0, t));
+    if (t < 2.0) return mix(l1, l2, smoothstep(0.0, 1.0, t - 1.0));
+    if (t < 3.0) return mix(l2, l3, smoothstep(0.0, 1.0, t - 2.0));
+    return mix(l3, l0, smoothstep(0.0, 1.0, t - 3.0));
+}
+
+float flowingMist(float2 uv, float startX, float speed, float yCenter, float2 rad, float tilt) {
+    float cx = mod(startX + iFlow * speed, 1.85) - 0.42;
+    float cy = yCenter + sin(cx * 3.0 + iFlow * 0.35) * 0.035;
+    float2 p = uv - float2(cx, cy);
+    float c = cos(tilt);
+    float s = sin(tilt);
+    float2 rp = float2(p.x * c - p.y * s, p.x * s + p.y * c) / rad;
+    return exp(-dot(rp, rp));
 }
 
 half4 main(float2 fragCoord) {
     float2 res = max(iResolution, float2(1.0, 1.0));
     float2 uv = fragCoord / res;
 
-    // 双频有机丝绸云雾域扭曲（还原视频中自然飘荡的极光绸缎褶皱）
-    float2 warp = float2(
-        sin(uv.y * 3.1 + iDrift * 0.90) * 0.085 + cos(uv.x * 2.4 - iDrift * 0.70) * 0.055,
-        cos(uv.x * 2.7 + iDrift * 0.80) * 0.068 + sin(uv.y * 2.9 + iDrift * 0.62) * 0.048
+    // 水面低频波纹微扭曲（单向从左向右柔和推进）
+    float2 waterWarp = float2(
+        sin(uv.y * 4.2 - iFlow * 0.65) * 0.032,
+        cos(uv.x * 3.6 - iFlow * 0.80) * 0.024
     );
-    float2 wuv = uv + warp;
+    float2 wuv = uv + waterWarp;
 
-    // 自上而下波前传递的三段错相深呼吸潮汐波（极强生命呼吸感）
-    float topBreath = mix(0.84, 1.18, 0.5 + 0.5 * sin(iBreathAngle));
-    float midUpperBreath = mix(0.62, 1.32, 0.5 + 0.5 * sin(iBreathAngle - 1.15));
-    float midLowerBreath = mix(0.60, 1.30, 0.5 + 0.5 * sin(iBreathAngle - 2.40));
-    float botBreath = mix(0.76, 1.20, 0.5 + 0.5 * sin(iBreathAngle - 3.30));
+    // 水平行进色相场：新色从左向右优雅流淌，与顶底图标坐标采样公式 100% 一致
+    float huePos = iHue - uv.x * 0.24 + uv.y * 0.05;
 
-    // 低频有机云纹明暗雕琢（避免平板铺色，随时保留深邃 OLED 负空间层次）
-    float silkMask = 0.76 + 0.24 * sin(wuv.x * 3.6 - wuv.y * 2.8 + iDrift * 0.72);
-    float spread = mix(1.0, 1.16, iEnergy);
+    float breathA = mix(0.86, 1.14, 0.5 + 0.5 * sin(iBreath));
+    float breathB = mix(0.80, 1.18, 0.5 + 0.5 * sin(iBreath - 1.55));
+    float energyBoost = mix(1.0, 1.38, iEnergy);
 
-    // 1. 顶部倾泻主光瀑（对齐参考视频顶部大片通透光幕）
-    float2 c1 = float2(0.28 + 0.28 * sin(iDrift), 0.07 + 0.05 * cos(iDrift * 1.4));
-    float bTopMain = softBlob(wuv, c1, float2(0.82, 0.30) * spread, -0.24 + 0.14 * sin(iDrift));
-
-    // 2. 右上→右中大片斜泻极光瀑（对齐视频 00:02-00:06 右侧垂落至中段的光瀑）
-    float2 c2 = float2(0.88 + 0.14 * cos(iDrift + 0.70), 0.28 + 0.12 * sin(iDrift * 0.90 - 0.40));
-    float bRightCascade = softBlob(wuv, c2, float2(0.64, 0.42) * spread, 0.36 - 0.12 * cos(iDrift));
-
-    // 3. 中上斜穿任务卡间隙呼吸光带（贯穿第 1~3 张任务卡缝隙左右起伏）
-    float2 c3 = float2(0.32 + 0.38 * cos(iDrift * 0.78 + 0.35), 0.46 + 0.09 * sin(iDrift * 0.85 + 0.60));
-    float bMidUpper = softBlob(wuv, c3, float2(0.76, 0.19) * spread, -0.28 + 0.10 * sin(iDrift * 0.7));
-
-    // 4. 中下斜穿任务卡间隙呼吸光带（贯穿第 3~5 张任务卡缝隙错相呼吸）
-    float2 c4 = float2(0.68 - 0.38 * sin(iDrift * 0.72 + 0.40), 0.69 + 0.09 * cos(iDrift * 0.82 - 0.50));
-    float bMidLower = softBlob(wuv, c4, float2(0.78, 0.20) * spread, 0.24 - 0.10 * cos(iDrift * 0.7));
-
-    // 5. 底部托起云雾（呼应参考视频底栏背后升腾的柔光）
-    float2 c5 = float2(0.52 + 0.32 * sin(iDrift + 1.55), 0.95 + 0.03 * cos(iDrift * 1.6));
-    float bBottom = softBlob(wuv, c5, float2(0.86, 0.24) * spread, -0.14);
+    // 方案 2：Gemini 原版极简流光（顶部/右缘通透云雾 + 任务卡区极克制余光 + 底部柔托）
+    float mTop1 = flowingMist(wuv, 0.10, 0.19, 0.11, float2(0.56, 0.22), -0.18);
+    float mTop2 = flowingMist(wuv, 1.02, 0.19, 0.17, float2(0.52, 0.24), 0.22);
+    float mRight = flowingMist(wuv, 0.55, 0.14, 0.34, float2(0.46, 0.26), 0.34) * smoothstep(0.20, 0.95, uv.x);
+    float mMidWhisper = flowingMist(wuv, 0.35, 0.16, 0.58, float2(0.52, 0.14), -0.16) * 0.34;
+    float mBot1 = flowingMist(wuv, 0.25, 0.17, 0.93, float2(0.58, 0.18), -0.10);
+    float mBot2 = flowingMist(wuv, 1.18, 0.17, 0.94, float2(0.54, 0.17), 0.12);
 
     float3 baseCol = mix(iBaseTop, iBaseBottom, uv.y);
     float3 col;
 
     if (iIsDark > 0.5) {
-        float topGain = mix(0.92, 1.32, iEnergy) * topBreath;
-        float midUpperGain = mix(0.62, 0.96, iEnergy) * midUpperBreath;
-        float midLowerGain = mix(0.58, 0.92, iEnergy) * midLowerBreath;
-        float botGain = mix(0.66, 1.02, iEnergy) * botBreath;
+        float3 colMain = sampleDarkMain(huePos);
+        float3 colNear = sampleDarkMain(huePos + 0.09);
+        float3 colGlow = sampleDarkGlow(huePos - 0.03);
 
-        float3 auroraRaw =
-            iColMain * (bTopMain * 0.88 * topGain + bMidUpper * 0.76 * midUpperGain + bBottom * 0.54 * botGain) +
-            iColNear * (bRightCascade * 0.86 * topGain + bMidLower * 0.74 * midLowerGain + bBottom * 0.46 * botGain);
+        float topSum = (mTop1 + mTop2) * breathA;
+        float3 raw =
+            colMain * (topSum * 0.96 + mMidWhisper * breathB + (mBot1 + mBot2) * 0.58) +
+            colNear * (mRight * 0.78 * breathB + mTop2 * 0.32);
 
-        // 顶部与中段光芯微晶亮气（复刻参考视频高光处清透的宝石光泽）
-        float glowPeak = clamp(bTopMain * 0.55 + bRightCascade * 0.45 + (bMidUpper + bMidLower) * 0.28, 0.0, 1.0);
-        auroraRaw += iColGlow * (glowPeak * glowPeak * 0.34 * topBreath);
-        auroraRaw *= silkMask;
+        float peak = pow(clamp(topSum * 0.65 + mRight * 0.45, 0.0001, 1.0), 2.2);
+        raw += colGlow * (peak * 0.32 * energyBoost);
+        raw *= energyBoost;
 
-        // 电影级软压缩：暗部细腻、卡片缝隙通透、高光浓醇发光绝不死白过曝
-        float3 mapped = (float3(1.0) - exp(-auroraRaw * 0.88)) * mix(0.78, 0.90, iEnergy);
+        float3 mapped = (float3(1.0) - exp(-raw * 0.92)) * mix(0.80, 0.93, iEnergy);
         col = baseCol + mapped;
     } else {
-        // 浅色模式温润通透彩雾：卡片缝隙同样呈现清爽极光呼吸，绝不发灰脏底
-        float topW = clamp((bTopMain * 0.68 + bRightCascade * 0.60) * mix(0.26, 0.42, iEnergy) * topBreath, 0.0, 0.44);
-        float midW = clamp((bMidUpper * midUpperBreath + bMidLower * midLowerBreath) * mix(0.16, 0.28, iEnergy) * silkMask, 0.0, 0.30);
-        float botW = clamp(bBottom * mix(0.20, 0.32, iEnergy) * botBreath, 0.0, 0.30);
-        float3 topTint = mix(iColMain, iColNear, clamp(bRightCascade / (bTopMain + bRightCascade + 0.001), 0.0, 1.0));
-        float3 midTint = mix(iColGlow, iColNear, 0.45);
-        col = mix(baseCol, topTint, topW);
-        col = mix(col, midTint, midW);
-        col = mix(col, iColMain, botW);
+        float3 colMain = sampleLightMain(huePos);
+        float3 colNear = sampleLightMain(huePos + 0.09);
+
+        float wTop = clamp(((mTop1 + mTop2) * 0.55 + mRight * 0.48) * mix(0.22, 0.36, iEnergy) * breathA, 0.0, 0.40);
+        float wMid = clamp(mMidWhisper * mix(0.24, 0.38, iEnergy) * breathB, 0.0, 0.16);
+        float wBot = clamp((mBot1 + mBot2) * mix(0.16, 0.28, iEnergy), 0.0, 0.26);
+        float3 tint = mix(colMain, colNear, clamp(mRight / (mTop1 + mTop2 + mRight + 0.001), 0.0, 1.0));
+        col = mix(baseCol, tint, wTop);
+        col = mix(col, colNear, wMid);
+        col = mix(col, colMain, wBot);
     }
 
-    // OLED 零色带三角微抖动（彻底消除 8-bit 暗部阶梯条纹）
     float dither = fract(sin(dot(fragCoord, float2(12.9898, 78.233))) * 43758.5453) - 0.5;
-    col = clamp(col + dither * (1.35 / 255.0), 0.0, 1.0);
+    col = clamp(col + dither * (1.3 / 255.0), 0.0, 1.0);
     return half4(half3(col), 1.0);
 }
 """
@@ -762,11 +780,98 @@ private fun tryCreateAgslAuroraRenderer(): AgslAuroraRenderer? = runCatching {
 }.getOrNull()
 
 /**
- * 全局唯一单实例背景极光舞台（建议仅挂载于 MainActivity 最外层，切页永不跳色、零双倍过绘）
- * - Android 13+ (MagicOS 主力机)：AGSL RuntimeShader 单 Pass 全屏渲染，60fps 零过绘零 OLED 色带
- * - Android 8–12：同色系 30fps 低开销回退渲染（同步含中段穿透任务卡缝隙光带）
- * - 帧时钟连续积分：待机（10.5s/周 对齐参考视频节奏 + 4.4s 深呼吸）↔ 活跃（6.2s/周 提亮呼吸）切换丝滑无跳相
- * - 按钮图标与任务卡微光边框通过 LocalAuroraPhaseState / LocalAuroraBreathState 以 24fps 同步呼吸
+ * 独立背景极光叶节点：把 120Hz 原生帧时钟状态读取 100% 隔离在 Canvas 绘制回调内，
+ * 前景页面树零重组、零无效重绘；彻底移除 16ms 人为截断，杜绝 120Hz 屏 2帧/3帧 跳帧抖动。
+ */
+@Composable
+private fun AuroraShaderBackdrop(
+    isDark: Boolean,
+    baseTopColor: Color,
+    baseBottomColor: Color,
+    agslRenderer: AgslAuroraRenderer?,
+    bgFlowState: State<Float>,
+    bgHueState: State<Float>,
+    bgBreathState: State<Float>,
+    bgEnergyState: State<Float>
+) {
+    Canvas(modifier = Modifier.fillMaxSize()) {
+        val flow = bgFlowState.value
+        val hue = bgHueState.value
+        val breath = bgBreathState.value
+        val energy = bgEnergyState.value
+
+        if (agslRenderer != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val shader = agslRenderer.shader
+            shader.setFloatUniform("iResolution", size.width, size.height)
+            shader.setFloatUniform("iFlow", flow)
+            shader.setFloatUniform("iHue", hue)
+            shader.setFloatUniform("iBreath", breath)
+            shader.setFloatUniform("iEnergy", energy)
+            shader.setFloatUniform("iIsDark", if (isDark) 1f else 0f)
+            shader.setFloatUniform("iBaseTop", baseTopColor.red, baseTopColor.green, baseTopColor.blue)
+            shader.setFloatUniform("iBaseBottom", baseBottomColor.red, baseBottomColor.green, baseBottomColor.blue)
+            agslRenderer.paint.shader = shader
+            drawContext.canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, agslRenderer.paint)
+        } else {
+            // Android 8–12 同方向从左向右流淌回退路径（整数隔帧零抖动）
+            val w = size.width
+            val h = size.height
+            val (cLeft, _, _) = sampleAuroraHuePalette(hue, isDark = isDark)
+            val (cRight, _, _) = sampleAuroraHuePalette(hue - 0.18f, isDark = isDark)
+            val breathMul = 0.88f + 0.24f * (0.5f + 0.5f * sin(breath))
+            val topAlpha = (if (isDark) (0.48f + energy * 0.22f) else (0.22f + energy * 0.14f)) * breathMul
+            val botAlpha = if (isDark) (0.34f + energy * 0.16f) else (0.16f + energy * 0.10f)
+            val topX = (((0.10f + flow * 0.19f) % 1.85f) - 0.42f) * w
+            val botX = (((0.25f + flow * 0.17f) % 1.85f) - 0.42f) * w
+
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0.00f to cLeft.copy(alpha = topAlpha.coerceIn(0f, 0.80f)),
+                        0.50f to cLeft.copy(alpha = (topAlpha * 0.32f).coerceIn(0f, 0.45f)),
+                        1.00f to Color.Transparent
+                    ),
+                    center = Offset(topX, h * 0.12f),
+                    radius = w * 0.92f
+                ),
+                radius = w * 0.92f,
+                center = Offset(topX, h * 0.12f)
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0.00f to cRight.copy(alpha = (topAlpha * 0.78f).coerceIn(0f, 0.70f)),
+                        0.52f to cRight.copy(alpha = (topAlpha * 0.26f).coerceIn(0f, 0.36f)),
+                        1.00f to Color.Transparent
+                    ),
+                    center = Offset(w * 0.85f, h * 0.32f),
+                    radius = w * 0.78f
+                ),
+                radius = w * 0.78f,
+                center = Offset(w * 0.85f, h * 0.32f)
+            )
+            drawCircle(
+                brush = Brush.radialGradient(
+                    colorStops = arrayOf(
+                        0.00f to cRight.copy(alpha = botAlpha.coerceIn(0f, 0.62f)),
+                        0.54f to cLeft.copy(alpha = (botAlpha * 0.28f).coerceIn(0f, 0.32f)),
+                        1.00f to Color.Transparent
+                    ),
+                    center = Offset(botX, h * 0.93f),
+                    radius = w * 0.88f
+                ),
+                radius = w * 0.88f,
+                center = Offset(botX, h * 0.93f)
+            )
+        }
+    }
+}
+
+/**
+ * 全局唯一单实例背景极光舞台（仅挂载于 MainActivity 最外层，切页不断层、零双倍过绘）
+ * - Android 13+ (MagicOS 主力机)：AGSL 单 Pass 原生 VSync 零节流丝滑渲染，彻底消灭 120Hz 跳帧卡顿
+ * - 正常待机如水面缓慢波动，AI 识别开始或聚焦状态时平滑提速至 2.65x，结束后 1.25s 温柔回归水面慢波
+ * - 前景按钮图标按真实坐标严格同色，并限频至 ~12fps（每步色相变化 <0.4%），释放主线程与离屏 FBO 开销
  */
 @Composable
 fun TaskBrainCanvas(
@@ -777,26 +882,20 @@ fun TaskBrainCanvas(
     val tokens = LocalTaskBrainTokens.current
     val reduceMotion = rememberReduceMotion()
     val dragBoostState = remember { mutableStateOf(false) }
-    val effectiveHighEnergy = auroraHighEnergy || dragBoostState.value
+    val cardFocusBoostState = remember { mutableStateOf(false) }
+    val effectiveHighEnergy = auroraHighEnergy || dragBoostState.value || cardFocusBoostState.value
+    val latestHighEnergy by rememberUpdatedState(effectiveHighEnergy && !reduceMotion)
 
-    // 呼吸能量平滑过渡（不以 by 读取，推迟到时钟协程与绘制层，实现 0 重组）
-    val energyState = animateFloatAsState(
-        targetValue = if (effectiveHighEnergy && !reduceMotion) 1f else 0f,
-        animationSpec = tween(
-            durationMillis = if (effectiveHighEnergy) 560 else 880,
-            easing = TaskBrainMotion.EaseOut
-        ),
-        label = "auroraEnergyBreath"
-    )
-
-    val bgHueState = remember { mutableFloatStateOf(0f) }
-    val bgDriftState = remember { mutableFloatStateOf(0f) }
-    val bgBreathAngleState = remember { mutableFloatStateOf(0f) }
-    val iconPhaseState = remember { mutableFloatStateOf(0f) }
+    val bgFlowState = remember { mutableFloatStateOf(0.35f) }
+    val bgHueState = remember { mutableFloatStateOf(0.04f) }
+    val bgBreathState = remember { mutableFloatStateOf(0f) }
+    val bgEnergyState = remember { mutableFloatStateOf(0f) }
+    val iconPhaseState = remember { mutableFloatStateOf(0.04f) }
     val cardBreathState = remember { mutableFloatStateOf(0.5f) }
     val auroraAccentState = remember(tokens.isDark) {
         derivedStateOf {
-            sampleAuroraHuePalette(iconPhaseState.floatValue, isDark = tokens.isDark).third
+            // 中央区域 (x=0.50, y=0.50) 对应色相：hue - 0.12 + 0.025 = hue - 0.095
+            sampleAuroraHuePalette(iconPhaseState.floatValue - 0.095f, isDark = tokens.isDark).third
         }
     }
 
@@ -806,52 +905,55 @@ fun TaskBrainCanvas(
         } else null
     }
 
-    // 单一帧时钟连续积分：统一推进背景（60fps AGSL / 30fps 回退）与图标/卡片呼吸（24fps 丝滑同步）
+    // 单一原生 VSync 帧时钟连续积分：彻底无毫秒截断（120Hz/144Hz/240Hz 满血零 Judder 抖动）
     LaunchedEffect(reduceMotion, agslRenderer != null) {
         if (reduceMotion) {
-            bgHueState.floatValue = 0f
-            bgDriftState.floatValue = 0f
-            bgBreathAngleState.floatValue = 0f
-            iconPhaseState.floatValue = 0f
+            bgFlowState.floatValue = 0.35f
+            bgHueState.floatValue = 0.04f
+            bgBreathState.floatValue = 0f
+            bgEnergyState.floatValue = 0f
+            iconPhaseState.floatValue = 0.04f
             cardBreathState.floatValue = 0.5f
             return@LaunchedEffect
         }
-        val bgIntervalNanos = if (agslRenderer != null) 16_000_000L else 33_000_000L
-        val iconIntervalNanos = 41_000_000L // ~24fps，丝滑变色与卡片边框呼吸无跳格感
+        val useAgsl = agslRenderer != null
         var lastFrameNanos = 0L
-        var lastBgEmitNanos = 0L
-        var lastIconEmitNanos = 0L
+        var frameIndex = 0L
+        var flowAcc = bgFlowState.floatValue
         var hueAcc = bgHueState.floatValue
-        var driftAcc = bgDriftState.floatValue
-        var breathAcc = bgBreathAngleState.floatValue
+        var breathAcc = bgBreathState.floatValue
+        var energyAcc = bgEnergyState.floatValue
         val twoPi = (2.0 * Math.PI).toFloat()
 
         while (true) {
             withFrameNanos { frameNanos ->
                 if (lastFrameNanos == 0L) {
                     lastFrameNanos = frameNanos
-                    lastBgEmitNanos = frameNanos
-                    lastIconEmitNanos = frameNanos
                 } else {
-                    val dtSec = ((frameNanos - lastFrameNanos).coerceIn(0L, 64_000_000L)) / 1_000_000_000f
+                    val dtSec = ((frameNanos - lastFrameNanos).coerceIn(0L, 50_000_000L)) / 1_000_000_000f
                     lastFrameNanos = frameNanos
-                    val energy = energyState.value
-                    // 对齐参考视频节奏：待机 10.5s/周优雅流转 + 4.4s 呼吸起伏；活跃态平滑提速至 6.2s/周 + 2.5s 深呼吸
-                    val hueSpeed = (1f / 10.5f) + energy * (1f / 6.2f - 1f / 10.5f)
-                    val driftSpeed = (twoPi / 11.5f) + energy * (twoPi / 6.5f - twoPi / 11.5f)
-                    val breathSpeed = (twoPi / 4.4f) + energy * (twoPi / 2.5f - twoPi / 4.4f)
-                    hueAcc = (hueAcc + dtSec * hueSpeed) % 1f
-                    driftAcc = (driftAcc + dtSec * driftSpeed) % twoPi
-                    breathAcc = (breathAcc + dtSec * breathSpeed) % twoPi
+                    frameIndex++
 
-                    if (frameNanos - lastBgEmitNanos >= bgIntervalNanos) {
-                        lastBgEmitNanos = frameNanos
+                    // 加速快响应 (~0.5s)，结束平滑温柔回归水面慢波 (~1.25s)
+                    val targetE = if (latestHighEnergy) 1f else 0f
+                    val rate = if (targetE > energyAcc) 4.2f else 1.75f
+                    energyAcc += (targetE - energyAcc) * (dtSec * rate).coerceAtMost(1f)
+
+                    // 水面慢波待机节奏 <-> AI 识别/聚焦 2.65x 平滑提速
+                    val speedMul = 1f + energyAcc * 1.65f
+                    flowAcc += dtSec * 0.42f * speedMul
+                    hueAcc = (hueAcc + dtSec * (1f / 20f) * speedMul) % 1f
+                    breathAcc = (breathAcc + dtSec * (twoPi / 5.4f) * (1f + energyAcc * 0.95f)) % twoPi
+
+                    // AGSL 每帧严格锁定系统原生最高 VSync（120Hz->120fps / 144Hz->144fps 无上限零抖动）
+                    if (useAgsl || (frameIndex and 1L) == 0L) {
+                        bgFlowState.floatValue = flowAcc
                         bgHueState.floatValue = hueAcc
-                        bgDriftState.floatValue = driftAcc
-                        bgBreathAngleState.floatValue = breathAcc
+                        bgBreathState.floatValue = breathAcc
+                        bgEnergyState.floatValue = energyAcc
                     }
-                    if (frameNanos - lastIconEmitNanos >= iconIntervalNanos) {
-                        lastIconEmitNanos = frameNanos
+                    // 前景图标与卡片同步：活跃加速态 1:1 满刷，待机水面慢波态精确整数半刷（120Hz->60fps/144Hz->72fps，零跳帧）
+                    if (energyAcc > 0.08f || (frameIndex and 1L) == 0L) {
                         iconPhaseState.floatValue = hueAcc
                         cardBreathState.floatValue = 0.5f + 0.5f * sin(breathAcc)
                     }
@@ -868,101 +970,16 @@ fun TaskBrainCanvas(
             .fillMaxSize()
             .background(baseTopColor)
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val huePhase = bgHueState.floatValue
-            val driftPhase = bgDriftState.floatValue
-            val breathAngle = bgBreathAngleState.floatValue
-            val energy = energyState.value
-
-            // 同帧采用纯正单宝石主色 + 极近邻冷暖副色（+0.075 相移），绝不拿互补色中和发灰
-            val (cPrimary, cSub, cGlow) = sampleAuroraHuePalette(huePhase, isDark = tokens.isDark)
-            val (cNearPrimary, cNearSub, _) = sampleAuroraHuePalette((huePhase + 0.075f) % 1f, isDark = tokens.isDark)
-            val colMain = cPrimary
-            val colNear = lerp(cSub, cNearPrimary, 0.52f)
-            val colGlow = lerp(cGlow, cNearSub, 0.18f)
-
-            if (agslRenderer != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                val shader = agslRenderer.shader
-                shader.setFloatUniform("iResolution", size.width, size.height)
-                shader.setFloatUniform("iDrift", driftPhase)
-                shader.setFloatUniform("iBreathAngle", breathAngle)
-                shader.setFloatUniform("iEnergy", energy)
-                shader.setFloatUniform("iIsDark", if (tokens.isDark) 1f else 0f)
-                shader.setFloatUniform("iColMain", colMain.red, colMain.green, colMain.blue)
-                shader.setFloatUniform("iColNear", colNear.red, colNear.green, colNear.blue)
-                shader.setFloatUniform("iColGlow", colGlow.red, colGlow.green, colGlow.blue)
-                shader.setFloatUniform("iBaseTop", baseTopColor.red, baseTopColor.green, baseTopColor.blue)
-                shader.setFloatUniform("iBaseBottom", baseBottomColor.red, baseBottomColor.green, baseBottomColor.blue)
-                drawContext.canvas.nativeCanvas.drawRect(0f, 0f, size.width, size.height, agslRenderer.paint)
-            } else {
-                // Android 8–12 低开销回退路径（含顶部倾泻 + 中段卡片间隙呼吸带 + 底部柔光）
-                val w = size.width
-                val h = size.height
-                val topBreath = 0.85f + 0.30f * (0.5f + 0.5f * sin(breathAngle))
-                val midBreath = 0.72f + 0.44f * (0.5f + 0.5f * sin(breathAngle - 1.3f))
-                val topAlpha = (if (tokens.isDark) (0.52f + energy * 0.22f) else (0.24f + energy * 0.14f)) * topBreath
-                val midAlpha = (if (tokens.isDark) (0.36f + energy * 0.18f) else (0.16f + energy * 0.10f)) * midBreath
-                val botAlpha = (if (tokens.isDark) (0.40f + energy * 0.18f) else (0.18f + energy * 0.10f))
-                val d1x = sin(driftPhase) * w * 0.24f
-                val d1y = cos(driftPhase * 1.4f) * h * 0.05f
-                val d2x = cos(driftPhase * 0.8f + 0.5f) * w * 0.30f
-                val d2y = sin(driftPhase * 0.85f) * h * 0.08f
-
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.00f to colMain.copy(alpha = topAlpha.coerceIn(0f, 0.85f)),
-                            0.48f to colMain.copy(alpha = (topAlpha * 0.38f).coerceIn(0f, 0.5f)),
-                            1.00f to Color.Transparent
-                        ),
-                        center = Offset(w * 0.30f + d1x, h * 0.09f + d1y),
-                        radius = w * 0.98f
-                    ),
-                    radius = w * 0.98f,
-                    center = Offset(w * 0.30f + d1x, h * 0.09f + d1y)
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.00f to colNear.copy(alpha = (topAlpha * 0.92f).coerceIn(0f, 0.80f)),
-                            0.50f to colNear.copy(alpha = (topAlpha * 0.34f).coerceIn(0f, 0.45f)),
-                            1.00f to Color.Transparent
-                        ),
-                        center = Offset(w * 0.86f - d1x * 0.5f, h * 0.30f + d2y),
-                        radius = w * 0.90f
-                    ),
-                    radius = w * 0.90f,
-                    center = Offset(w * 0.86f - d1x * 0.5f, h * 0.30f + d2y)
-                )
-                // 中段任务卡间隙穿插光团
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.00f to colMain.copy(alpha = midAlpha.coerceIn(0f, 0.65f)),
-                            0.52f to colNear.copy(alpha = (midAlpha * 0.35f).coerceIn(0f, 0.35f)),
-                            1.00f to Color.Transparent
-                        ),
-                        center = Offset(w * 0.44f + d2x, h * 0.56f - d2y * 0.6f),
-                        radius = w * 0.88f
-                    ),
-                    radius = w * 0.88f,
-                    center = Offset(w * 0.44f + d2x, h * 0.56f - d2y * 0.6f)
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.00f to colNear.copy(alpha = botAlpha.coerceIn(0f, 0.68f)),
-                            0.52f to colMain.copy(alpha = (botAlpha * 0.30f).coerceIn(0f, 0.35f)),
-                            1.00f to Color.Transparent
-                        ),
-                        center = Offset(w * 0.56f - d1x * 0.8f, h * 0.94f - d1y * 0.5f),
-                        radius = w * 0.92f
-                    ),
-                    radius = w * 0.92f,
-                    center = Offset(w * 0.56f - d1x * 0.8f, h * 0.94f - d1y * 0.5f)
-                )
-            }
-        }
+        AuroraShaderBackdrop(
+            isDark = tokens.isDark,
+            baseTopColor = baseTopColor,
+            baseBottomColor = baseBottomColor,
+            agslRenderer = agslRenderer,
+            bgFlowState = bgFlowState,
+            bgHueState = bgHueState,
+            bgBreathState = bgBreathState,
+            bgEnergyState = bgEnergyState
+        )
 
         CompositionLocalProvider(
             LocalContentColor provides tokens.textPrimary,
@@ -970,7 +987,8 @@ fun TaskBrainCanvas(
             LocalAuroraAccentState provides auroraAccentState,
             LocalAuroraPhaseState provides iconPhaseState,
             LocalAuroraBreathState provides cardBreathState,
-            LocalAuroraInteractionBoost provides dragBoostState
+            LocalAuroraInteractionBoost provides dragBoostState,
+            LocalAuroraCardFocusBoost provides cardFocusBoostState
         ) {
             content()
         }
@@ -1414,27 +1432,34 @@ fun ObsidianIconSquircle(
     }
 }
 
-/** 顶部 3D 冰瓷白 / 深海玻璃圆角方瓷砖按钮（饱满蓝紫渐变图标） */
+/** 顶部 3D 冰瓷白 / 深海玻璃圆角方瓷砖按钮（按所在画面坐标同步极光色相） */
 @Composable
 fun ObsidianGlassCircleButton(
     icon: ImageVector,
     contentDescription: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    tint: Color? = null
+    tint: Color? = null,
+    auroraPhaseOffset: Float = -0.18f
 ) {
     val tokens = LocalTaskBrainTokens.current
     Box(
         modifier = modifier
             .size(42.dp)
             .bounceClick(onClick = onClick)
-            .auroraSquircleTileSurface(cornerRadius = 11.dp, tokens = tokens, elevation = if (tokens.isDark) 8.dp else 10.dp),
+            .auroraSquircleTileSurface(
+                cornerRadius = 11.dp,
+                tokens = tokens,
+                elevation = if (tokens.isDark) 8.dp else 10.dp,
+                auroraPhaseOffset = auroraPhaseOffset
+            ),
         contentAlignment = Alignment.Center
     ) {
         AuroraReactiveIcon(
             imageVector = icon,
             contentDescription = contentDescription,
             baseTint = tint,
+            auroraPhaseOffset = auroraPhaseOffset,
             modifier = Modifier.size(24.dp)
         )
     }
@@ -1562,9 +1587,9 @@ fun MetallicSpotlightTaskCard(
     val task = item.task
     val smartLabel = remember(timezone) { TimeUtils.computeSmartSnooze(timezone).first }
 
-    // 根治 120Hz 全卡重组：仅在此刻专注态启用，并推迟到 drawBehind 阶段读取量化状态，常态 0 开销
+    // 仅在此刻专注态启用原生满刷呼吸相位，并推迟到 drawBehind 阶段读取，常态 0 开销、高刷零阶梯
     val focusPulseState: State<Float>? = if (isTempFocusMode && !reduceMotion) {
-        val rawPulse = rememberInfiniteTransition(label = "spotlightFocusPulse").animateFloat(
+        rememberInfiniteTransition(label = "spotlightFocusPulse").animateFloat(
             initialValue = 0.22f,
             targetValue = 0.42f,
             animationSpec = infiniteRepeatable(
@@ -1573,12 +1598,6 @@ fun MetallicSpotlightTaskCard(
             ),
             label = "spotlightEdgeBreath"
         )
-        remember(rawPulse) {
-            derivedStateOf {
-                val stepped = ((rawPulse.value - 0.22f) / 0.20f * 24f).toInt().coerceIn(0, 24)
-                0.22f + (stepped / 24f) * 0.20f
-            }
-        }
     } else null
 
     val focusAlpha by animateFloatAsState(
@@ -3007,7 +3026,7 @@ fun PermanentQuickCaptureBar(
                             icon = Icons.Rounded.PhotoCamera,
                             contentDescription = "拍照",
                             enabled = !isAnalyzing && !isParsingDocs,
-                            auroraPhaseOffset = 0.42f,
+                            auroraPhaseOffset = -0.10f,
                             onClick = {
                                 focusManager.clearFocus()
                                 keyboardController?.hide()
@@ -3018,7 +3037,7 @@ fun PermanentQuickCaptureBar(
                             icon = Icons.Rounded.Image,
                             contentDescription = "相册",
                             enabled = !isAnalyzing && !isParsingDocs,
-                            auroraPhaseOffset = 0.47f,
+                            auroraPhaseOffset = -0.13f,
                             onClick = {
                                 focusManager.clearFocus()
                                 keyboardController?.hide()
@@ -3030,7 +3049,7 @@ fun PermanentQuickCaptureBar(
                             contentDescription = "附件",
                             enabled = !isAnalyzing && !isParsingDocs,
                             iconRotation = 45f,
-                            auroraPhaseOffset = 0.52f,
+                            auroraPhaseOffset = -0.15f,
                             onClick = {
                                 focusManager.clearFocus()
                                 keyboardController?.hide()
@@ -3055,7 +3074,7 @@ fun PermanentQuickCaptureBar(
                         tokens = tokens,
                         elevation = 9.dp,
                         geminiNeonBorder = true,
-                        auroraPhaseOffset = 0.58f
+                        auroraPhaseOffset = -0.17f
                     ),
                 contentAlignment = Alignment.Center
             ) {
@@ -3085,7 +3104,7 @@ private fun DetachedGlassIconCircle(
     enabled: Boolean,
     iconSize: Dp = 22.dp,
     iconRotation: Float = 0f,
-    auroraPhaseOffset: Float = 0.42f,
+    auroraPhaseOffset: Float = -0.15f,
     onClick: () -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current

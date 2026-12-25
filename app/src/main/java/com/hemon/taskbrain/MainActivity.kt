@@ -168,6 +168,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestHighestSupportedRefreshRate()
 
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.auto(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
@@ -746,6 +747,43 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 )
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        requestHighestSupportedRefreshRate()
+    }
+
+    /**
+     * 自动探测并向系统请求当前物理分辨率下最高刷新率模式（120Hz / 144Hz / 未来更高刷自适应，不硬编码）：
+     * 突破 MagicOS / LTPO 对非白名单自签名 App 默认锁 60Hz 的限制，保证全链路满刷丝滑。
+     */
+    private fun requestHighestSupportedRefreshRate() {
+        runCatching {
+            val activeDisplay = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                display
+            } else {
+                @Suppress("DEPRECATION")
+                windowManager.defaultDisplay
+            } ?: return
+            val currentMode = activeDisplay.mode
+            val bestMode = activeDisplay.supportedModes
+                .filter {
+                    it.physicalWidth == currentMode.physicalWidth &&
+                        it.physicalHeight == currentMode.physicalHeight
+                }
+                .maxByOrNull { it.refreshRate } ?: return
+            if (bestMode.refreshRate > 60.5f) {
+                val params = window.attributes
+                if (params.preferredDisplayModeId != bestMode.modeId ||
+                    params.preferredRefreshRate != bestMode.refreshRate
+                ) {
+                    params.preferredDisplayModeId = bestMode.modeId
+                    params.preferredRefreshRate = bestMode.refreshRate
+                    window.attributes = params
+                }
             }
         }
     }
