@@ -1879,13 +1879,17 @@ fun MetallicSpotlightTaskCard(
                                         swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = 500f))
                                     }
                                 },
-                                onHorizontalDrag = { _, dragAmount ->
+                                onHorizontalDrag = { change, dragAmount ->
                                     if (!isSwipingDone) {
-                                        rawDragX = if (canLeftSwipe) {
+                                        val nextRaw = if (canLeftSwipe) {
                                             rawDragX + dragAmount
                                         } else {
                                             (rawDragX + dragAmount).coerceAtLeast(0f)
                                         }
+                                        if (canLeftSwipe || nextRaw > 0f || rawDragX > 0f) {
+                                            change.consume()
+                                        }
+                                        rawDragX = nextRaw
                                         val absRaw = kotlin.math.abs(rawDragX)
                                         if (absRaw > 20f) {
                                             val sign = if (rawDragX >= 0f) 1f else -1f
@@ -2619,13 +2623,17 @@ fun CustomizableTaskTicketCard(
                                 },
                                 onHorizontalDrag = { change, dragAmount ->
                                     velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                    rawDragX = if (isTodo && !canTodoLeftSwipe) {
+                                    val nextRaw = if (isTodo && !canTodoLeftSwipe) {
                                         (rawDragX + dragAmount).coerceAtLeast(0f)
                                     } else {
                                         rawDragX + dragAmount
                                     }
-                                    if (kotlin.math.abs(rawDragX) > deadZonePx) {
+                                    // 仅在卡片自身承接的滑动方向上消费事件，避免与外层空白区左右滑切页冲突
+                                    if (isDone || canTodoLeftSwipe || nextRaw > 0f || rawDragX > 0f) {
                                         change.consume()
+                                    }
+                                    rawDragX = nextRaw
+                                    if (kotlin.math.abs(rawDragX) > deadZonePx) {
                                         val absRaw = kotlin.math.abs(rawDragX)
                                         val sign = if (rawDragX >= 0f) 1f else -1f
                                         // 阈值内 1:1 跟手，越界后渐进橡皮筋阻尼（无硬撞墙感）

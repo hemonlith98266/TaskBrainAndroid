@@ -1012,7 +1012,11 @@ private fun ListSectionContent(
         Modifier.pointerInput(selectedTab, tabSwipeThresholdPx) {
             detectHorizontalDragGestures(
                 onDragStart = { tabSwipeAccum = 0f },
-                onHorizontalDrag = { _, dragAmount -> tabSwipeAccum += dragAmount },
+                onHorizontalDrag = { change, dragAmount ->
+                    if (!change.isConsumed) {
+                        tabSwipeAccum += dragAmount
+                    }
+                },
                 onDragEnd = {
                     val tabs = FocusTab.entries
                     val curIdx = selectedTab.ordinal
@@ -1035,7 +1039,11 @@ private fun ListSectionContent(
     var stackByTagInAll by remember { mutableStateOf(false) }
     var expandedStackTags by remember { mutableStateOf<Set<String>>(emptySet()) }
 
-    Column(modifier = modifier.fillMaxSize()) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            .then(tabSwipeModifier)
+    ) {
         // 精简顶部工具区（救场胶囊 + 排序/堆叠/标签/新增）；「今日/全部/已完」下沉至底部拇指区
         Column(
             modifier = Modifier
@@ -1230,7 +1238,8 @@ private fun ListSectionContent(
                             .zIndex(if (tabActive) 1f else 0f)
                             .graphicsLayer {
                                 alpha = tabAlphaState.value
-                                translationX = if (reduceMotion) 0f else tabOffsetState.value * tabSlidePx
+                                val dragHint = if (tabActive) tabCapsuleHintX * 0.85f else 0f
+                                translationX = if (reduceMotion) 0f else (tabOffsetState.value * tabSlidePx + dragHint)
                             }
                             .drawWithContent {
                                 if (tabAlphaState.value > 0.001f) drawContent()
@@ -1248,7 +1257,6 @@ private fun ListSectionContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .graphicsLayer { translationX = tabCapsuleHintX }
-                    .then(tabSwipeModifier)
                     .padding(horizontal = 16.dp, vertical = 4.dp)
                     .liquidGlassSurface(cornerRadius = 999.dp, tokens = tokens, elevation = if (tokens.isDark) 6.dp else 7.dp)
                     .padding(horizontal = 5.dp, vertical = 4.dp),
