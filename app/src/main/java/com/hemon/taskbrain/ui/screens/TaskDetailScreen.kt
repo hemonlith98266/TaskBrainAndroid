@@ -285,12 +285,13 @@ fun TaskDetailScreen(
                                 .auroraSquircleTileSurface(
                                     cornerRadius = 11.dp,
                                     tokens = tokens,
-                                    elevation = if (tokens.isDark) 8.dp else 10.dp,
-                                    geminiNeonBorder = true
+                                    elevation = 0.dp,
+                                    transparentGlass = true,
+                                    auroraPhaseOffset = -0.08f
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
-                            GeminiFourPointStarIcon(size = 24.dp)
+                            GeminiFourPointStarIcon(size = 24.dp, auroraPhaseOffset = -0.08f)
                         }
                     }
                     ObsidianGlassCircleButton(

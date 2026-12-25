@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="app/src/main/res/drawable-nodpi/ic_launcher_whale_fg.png" width="112" alt="叮咚记图标" />
+<img src="app/src/main/res/drawable-nodpi/ic_launcher_catgirl_fg.png" width="112" alt="叮咚记图标" />
 
 # 叮咚记（TaskBrain）
 
