@@ -516,7 +516,6 @@ fun FocusScreen(
                             onMarkDone(id)
                         },
                         onExecuteCustomAction = onExecuteCustomAction,
-                        onTodayLeftSwipe = onTodayLeftSwipe,
                         onToggleSubStep = onToggleSubStep,
                         onActivateTempFocus = { id, mins ->
                             focusedTaskId = null
@@ -587,6 +586,7 @@ fun FocusScreen(
                         onMarkDone(id)
                     },
                     onExecuteCustomAction = onExecuteCustomAction,
+                    onTodayLeftSwipe = onTodayLeftSwipe,
                     onToggleSubStep = onToggleSubStep,
                     onActivateTempFocus = { id, mins ->
                         focusedTaskId = null
