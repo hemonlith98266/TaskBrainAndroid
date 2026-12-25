@@ -316,45 +316,48 @@ private val AuroraIconLightStops = listOf(
     Triple(Color(0xFF7C3AED), Color(0xFFDB2777), Color(0xFF2563EB))  // 紫罗兰 → 玫红 → 宝石蓝
 )
 
-/**
- * 完整极光色相无缝循环（深色：深钴蓝 → 幽祖母绿 → 暗鎏金 → 深绯紫；浅色：纯净柔彩四段）
- */
-fun sampleAuroraHuePalette(phase: Float, isDark: Boolean = true): Triple<Color, Color, Color> {
-    val stops = if (isDark) AuroraHueStops else AuroraLightCanvasStops
-    val n = stops.size
-    val p = ((phase % 1f) + 1f) % 1f
-    val scaled = p * n
-    val idx = scaled.toInt().coerceIn(0, n - 1)
-    val next = (idx + 1) % n
-    val rawFrac = scaled - idx
-    val frac = rawFrac * rawFrac * (3f - 2f * rawFrac)
-    val a = stops[idx]
-    val b = stops[next]
-    return Triple(
-        androidx.compose.ui.graphics.lerp(a.first, b.first, frac),
-        androidx.compose.ui.graphics.lerp(a.second, b.second, frac),
-        androidx.compose.ui.graphics.lerp(a.third, b.third, frac)
+private fun blendFourCyclicColors(c0: Color, c1: Color, c2: Color, c3: Color, phase: Float): Color {
+    // 与 AGSL 完全同源的三次余弦软瓣恒等式（w0+w1+w2+w3 ≡ 1.25），C∞ 无穷阶光滑、4 色交界绝不刹停卡顿
+    val a = (phase * 6.283185307179586).toDouble()
+    val ca = kotlin.math.cos(a).toFloat()
+    val sa = kotlin.math.sin(a).toFloat()
+    val u0 = 0.5f + 0.5f * ca
+    val u1 = 0.5f + 0.5f * sa
+    val u2 = 0.5f - 0.5f * ca
+    val u3 = 0.5f - 0.5f * sa
+    val w0 = u0 * u0 * u0 * 0.8f
+    val w1 = u1 * u1 * u1 * 0.8f
+    val w2 = u2 * u2 * u2 * 0.8f
+    val w3 = u3 * u3 * u3 * 0.8f
+    return Color(
+        red = (c0.red * w0 + c1.red * w1 + c2.red * w2 + c3.red * w3).coerceIn(0f, 1f),
+        green = (c0.green * w0 + c1.green * w1 + c2.green * w2 + c3.green * w3).coerceIn(0f, 1f),
+        blue = (c0.blue * w0 + c1.blue * w1 + c2.blue * w2 + c3.blue * w3).coerceIn(0f, 1f),
+        alpha = 1f
     )
 }
 
 /**
- * 采样与当前极光相位同步的 3 色宝石渐变（仅在绘制阶段调用，零重组，smoothstep 与 AGSL 1:1 同源）
+ * 完整极光色相无穷阶光滑循环（深色：深钴蓝 → 翡翠绿 → 鎏金琥珀 → 玫瑰绯紫；浅色：纯净柔彩四段）
+ */
+fun sampleAuroraHuePalette(phase: Float, isDark: Boolean = true): Triple<Color, Color, Color> {
+    val stops = if (isDark) AuroraHueStops else AuroraLightCanvasStops
+    return Triple(
+        blendFourCyclicColors(stops[0].first, stops[1].first, stops[2].first, stops[3].first, phase),
+        blendFourCyclicColors(stops[0].second, stops[1].second, stops[2].second, stops[3].second, phase),
+        blendFourCyclicColors(stops[0].third, stops[1].third, stops[2].third, stops[3].third, phase)
+    )
+}
+
+/**
+ * 采样与当前极光相位同步的 3 色宝石渐变（仅在绘制阶段调用，零重组，与 AGSL 三次余弦光谱 1:1 同源）
  */
 fun sampleAuroraIconGradient(phase: Float, isDark: Boolean): List<Color> {
     val stops = if (isDark) AuroraIconDarkStops else AuroraIconLightStops
-    val n = stops.size
-    val p = ((phase % 1f) + 1f) % 1f
-    val scaled = p * n
-    val idx = scaled.toInt().coerceIn(0, n - 1)
-    val next = (idx + 1) % n
-    val rawFrac = scaled - idx
-    val frac = rawFrac * rawFrac * (3f - 2f * rawFrac)
-    val a = stops[idx]
-    val b = stops[next]
     return listOf(
-        androidx.compose.ui.graphics.lerp(a.first, b.first, frac),
-        androidx.compose.ui.graphics.lerp(a.second, b.second, frac),
-        androidx.compose.ui.graphics.lerp(a.third, b.third, frac)
+        blendFourCyclicColors(stops[0].first, stops[1].first, stops[2].first, stops[3].first, phase),
+        blendFourCyclicColors(stops[0].second, stops[1].second, stops[2].second, stops[3].second, phase),
+        blendFourCyclicColors(stops[0].third, stops[1].third, stops[2].third, stops[3].third, phase)
     )
 }
 
