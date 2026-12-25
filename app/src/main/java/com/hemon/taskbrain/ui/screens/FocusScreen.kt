@@ -131,6 +131,7 @@ import com.hemon.taskbrain.ui.components.AuroraReactiveIcon
 import com.hemon.taskbrain.ui.components.CustomizableTaskTicketCard
 import com.hemon.taskbrain.ui.components.MetallicSpotlightTaskCard
 import com.hemon.taskbrain.ui.components.ObsidianCard
+import com.hemon.taskbrain.ui.components.ObsidianDateTimeDropdownField
 import com.hemon.taskbrain.ui.components.ObsidianGlassCircleButton
 import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
 import com.hemon.taskbrain.ui.components.ObsidianTextField
@@ -2523,6 +2524,7 @@ private fun QuickPickTimeDialog(
     var timeText by remember(currentMillis) {
         mutableStateOf(TimeUtils.formatDateTime(currentMillis, timezone))
     }
+    var pickerExpanded by remember { mutableStateOf(false) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2531,7 +2533,17 @@ private fun QuickPickTimeDialog(
         title = { Text("快速改期 · $taskTitle", color = tokens.textPrimary, style = MaterialTheme.typography.titleMedium) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                ObsidianTextField(timeText, { timeText = it }, "提醒时间 (YYYY-MM-DD HH:mm)", Modifier.fillMaxWidth())
+                ObsidianDateTimeDropdownField(
+                    label = "提醒时间",
+                    value = timeText,
+                    placeholder = "点击选择提醒日期与时间",
+                    timezone = timezone,
+                    expanded = pickerExpanded,
+                    allowClear = false,
+                    onToggleExpand = { pickerExpanded = !pickerExpanded },
+                    onSelectDateTime = { timeText = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     item {
                         BorderlessFilterItem("+30m", true, {

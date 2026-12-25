@@ -88,6 +88,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.hemon.taskbrain.data.local.RecurrenceRule
 import com.hemon.taskbrain.ui.components.ObsidianCard
+import com.hemon.taskbrain.ui.components.ObsidianDateTimeDropdownField
 import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
 import com.hemon.taskbrain.ui.components.TaskBrainMotion
 import com.hemon.taskbrain.ui.components.bounceClick
@@ -124,6 +125,7 @@ fun ManualTaskSheet(
     var remindTime by remember { mutableStateOf(defaultRemind) }
     var selectedQuickTime by remember { mutableStateOf<String?>(null) }
     var dueTime by remember { mutableStateOf("") }
+    var expandedTimePicker by remember { mutableStateOf<String?>(null) }
     var tagsText by remember { mutableStateOf("") }
     var recurrence by remember { mutableStateOf(RecurrenceRule.NONE) }
     var setAsTopPriority by remember { mutableStateOf(false) }
@@ -424,20 +426,21 @@ fun ManualTaskSheet(
                     contentPadding = PaddingValues(14.dp)
                 ) {
                     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        SheetFormField(
+                        ObsidianDateTimeDropdownField(
+                            label = "提醒时间",
                             value = remindTime,
-                            onValueChange = {
+                            placeholder = "点击选择提醒日期与时间",
+                            timezone = timezone,
+                            expanded = expandedTimePicker == "remind",
+                            allowClear = false,
+                            onToggleExpand = {
+                                expandedTimePicker = if (expandedTimePicker == "remind") null else "remind"
+                            },
+                            onSelectDateTime = {
                                 remindTime = it
                                 selectedQuickTime = null
                             },
-                            label = "提醒时间",
-                            placeholder = "YYYY-MM-DD HH:mm",
-                            leadingIcon = Icons.Default.Schedule,
-                            textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                fontFeatureSettings = "tnum",
-                                fontWeight = FontWeight.Medium,
-                                color = tokens.textPrimary
-                            )
+                            modifier = Modifier.fillMaxWidth()
                         )
 
                         // 快捷时间胶囊组
@@ -603,15 +606,18 @@ fun ManualTaskSheet(
                                         }
                                     }
                                 }
-                                SheetFormField(
+                                ObsidianDateTimeDropdownField(
+                                    label = "硬截止时间（选填）",
                                     value = dueTime,
-                                    onValueChange = { dueTime = it },
-                                    label = "硬截止时间",
-                                    placeholder = "YYYY-MM-DD HH:mm（选填）",
-                                    textStyle = MaterialTheme.typography.bodyMedium.copy(
-                                        fontFeatureSettings = "tnum",
-                                        color = tokens.textPrimary
-                                    )
+                                    placeholder = "点击选择硬截止日期与时间",
+                                    timezone = timezone,
+                                    expanded = expandedTimePicker == "due",
+                                    allowClear = true,
+                                    onToggleExpand = {
+                                        expandedTimePicker = if (expandedTimePicker == "due") null else "due"
+                                    },
+                                    onSelectDateTime = { dueTime = it },
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                                 SheetFormField(
                                     value = notes,

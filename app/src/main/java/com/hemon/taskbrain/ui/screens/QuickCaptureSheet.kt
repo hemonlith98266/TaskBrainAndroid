@@ -52,6 +52,7 @@ import com.hemon.taskbrain.ai.AiTaskDraft
 import com.hemon.taskbrain.ai.BatchPreviewItem
 import com.hemon.taskbrain.data.local.RecurrenceRule
 import com.hemon.taskbrain.data.local.TaskEntity
+import com.hemon.taskbrain.ui.components.ObsidianDateTimeDropdownField
 import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
 import com.hemon.taskbrain.ui.components.ObsidianTextField
 import com.hemon.taskbrain.ui.components.bounceClick
@@ -59,6 +60,7 @@ import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
 import com.hemon.taskbrain.ui.components.PrismaticPullToScoreBadge
 import com.hemon.taskbrain.ui.components.samplePrioritySpectrum
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
+import java.time.ZoneId
 
 /**
  * AI 批量预览勾选抽屉（集成 Gemini 流光磁吸手拉调分 + 左侧存根色温实时联动）
@@ -351,6 +353,8 @@ private fun SingleDraftEditDialog(
     var tagsText by remember(draft) { mutableStateOf(draft.tags.joinToString(", ")) }
     var notes by remember(draft) { mutableStateOf(draft.notes) }
     var stepsText by remember(draft) { mutableStateOf(draft.subSteps.joinToString("\n")) }
+    var expandedTimePicker by remember(draft) { mutableStateOf<String?>(null) }
+    val localTimezone = remember { ZoneId.systemDefault().id }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -366,8 +370,32 @@ private fun SingleDraftEditDialog(
             ) {
                 ObsidianTextField(title, { title = it }, "锁屏短标题", Modifier.fillMaxWidth())
                 ObsidianTextField(nextAction, { nextAction = it }, "首行可执行动作", Modifier.fillMaxWidth())
-                ObsidianTextField(remindTime, { remindTime = it }, "提醒时间 (YYYY-MM-DD HH:mm)", Modifier.fillMaxWidth())
-                ObsidianTextField(dueTime, { dueTime = it }, "硬截止时间（可选）", Modifier.fillMaxWidth())
+                ObsidianDateTimeDropdownField(
+                    label = "提醒时间",
+                    value = remindTime,
+                    placeholder = "点击选择提醒日期与时间",
+                    timezone = localTimezone,
+                    expanded = expandedTimePicker == "remind",
+                    allowClear = false,
+                    onToggleExpand = {
+                        expandedTimePicker = if (expandedTimePicker == "remind") null else "remind"
+                    },
+                    onSelectDateTime = { remindTime = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
+                ObsidianDateTimeDropdownField(
+                    label = "硬截止时间（可选）",
+                    value = dueTime,
+                    placeholder = "点击选择硬截止日期与时间",
+                    timezone = localTimezone,
+                    expanded = expandedTimePicker == "due",
+                    allowClear = true,
+                    onToggleExpand = {
+                        expandedTimePicker = if (expandedTimePicker == "due") null else "due"
+                    },
+                    onSelectDateTime = { dueTime = it },
+                    modifier = Modifier.fillMaxWidth()
+                )
                 ObsidianTextField(tagsText, { tagsText = it }, "标签（逗号分隔）", Modifier.fillMaxWidth())
                 ObsidianTextField(
                     value = stepsText,
