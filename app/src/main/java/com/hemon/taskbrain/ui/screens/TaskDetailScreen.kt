@@ -354,7 +354,7 @@ fun TaskDetailScreen(
         }
     }
 
-    val latestFlush by rememberUpdatedState(::flushPendingTextEdits)
+    val latestFlush by rememberUpdatedState<() -> Unit>({ flushPendingTextEdits() })
     DisposableEffect(task.id) {
         onDispose { latestFlush() }
     }
