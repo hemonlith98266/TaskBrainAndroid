@@ -1,5 +1,7 @@
 package com.hemon.taskbrain.ui.components
 
+import android.Manifest
+import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.graphics.Paint as AndroidPaint
 import android.graphics.RuntimeShader
@@ -7,8 +9,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.SystemClock
 import android.view.HapticFeedbackConstants
+import android.widget.Toast
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
@@ -69,9 +75,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -140,6 +149,7 @@ import androidx.compose.material3.TextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -205,6 +215,7 @@ import com.hemon.taskbrain.ui.theme.TaskBrainTokens
 import com.hemon.taskbrain.ui.theme.weightShortLabel
 import com.hemon.taskbrain.util.AttachedDocument
 import com.hemon.taskbrain.util.TimeUtils
+import com.hemon.taskbrain.util.VoiceRecorder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
@@ -3115,12 +3126,14 @@ fun PermanentQuickCaptureBar(
     attachedDocs: List<AttachedDocument>,
     isParsingDocs: Boolean,
     isAnalyzing: Boolean,
+    isTranscribingVoice: Boolean = false,
     setAsTopPriority: Boolean,
     defaultTempFocusMinutes: Int,
     placeholder: String,
     onTextChange: (String) -> Unit,
     onToggleTopPriority: () -> Unit,
     onRequestVoice: () -> Unit,
+    onVoiceAudioRecorded: (java.io.File) -> Unit = {},
     onRequestCamera: () -> Unit,
     onRequestGallery: () -> Unit,
     onRequestDocument: () -> Unit,
@@ -3182,10 +3195,37 @@ fun PermanentQuickCaptureBar(
             }
         }
 
-        // 单行分离式液态玻璃底栏：左侧输入胶囊 + 明确留白 + 4 枚独立圆形玻璃钮 + 最右独立 Gemini 四色四角星发送钮
+        // 单行分离式液态玻璃底栏：左侧输入胶囊（单击打字 / 按住说话调 API 转文字）+ 右侧功能方砖 + 最右透明极光 AI 键
         val focusManager = LocalFocusManager.current
         val keyboardController = LocalSoftwareKeyboardController.current
+        val context = LocalContext.current
+        val barView = LocalView.current
+        val barDensity = LocalDensity.current
+        val voiceRecorder = remember(context) { VoiceRecorder(context.applicationContext) }
         var isInputFocused by remember { mutableStateOf(false) }
+        var isRecordingVoice by remember { mutableStateOf(false) }
+        var isCancelVoiceZone by remember { mutableStateOf(false) }
+        var voiceAmplitude by remember { mutableFloatStateOf(0f) }
+        val latestOnVoiceAudioRecorded by rememberUpdatedState(onVoiceAudioRecorded)
+        val latestIsInputFocused by rememberUpdatedState(isInputFocused)
+        val latestCanRecord by rememberUpdatedState(!isAnalyzing && !isTranscribingVoice)
+        val cancelSlidePx = remember(barDensity) { with(barDensity) { 52.dp.toPx() } }
+        val moveSlopPx = remember(barDensity) { with(barDensity) { 18.dp.toPx() } }
+
+        val micPermissionLauncher = rememberLauncherForActivityResult(
+            contract = ActivityResultContracts.RequestPermission()
+        ) { granted ->
+            if (granted) {
+                Toast.makeText(context, "麦克风已授权，按住底部输入框即可说话转文字", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(context, "需要麦克风权限才能按住说话", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        DisposableEffect(voiceRecorder) {
+            onDispose { voiceRecorder.cancel() }
+        }
+
         val isImeVisible = WindowInsets.isImeVisible
         var wasImeVisible by remember { mutableStateOf(false) }
 
@@ -3197,14 +3237,14 @@ fun PermanentQuickCaptureBar(
             wasImeVisible = isImeVisible
         }
 
-        val expandedInput = isInputFocused
+        val expandedInput = isInputFocused && !isRecordingVoice
 
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            // 1. 左侧烟熏液态玻璃输入胶囊（与右侧 40dp 瓷砖底栏严格等高对齐）
+            // 1. 左侧烟熏液态玻璃输入胶囊（单击打字；未聚焦时按住 240ms 自动录音、上滑取消、松手调 API 转文字）
             Row(
                 modifier = Modifier
                     .weight(1f)
@@ -3214,10 +3254,150 @@ fun PermanentQuickCaptureBar(
                         tokens = tokens,
                         elevation = if (tokens.isDark) 8.dp else 10.dp
                     )
+                    .then(
+                        if (isRecordingVoice) {
+                            Modifier.border(
+                                width = 1.dp,
+                                color = (if (isCancelVoiceZone) tokens.semanticUrgent else tokens.accentBlue).copy(alpha = 0.72f),
+                                shape = RoundedCornerShape(20.dp)
+                            )
+                        } else Modifier
+                    )
+                    .pointerInput(cancelSlidePx, moveSlopPx) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            if (latestIsInputFocused || !latestCanRecord) return@awaitEachGesture
+
+                            // 240ms 内抬起或明显滑动视为普通单击/滚动，放行给 BasicTextField 弹出键盘
+                            var releasedOrMoved = false
+                            this.withTimeoutOrNull(240L) {
+                                while (true) {
+                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!ch.pressed) {
+                                        releasedOrMoved = true
+                                        break
+                                    }
+                                    val dist = (ch.position - down.position).getDistance()
+                                    if (dist > moveSlopPx) {
+                                        releasedOrMoved = true
+                                        break
+                                    }
+                                }
+                            }
+                            if (releasedOrMoved) return@awaitEachGesture
+
+                            // 达到 240ms 长按阈值：校验麦克风权限并开始按住录音
+                            val hasMicPerm = ContextCompat.checkSelfPermission(
+                                context,
+                                Manifest.permission.RECORD_AUDIO
+                            ) == PackageManager.PERMISSION_GRANTED
+                            if (!hasMicPerm) {
+                                barView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                                return@awaitEachGesture
+                            }
+
+                            focusManager.clearFocus()
+                            keyboardController?.hide()
+                            val started = voiceRecorder.start { amp -> voiceAmplitude = amp }
+                            if (!started) {
+                                Toast.makeText(context, "麦克风启动失败，请检查录音权限", Toast.LENGTH_SHORT).show()
+                                return@awaitEachGesture
+                            }
+
+                            isRecordingVoice = true
+                            isCancelVoiceZone = false
+                            voiceAmplitude = 0.15f
+                            barView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+
+                            try {
+                                while (true) {
+                                    val ev = awaitPointerEvent(PointerEventPass.Initial)
+                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                                    ch.consume()
+                                    val dragUp = down.position.y - ch.position.y
+                                    val nowCancel = dragUp > cancelSlidePx
+                                    if (nowCancel != isCancelVoiceZone) {
+                                        isCancelVoiceZone = nowCancel
+                                        barView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    }
+                                    if (!ch.pressed) break
+                                }
+                            } finally {
+                                val cancelled = isCancelVoiceZone
+                                isRecordingVoice = false
+                                isCancelVoiceZone = false
+                                voiceAmplitude = 0f
+                                if (cancelled) {
+                                    voiceRecorder.cancel()
+                                } else {
+                                    val wav = voiceRecorder.stopAndBuildWav()
+                                    if (wav != null) {
+                                        barView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        latestOnVoiceAudioRecorded(wav)
+                                    } else {
+                                        Toast.makeText(context, "说话时间太短，已取消", Toast.LENGTH_SHORT).show()
+                                    }
+                                }
+                            }
+                        }
+                    }
                     .padding(horizontal = 14.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                if (isRecordingVoice) {
+                    val recTint = if (isCancelVoiceZone) tokens.semanticUrgent else tokens.accentBlue
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(2.5.dp)
+                        ) {
+                            val weights = listOf(0.55f, 0.85f, 1.0f, 0.78f, 0.50f)
+                            weights.forEach { w ->
+                                val barH = (5f + (voiceAmplitude.coerceIn(0.08f, 1f) * 13f * w)).dp
+                                Box(
+                                    modifier = Modifier
+                                        .width(2.5.dp)
+                                        .height(barH)
+                                        .clip(CircleShape)
+                                        .background(recTint)
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (isCancelVoiceZone) "松手取消录音" else "松手转文字 · 上滑取消",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = recTint,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                } else if (isTranscribingVoice) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 1.8.dp,
+                            color = tokens.accentBlue
+                        )
+                        Text(
+                            text = "语音转文字中...",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = tokens.textSecondary,
+                            maxLines = 1
+                        )
+                    }
+                } else {
                 Box(
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.CenterStart
@@ -3304,6 +3484,7 @@ fun PermanentQuickCaptureBar(
                             softWrap = false
                         )
                     }
+                }
                 }
             }
 

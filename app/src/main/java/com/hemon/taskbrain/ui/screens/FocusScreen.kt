@@ -3,6 +3,7 @@ package com.hemon.taskbrain.ui.screens
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
@@ -26,6 +27,7 @@ import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
@@ -33,11 +35,13 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -116,7 +120,11 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.material.icons.filled.DragHandle
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.unit.IntOffset
+import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.graphicsLayer
@@ -793,11 +801,23 @@ fun FocusScreen(
         }
 
         // 所有高频底部抽屉统一在当前窗口内渲染（零新 Dialog Window 冷启动掉帧）
+        val todoCountByTag = remember(allTodo) {
+            val map = LinkedHashMap<String, Int>()
+            allTodo.forEach { item ->
+                item.task.tagList.forEach { tag ->
+                    map[tag] = (map[tag] ?: 0) + 1
+                }
+            }
+            map
+        }
         TagManageSheet(
             visible = showTagSheet,
             customTags = settings.customTags,
             legacyTags = legacyTags,
             selectedTag = selectedTag,
+            taskCountByTag = todoCountByTag,
+            totalTaskCount = allTodo.size,
+            tagColorConfigs = settings.tagColorConfigs,
             onSelectTag = onSelectTag,
             onAddCustomTag = onAddCustomTag,
             onRemoveTag = onRemoveCustomTag,
@@ -1251,40 +1271,219 @@ private fun ListSectionContent(
             }
         }
 
-        // 方案 1A：底部悬浮三态胶囊切换条（软键盘弹起时自动隐去腾出列表视口，单手拇指秒切）
+        // 方案 1A：底部悬浮 Q 弹可拖动三态液态玻璃胶囊（支持点击切页 + 直接按住滑块流畅 Q 弹拖动切页）
         if (!isSelectionMode && !WindowInsets.isImeVisible) {
-            Row(
+            DraggableFocusTabBar(
+                tabs = FocusTab.entries,
+                counts = tabCounts,
+                selectedTab = selectedTab,
+                reduceMotion = reduceMotion,
+                externalHintX = tabCapsuleHintX,
+                onSelectTab = { next ->
+                    onClearFocus()
+                    onSelectTab(next)
+                },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .graphicsLayer { translationX = tabCapsuleHintX }
                     .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .liquidGlassSurface(cornerRadius = 999.dp, tokens = tokens, elevation = if (tokens.isDark) 6.dp else 7.dp)
-                    .padding(horizontal = 5.dp, vertical = 4.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceEvenly
+            )
+        }
+    }
+}
+
+/**
+ * 底部可拖动 Q 弹三态液态玻璃切换条（iOS 26 分段滑块手感）：
+ * - 单枚悬浮液态玻璃滑块：点选时以欠阻尼 Q 弹弹簧滑入目标槽位
+ * - 按住滑块或轨道左右拖动：1:1 跟手滑移 + 果冻微拉伸形变 + 跨档即轻震切页 + 边界橡皮筋阻尼 + 轻甩动量切档
+ */
+@Composable
+private fun DraggableFocusTabBar(
+    tabs: List<FocusTab>,
+    counts: List<Int>,
+    selectedTab: FocusTab,
+    reduceMotion: Boolean,
+    externalHintX: Float,
+    onSelectTab: (FocusTab) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalTaskBrainTokens.current
+    val view = LocalView.current
+    val scope = rememberCoroutineScope()
+    val count = tabs.size.coerceAtLeast(1)
+    val maxIdx = (count - 1).toFloat()
+
+    val sliderPos = remember { Animatable(selectedTab.ordinal.toFloat()) }
+    var isDragging by remember { mutableStateOf(false) }
+    var lastHapticIdx by remember { mutableIntStateOf(selectedTab.ordinal) }
+    val latestSelectedTab by rememberUpdatedState(selectedTab)
+    val latestOnSelectTab by rememberUpdatedState(onSelectTab)
+
+    LaunchedEffect(selectedTab, isDragging) {
+        if (!isDragging) {
+            lastHapticIdx = selectedTab.ordinal
+            if (reduceMotion) {
+                sliderPos.snapTo(selectedTab.ordinal.toFloat())
+            } else {
+                sliderPos.animateTo(
+                    targetValue = selectedTab.ordinal.toFloat(),
+                    animationSpec = spring(
+                        dampingRatio = 0.58f,
+                        stiffness = 430f
+                    )
+                )
+            }
+        }
+    }
+
+    // 拖动时微妙 Q 弹果冻形变（横向略微拉长、纵向略压扁，松手弹性回正）
+    val jellyScaleX by animateFloatAsState(
+        targetValue = if (isDragging && !reduceMotion) 1.06f else 1f,
+        animationSpec = spring(dampingRatio = 0.48f, stiffness = 460f),
+        label = "tabJellyScaleX"
+    )
+    val jellyScaleY by animateFloatAsState(
+        targetValue = if (isDragging && !reduceMotion) 0.93f else 1f,
+        animationSpec = spring(dampingRatio = 0.48f, stiffness = 460f),
+        label = "tabJellyScaleY"
+    )
+
+    BoxWithConstraints(
+        modifier = modifier
+            .graphicsLayer { translationX = externalHintX }
+            .liquidGlassSurface(
+                cornerRadius = 999.dp,
+                tokens = tokens,
+                elevation = if (tokens.isDark) 6.dp else 7.dp
+            )
+            .padding(horizontal = 4.dp, vertical = 4.dp)
+            .height(36.dp)
+    ) {
+        val trackWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val slotWidthPx = trackWidthPx / count.toFloat()
+        val pillWidthDp = maxWidth / count.toFloat()
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(trackWidthPx, count) {
+                    val velocityTracker = VelocityTracker()
+                    var rawPos = 0f
+                    detectHorizontalDragGestures(
+                        onDragStart = { startOffset ->
+                            velocityTracker.resetTracking()
+                            isDragging = true
+                            scope.launch { sliderPos.stop() }
+                            val tappedSlot = ((startOffset.x / slotWidthPx) - 0.5f).coerceIn(0f, maxIdx)
+                            // 若从高亮滑块起拖保持无缝续接，从其他槽位起拖也顺滑吸附到手指下
+                            val curPos = sliderPos.value
+                            rawPos = if (kotlin.math.abs(tappedSlot - curPos) <= 0.65f) curPos else tappedSlot
+                            scope.launch { sliderPos.snapTo(rawPos) }
+                            lastHapticIdx = rawPos.roundToInt().coerceIn(0, count - 1)
+                        },
+                        onHorizontalDrag = { change, dragAmount ->
+                            change.consume()
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            rawPos += dragAmount / slotWidthPx
+                            val visualPos = when {
+                                rawPos < 0f -> -TaskBrainMotion.rubberband(-rawPos, 0.22f, constant = 0.55f)
+                                rawPos > maxIdx -> maxIdx + TaskBrainMotion.rubberband(rawPos - maxIdx, 0.22f, constant = 0.55f)
+                                else -> rawPos
+                            }
+                            scope.launch { sliderPos.snapTo(visualPos) }
+
+                            val nearest = rawPos.roundToInt().coerceIn(0, count - 1)
+                            if (nearest != lastHapticIdx) {
+                                lastHapticIdx = nearest
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                val nextTab = tabs[nearest]
+                                if (nextTab != latestSelectedTab) {
+                                    latestOnSelectTab(nextTab)
+                                }
+                            }
+                        },
+                        onDragEnd = {
+                            val vxSlots = velocityTracker.calculateVelocity().x / slotWidthPx
+                            val projected = (rawPos + vxSlots * 0.10f).roundToInt().coerceIn(0, count - 1)
+                            isDragging = false
+                            val finalTab = tabs[projected]
+                            if (finalTab != latestSelectedTab) {
+                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                latestOnSelectTab(finalTab)
+                            }
+                            scope.launch {
+                                sliderPos.animateTo(
+                                    targetValue = projected.toFloat(),
+                                    animationSpec = spring(
+                                        dampingRatio = 0.56f,
+                                        stiffness = 440f
+                                    ),
+                                    initialVelocity = vxSlots.coerceIn(-12f, 12f)
+                                )
+                            }
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                            scope.launch {
+                                sliderPos.animateTo(
+                                    targetValue = latestSelectedTab.ordinal.toFloat(),
+                                    animationSpec = spring(dampingRatio = 0.60f, stiffness = 440f)
+                                )
+                            }
+                        }
+                    )
+                }
+        ) {
+            // 1. 单枚悬浮 Q 弹液态玻璃高亮滑块
+            Box(
+                modifier = Modifier
+                    .offset { IntOffset((sliderPos.value * slotWidthPx).roundToInt(), 0) }
+                    .width(pillWidthDp)
+                    .fillMaxHeight()
+                    .graphicsLayer {
+                        scaleX = jellyScaleX
+                        scaleY = jellyScaleY
+                    }
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(
+                        if (tokens.isDark) {
+                            tokens.accentBlue.copy(alpha = if (isDragging) 0.32f else 0.24f)
+                        } else {
+                            tokens.accentBlue.copy(alpha = if (isDragging) 0.22f else 0.15f)
+                        }
+                    )
+                    .border(
+                        width = 0.85.dp,
+                        color = tokens.accentBlue.copy(alpha = if (isDragging) 0.62f else 0.36f),
+                        shape = RoundedCornerShape(999.dp)
+                    )
+            )
+
+            // 2. 前景三态文字层（点击依然支持秒切并触发 Q 弹滑移）
+            Row(
+                modifier = Modifier.fillMaxSize(),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                FocusTab.entries.forEachIndexed { idx, tab ->
-                    val active = selectedTab == tab
+                tabs.forEachIndexed { idx, tab ->
+                    val proximity = (1f - kotlin.math.abs(sliderPos.value - idx)).coerceIn(0f, 1f)
+                    val active = idx == selectedTab.ordinal || proximity > 0.55f
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .bounceClick {
-                                if (!active) {
-                                    listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                    onClearFocus()
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(999.dp))
+                            .clickable(
+                                interactionSource = remember { MutableInteractionSource() },
+                                indication = null
+                            ) {
+                                if (tab != selectedTab) {
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                     onSelectTab(tab)
                                 }
-                            }
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(
-                                if (active) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.24f else 0.14f)
-                                else Color.Transparent
-                            )
-                            .padding(vertical = 7.dp),
+                            },
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "${tab.label} ${tabCounts[idx]}",
+                            text = "${tab.label} ${counts.getOrElse(idx) { 0 }}",
                             style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                             color = if (active) tokens.accentBlue else tokens.textSecondary,

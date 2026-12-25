@@ -16,26 +16,53 @@ import com.hemon.taskbrain.util.TimeUtils
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import org.json.JSONArray
+import org.json.JSONObject
+import java.util.UUID
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
     name = "taskbrain_settings"
 )
 
 /**
- * 提醒音效模式（支持 4 种不同听感 + 仅震动静音模式）
+ * 提醒音效模式（9 款高辨识度内置提示音 + 系统默认 + 仅震动）
  */
-enum class ReminderSoundMode(val id: String, val label: String) {
-    MARIMBA("marimba", "气泡木琴"),
-    CHIME("chime", "晶莹风铃"),
-    DROP("drop", "清脆水滴"),
-    SYSTEM("system", "系统默认"),
-    VIBRATE_ONLY("vibrate", "仅震动");
+enum class ReminderSoundMode(
+    val id: String,
+    val label: String,
+    val subtitle: String
+) {
+    MARIMBA("marimba", "气泡木琴", "默认 · 温润双音叮咚"),
+    CHIME("chime", "晶莹风铃", "清越铃音余韵"),
+    DROP("drop", "清脆水滴", "短促灵动水波声"),
+    HARP("harp", "晶莹竖琴", "上行五声大调拨弦"),
+    GLASS("glass", "清脆玻璃铃", "通透高频晶振叮咚"),
+    PIANO("piano", "柔和钢琴", "温暖办公电钢双音"),
+    PULSE("pulse", "科技脉冲", "干脆利落双脉冲"),
+    BAMBOO("bamboo", "晨露竹韵", "空灵木质竹管双敲"),
+    TRIPLE_DING("triple_ding", "清脆三连叮", "高优死磕防漏听三连音"),
+    SYSTEM("system", "系统默认", "跟随手机系统提示音"),
+    VIBRATE_ONLY("vibrate", "仅震动", "静音场合纯触感提醒");
 
     companion object {
         fun fromId(id: String?): ReminderSoundMode =
             entries.firstOrNull { it.id == id } ?: MARIMBA
     }
 }
+
+/**
+ * 本地保存的多套 AI 模型配置方案（纯本机 DataStore 持久化）
+ */
+@Immutable
+data class SavedAiProfile(
+    val id: String,
+    val name: String,
+    val providerId: String,
+    val baseUrl: String,
+    val model: String,
+    val apiKey: String,
+    val disableThinking: Boolean = true
+)
 
 /**
  * 主题模式三态：跟随系统 / 浅色模式 / 深色模式
@@ -229,6 +256,8 @@ data class SettingsState(
     val model: String = AiProviderPreset.ZHIPU.defaultModel,
     val apiKey: String = "",
     val disableThinking: Boolean = true,
+    val savedAiProfiles: List<SavedAiProfile> = emptyList(),
+    val activeAiProfileId: String? = null,
     val autoSaveAfterAi: Boolean = true,
     val timezone: String = TimeUtils.DEFAULT_TIMEZONE,
     val nagIntervalMinutes: Int = 30,
@@ -337,6 +366,8 @@ class SettingsRepository(private val context: Context) {
         val MODEL = stringPreferencesKey("model")
         val API_KEY = stringPreferencesKey("api_key")
         val DISABLE_THINKING = booleanPreferencesKey("disable_thinking")
+        val SAVED_AI_PROFILES = stringPreferencesKey("saved_ai_profiles_json")
+        val ACTIVE_AI_PROFILE_ID = stringPreferencesKey("active_ai_profile_id")
         val AUTO_SAVE_AFTER_AI = booleanPreferencesKey("auto_save_after_ai")
         val TIMEZONE = stringPreferencesKey("timezone")
         val NAG_INTERVAL_MINUTES = intPreferencesKey("nag_interval_minutes")
@@ -380,6 +411,8 @@ class SettingsRepository(private val context: Context) {
             model = prefs[Keys.MODEL] ?: provider.defaultModel,
             apiKey = prefs[Keys.API_KEY] ?: "",
             disableThinking = prefs[Keys.DISABLE_THINKING] ?: true,
+            savedAiProfiles = decodeAiProfiles(prefs[Keys.SAVED_AI_PROFILES]),
+            activeAiProfileId = prefs[Keys.ACTIVE_AI_PROFILE_ID]?.takeIf { it.isNotBlank() },
             autoSaveAfterAi = prefs[Keys.AUTO_SAVE_AFTER_AI] ?: true,
             timezone = prefs[Keys.TIMEZONE] ?: TimeUtils.DEFAULT_TIMEZONE,
             nagIntervalMinutes = prefs[Keys.NAG_INTERVAL_MINUTES] ?: 30,
@@ -446,6 +479,119 @@ class SettingsRepository(private val context: Context) {
             val safeTag = tag.replace(":", "").replace("|", "").trim()
             "$safeTag:${cfg.palette.id}:${cfg.autoColor}"
         }
+
+    private fun decodeAiProfiles(raw: String?): List<SavedAiProfile> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id").trim()
+                    val name = obj.optString("name").trim()
+                    if (id.isNotEmpty() && name.isNotEmpty()) {
+                        add(
+                            SavedAiProfile(
+                                id = id,
+                                name = name,
+                                providerId = obj.optString("providerId", AiProviderPreset.ZHIPU.id),
+                                baseUrl = obj.optString("baseUrl", ""),
+                                model = obj.optString("model", ""),
+                                apiKey = obj.optString("apiKey", ""),
+                                disableThinking = obj.optBoolean("disableThinking", true)
+                            )
+                        )
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    private fun encodeAiProfiles(profiles: List<SavedAiProfile>): String {
+        val arr = JSONArray()
+        profiles.forEach { p ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", p.id)
+                    put("name", p.name)
+                    put("providerId", p.providerId)
+                    put("baseUrl", p.baseUrl)
+                    put("model", p.model)
+                    put("apiKey", p.apiKey)
+                    put("disableThinking", p.disableThinking)
+                }
+            )
+        }
+        return arr.toString()
+    }
+
+    suspend fun saveAiProfile(
+        name: String,
+        providerId: String,
+        baseUrl: String,
+        model: String,
+        apiKey: String,
+        disableThinking: Boolean,
+        overwriteProfileId: String? = null
+    ): SavedAiProfile {
+        val cleanName = name.trim().ifEmpty {
+            "${AiProviderPreset.fromId(providerId).displayName.substringBefore(" /")} · ${model.trim().ifEmpty { "默认" }}"
+        }
+        var saved: SavedAiProfile? = null
+        context.settingsDataStore.edit { prefs ->
+            val existing = decodeAiProfiles(prefs[Keys.SAVED_AI_PROFILES]).toMutableList()
+            val targetIdx = overwriteProfileId?.let { id -> existing.indexOfFirst { it.id == id } } ?: -1
+            val profile = SavedAiProfile(
+                id = if (targetIdx >= 0) existing[targetIdx].id else UUID.randomUUID().toString().take(8),
+                name = cleanName,
+                providerId = providerId,
+                baseUrl = baseUrl.trim(),
+                model = model.trim(),
+                apiKey = apiKey.trim(),
+                disableThinking = disableThinking
+            )
+            if (targetIdx >= 0) {
+                existing[targetIdx] = profile
+            } else {
+                existing.add(profile)
+            }
+            saved = profile
+            prefs[Keys.SAVED_AI_PROFILES] = encodeAiProfiles(existing.take(12))
+            prefs[Keys.ACTIVE_AI_PROFILE_ID] = profile.id
+            prefs[Keys.PROVIDER_ID] = profile.providerId
+            prefs[Keys.BASE_URL] = profile.baseUrl
+            prefs[Keys.MODEL] = profile.model
+            prefs[Keys.API_KEY] = profile.apiKey
+            prefs[Keys.DISABLE_THINKING] = profile.disableThinking
+        }
+        return saved!!
+    }
+
+    suspend fun selectAiProfile(profileId: String): SavedAiProfile? {
+        var chosen: SavedAiProfile? = null
+        context.settingsDataStore.edit { prefs ->
+            val profiles = decodeAiProfiles(prefs[Keys.SAVED_AI_PROFILES])
+            val found = profiles.firstOrNull { it.id == profileId } ?: return@edit
+            chosen = found
+            prefs[Keys.ACTIVE_AI_PROFILE_ID] = found.id
+            prefs[Keys.PROVIDER_ID] = found.providerId
+            prefs[Keys.BASE_URL] = found.baseUrl
+            prefs[Keys.MODEL] = found.model
+            prefs[Keys.API_KEY] = found.apiKey
+            prefs[Keys.DISABLE_THINKING] = found.disableThinking
+        }
+        return chosen
+    }
+
+    suspend fun deleteAiProfile(profileId: String) {
+        context.settingsDataStore.edit { prefs ->
+            val updated = decodeAiProfiles(prefs[Keys.SAVED_AI_PROFILES]).filterNot { it.id == profileId }
+            prefs[Keys.SAVED_AI_PROFILES] = encodeAiProfiles(updated)
+            if (prefs[Keys.ACTIVE_AI_PROFILE_ID] == profileId) {
+                prefs.remove(Keys.ACTIVE_AI_PROFILE_ID)
+            }
+        }
+    }
 
     suspend fun getCurrentSettings(): SettingsState = settingsFlow.first()
 

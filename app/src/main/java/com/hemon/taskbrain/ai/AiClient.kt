@@ -17,9 +17,12 @@ import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
@@ -346,6 +349,97 @@ class AiClient {
                     (item as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull?.trim()
                 }.filter { it.isNotEmpty() }.distinct().sorted()
             }
+        }
+    }
+
+    /**
+     * 调用兼容 /audio/transcriptions 接口将本地 WAV 语音转文字：
+     * - 智谱 BigModel 自动使用官方 glm-asr-2512；OpenAI 兼容接口使用 whisper-1
+     * - 若当前主模型为 DeepSeek/豆包（无原生语音转写端点），自动尝试借用已保存的智谱或自定义方案 Key
+     */
+    suspend fun transcribeAudio(
+        settings: SettingsState,
+        audioFile: File
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val (targetBaseUrl, targetApiKey, targetModel) = resolveTranscriptionConfig(settings)
+            val endpoint = buildTranscriptionUrl(targetBaseUrl)
+            val multipart = MultipartBody.Builder()
+                .setType(MultipartBody.FORM)
+                .addFormDataPart("model", targetModel)
+                .addFormDataPart(
+                    "file",
+                    audioFile.name,
+                    audioFile.asRequestBody("audio/wav".toMediaType())
+                )
+                .build()
+
+            val req = Request.Builder()
+                .url(endpoint)
+                .header("Authorization", "Bearer $targetApiKey")
+                .post(multipart)
+                .build()
+
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                if (!resp.isSuccessful) {
+                    val snippet = raw.take(180).ifBlank { "语音转写失败" }
+                    throw IOException("HTTP ${resp.code}: $snippet")
+                }
+                val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
+                val text = root?.get("text")?.jsonPrimitive?.contentOrNull?.trim()
+                    ?: raw.trim().takeIf { it.isNotEmpty() && !it.startsWith("{") }
+                    ?: ""
+                if (text.isBlank()) {
+                    throw IllegalStateException("未听清语音内容，请靠近麦克风重试")
+                }
+                text
+            }
+        }
+    }
+
+    private fun resolveTranscriptionConfig(settings: SettingsState): Triple<String, String, String> {
+        fun isDirectAsrCapable(providerId: String, baseUrl: String): Boolean {
+            val low = baseUrl.lowercase()
+            return providerId == "zhipu" ||
+                low.contains("bigmodel.cn") ||
+                low.contains("openai.com") ||
+                low.contains("groq.com") ||
+                low.contains("siliconflow") ||
+                (providerId == "custom" && baseUrl.isNotBlank())
+        }
+
+        fun pickModel(baseUrl: String): String {
+            val low = baseUrl.lowercase()
+            return when {
+                low.contains("bigmodel.cn") -> "glm-asr-2512"
+                low.contains("groq.com") -> "whisper-large-v3-turbo"
+                low.contains("siliconflow") -> "FunAudioLLM/SenseVoiceSmall"
+                else -> "whisper-1"
+            }
+        }
+
+        if (settings.apiKey.isNotBlank() && isDirectAsrCapable(settings.providerId, settings.baseUrl)) {
+            return Triple(settings.baseUrl, settings.apiKey, pickModel(settings.baseUrl))
+        }
+
+        // 当前为 DeepSeek 等纯文本服务商时，自动从已保存的多套 AI 配置中借用智谱 / 兼容方案
+        val fallback = settings.savedAiProfiles.firstOrNull {
+            it.apiKey.isNotBlank() && isDirectAsrCapable(it.providerId, it.baseUrl)
+        }
+        if (fallback != null) {
+            return Triple(fallback.baseUrl, fallback.apiKey, pickModel(fallback.baseUrl))
+        }
+
+        throw IllegalStateException("当前服务商不支持语音转写，请在设置→AI模型配置中保存一套智谱或支持 Whisper 的配置方案")
+    }
+
+    private fun buildTranscriptionUrl(baseUrl: String): String {
+        val trimmed = baseUrl.trim().trimEnd('/')
+        return when {
+            trimmed.endsWith("/audio/transcriptions") -> trimmed
+            trimmed.endsWith("/chat/completions") -> trimmed.removeSuffix("/chat/completions") + "/audio/transcriptions"
+            else -> "$trimmed/audio/transcriptions"
         }
     }
 

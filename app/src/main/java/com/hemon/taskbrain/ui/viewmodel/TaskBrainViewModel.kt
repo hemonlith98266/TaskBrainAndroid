@@ -78,6 +78,7 @@ data class CaptureBarUiState(
     val attachedDocs: List<AttachedDocument> = emptyList(),
     val isParsingDocs: Boolean = false,
     val isAnalyzing: Boolean = false,
+    val isTranscribingVoice: Boolean = false,
     val setAsTopPriority: Boolean = false
 )
 
@@ -357,6 +358,31 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
             val combined = if (state.inputText.isBlank()) recognizedText.trim()
             else "${state.inputText.trim()} ${recognizedText.trim()}"
             state.copy(inputText = combined)
+        }
+    }
+
+    /** 将底部输入框按住录制的 WAV 语音发往兼容 API 转为文字并填入输入框 */
+    fun transcribeVoiceAudio(wavFile: java.io.File) {
+        if (_captureBarState.value.isTranscribingVoice) {
+            runCatching { wavFile.delete() }
+            return
+        }
+        viewModelScope.launch {
+            _captureBarState.update { it.copy(isTranscribingVoice = true) }
+            try {
+                val settings = settingsRepo.getCurrentSettings()
+                aiClient.transcribeAudio(settings, wavFile).fold(
+                    onSuccess = { text ->
+                        appendVoiceText(text)
+                    },
+                    onFailure = { err ->
+                        emitToast(err.message ?: "语音转文字失败")
+                    }
+                )
+            } finally {
+                runCatching { wavFile.delete() }
+                _captureBarState.update { it.copy(isTranscribingVoice = false) }
+            }
         }
     }
 
@@ -1356,6 +1382,46 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             settingsRepo.updateApiConfig(baseUrl, model, apiKey)
             emitToast("API 配置已保存到手机本地")
+        }
+    }
+
+    fun saveAiProfile(
+        name: String,
+        providerId: String,
+        baseUrl: String,
+        model: String,
+        apiKey: String,
+        disableThinking: Boolean,
+        overwriteProfileId: String? = null
+    ) {
+        viewModelScope.launch {
+            val saved = settingsRepo.saveAiProfile(
+                name = name,
+                providerId = providerId,
+                baseUrl = baseUrl,
+                model = model,
+                apiKey = apiKey,
+                disableThinking = disableThinking,
+                overwriteProfileId = overwriteProfileId
+            )
+            emitToast(if (overwriteProfileId != null) "已更新配置方案：${saved.name}" else "已另存配置方案：${saved.name}")
+        }
+    }
+
+    fun selectAiProfile(profileId: String) {
+        viewModelScope.launch {
+            val chosen = settingsRepo.selectAiProfile(profileId)
+            _apiPingResult.value = null
+            if (chosen != null) {
+                emitToast("已切换至：${chosen.name}")
+            }
+        }
+    }
+
+    fun deleteAiProfile(profileId: String) {
+        viewModelScope.launch {
+            settingsRepo.deleteAiProfile(profileId)
+            emitToast("已删除该 AI 配置方案")
         }
     }
 

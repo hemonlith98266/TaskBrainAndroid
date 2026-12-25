@@ -164,6 +164,12 @@ class NotificationHelper(private val context: Context) {
             ReminderSoundMode.MARIMBA -> R.raw.dingdong_normal
             ReminderSoundMode.CHIME -> R.raw.tone_chime
             ReminderSoundMode.DROP -> R.raw.tone_drop
+            ReminderSoundMode.HARP -> R.raw.tone_harp
+            ReminderSoundMode.GLASS -> R.raw.tone_glass
+            ReminderSoundMode.PIANO -> R.raw.tone_piano
+            ReminderSoundMode.PULSE -> R.raw.tone_pulse
+            ReminderSoundMode.BAMBOO -> R.raw.tone_bamboo
+            ReminderSoundMode.TRIPLE_DING -> R.raw.tone_triple_ding
             else -> return
         }
 
@@ -234,6 +240,12 @@ class NotificationHelper(private val context: Context) {
             )
             ReminderSoundMode.CHIME -> Uri.parse("android.resource://${context.packageName}/${R.raw.tone_chime}")
             ReminderSoundMode.DROP -> Uri.parse("android.resource://${context.packageName}/${R.raw.tone_drop}")
+            ReminderSoundMode.HARP -> Uri.parse("android.resource://${context.packageName}/${R.raw.tone_harp}")
+            ReminderSoundMode.GLASS -> Uri.parse("android.resource://${context.packageName}/${R.raw.tone_glass}")
+            ReminderSoundMode.PIANO -> Uri.parse("android.resource://${context.packageName}/${R.raw.tone_piano}")
+            ReminderSoundMode.PULSE -> Uri.parse("android.resource://${context.packageName}/${R.raw.tone_pulse}")
+            ReminderSoundMode.BAMBOO -> Uri.parse("android.resource://${context.packageName}/${R.raw.tone_bamboo}")
+            ReminderSoundMode.TRIPLE_DING -> Uri.parse("android.resource://${context.packageName}/${R.raw.tone_triple_ding}")
             ReminderSoundMode.SYSTEM -> RingtoneManager.getDefaultUri(
                 if (isUrgent) RingtoneManager.TYPE_ALARM else RingtoneManager.TYPE_NOTIFICATION
             ) ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
