@@ -120,13 +120,19 @@ class ReminderScheduler(private val context: Context) {
             val rawTarget = when {
                 task.remindAtMillis > now -> task.remindAtMillis
                 task.nagCount > 0 -> {
-                    // 已经在死磕复催周期内的任务，按复催策略计算下一次触发
-                    TimeUtils.computeNextNagTime(
-                        nowMillis = now,
+                    // 已经在死磕复催周期内的任务：保留未到期的原定下次复催时刻，若已被系统杀掉错过期次则错峰 3 秒补发自愈
+                    val expectedNext = TimeUtils.computeNextNagTime(
+                        nowMillis = task.updatedAtMillis,
                         intervalMinutes = settings.nagIntervalMinutes,
                         quietConfig = settings.quietHoursConfig,
                         zoneIdStr = settings.timezone
                     )
+                    if (expectedNext > now) {
+                        expectedNext
+                    } else {
+                        overdueIndex += 1
+                        now + overdueIndex * 3_000L
+                    }
                 }
                 else -> {
                     // 已过原定时间但尚未触发的任务，错峰 3 秒补发提醒

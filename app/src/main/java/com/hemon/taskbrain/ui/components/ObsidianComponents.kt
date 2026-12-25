@@ -2237,6 +2237,8 @@ fun CustomizableTaskTicketCard(
     onKeycapDoubleTap: (() -> Unit)? = null,
     enableRightSwipe: Boolean = true,
     tagColorConfigs: Map<String, TagColorConfig> = emptyMap(),
+    nagIntervalMinutes: Int = 30,
+    quietHoursConfig: com.hemon.taskbrain.util.QuietHoursConfig = com.hemon.taskbrain.util.QuietHoursConfig(),
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalTaskBrainTokens.current
@@ -2597,9 +2599,21 @@ fun CustomizableTaskTicketCard(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            val compactMeta = remember(task.remindAtMillis, task.recurrenceRule, item.subSteps, timezone) {
+                            val nextNagLabel = remember(isOverdue, task.updatedAtMillis, task.nagCount, nagIntervalMinutes, quietHoursConfig, timezone) {
+                                if (!isOverdue) null
+                                else {
+                                    val now = System.currentTimeMillis()
+                                    val baseMillis = if (task.nagCount > 0 && task.updatedAtMillis > 0L) task.updatedAtMillis else now
+                                    val candidate = TimeUtils.computeNextNagTime(baseMillis, nagIntervalMinutes, quietHoursConfig, timezone)
+                                    val effectiveNext = if (candidate > now) candidate else TimeUtils.computeNextNagTime(now, nagIntervalMinutes, quietHoursConfig, timezone)
+                                    "下次 ${TimeUtils.formatFriendly(effectiveNext, timezone, now).removePrefix("今天 ")}"
+                                }
+                            }
+                            val compactMeta = remember(task.remindAtMillis, task.recurrenceRule, item.subSteps, timezone, isOverdue, nextNagLabel) {
                                 buildList {
-                                    add(TimeUtils.formatFriendly(task.remindAtMillis, timezone))
+                                    val timeStr = TimeUtils.formatFriendly(task.remindAtMillis, timezone)
+                                    add(if (isOverdue) "逾期 ${timeStr.removePrefix("今天 ")}" else timeStr)
+                                    if (nextNagLabel != null) add(nextNagLabel)
                                     RecurrenceRule.displayLabel(task.recurrenceRule).takeIf { it.isNotEmpty() }?.let { add(it) }
                                     if (item.subSteps.isNotEmpty()) {
                                         add("${item.subSteps.count { it.isDone }}/${item.subSteps.size}")
@@ -2607,7 +2621,7 @@ fun CustomizableTaskTicketCard(
                                 }.joinToString(" · ")
                             }
                             Text(
-                                text = if (isOverdue) "逾期 ${compactMeta.removePrefix("今天 ")}" else compactMeta,
+                                text = compactMeta,
                                 style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                                 color = if (isOverdue) tokens.semanticUrgent else tokens.textSecondary,
                                 maxLines = 1,
@@ -2741,6 +2755,17 @@ fun CustomizableTaskTicketCard(
                                     onExecuteCustomAction(slot3Action)
                                 }
                             )
+                            if (isOverdue && slot2Action != CardQuickAction.TOMORROW_930 && slot3Action != CardQuickAction.TOMORROW_930) {
+                                ExpandedGlassActionChip(
+                                    text = "明早9:30",
+                                    tint = tokens.accentBlue,
+                                    emphasized = false,
+                                    onClick = {
+                                        onToggleFocus()
+                                        onExecuteCustomAction(CardQuickAction.TOMORROW_930)
+                                    }
+                                )
+                            }
                         } else {
                             ExpandedGlassActionChip(
                                 text = "恢复待办",
@@ -3801,7 +3826,10 @@ fun ObsidianDateTimeDropdownField(
                 }
 
                 if (activeTab == 0) {
-                    // 第 1 页：紧凑月历
+                    // 第 1 页：紧凑月历（支持点击“YYYY年M月”原地切换 4×3 月份/年份快选）
+                    var showMonthPicker by remember { mutableStateOf(false) }
+                    var pickerYear by remember(visibleMonth) { mutableIntStateOf(visibleMonth.year) }
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -3809,121 +3837,238 @@ fun ObsidianDateTimeDropdownField(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             IconButton(
-                                onClick = { visibleMonth = visibleMonth.minusMonths(1) },
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    if (showMonthPicker) pickerYear -= 1 else visibleMonth = visibleMonth.minusMonths(1)
+                                },
                                 modifier = Modifier.size(30.dp)
                             ) {
-                                Icon(Icons.Rounded.ChevronLeft, "上月", tint = tokens.textSecondary, modifier = Modifier.size(18.dp))
+                                Icon(
+                                    Icons.Rounded.ChevronLeft,
+                                    contentDescription = if (showMonthPicker) "上一年" else "上月",
+                                    tint = tokens.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
-                            Text(
-                                text = visibleMonth.format(monthFormatter),
-                                style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
-                                fontWeight = FontWeight.SemiBold,
-                                color = tokens.textPrimary
-                            )
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(
+                                        if (showMonthPicker) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.18f else 0.12f)
+                                        else Color.Transparent
+                                    )
+                                    .clickable {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        if (!showMonthPicker) pickerYear = visibleMonth.year
+                                        showMonthPicker = !showMonthPicker
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 3.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = if (showMonthPicker) "${pickerYear}年" else visibleMonth.format(monthFormatter),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (showMonthPicker) tokens.accentBlue else tokens.textPrimary
+                                )
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = if (showMonthPicker) "返回日历" else "快速选择年月",
+                                    tint = if (showMonthPicker) tokens.accentBlue else tokens.textSecondary,
+                                    modifier = Modifier
+                                        .size(16.dp)
+                                        .rotate(if (showMonthPicker) 180f else 0f)
+                                )
+                            }
                             IconButton(
-                                onClick = { visibleMonth = visibleMonth.plusMonths(1) },
+                                onClick = {
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    if (showMonthPicker) pickerYear += 1 else visibleMonth = visibleMonth.plusMonths(1)
+                                },
                                 modifier = Modifier.size(30.dp)
                             ) {
-                                Icon(Icons.Rounded.ChevronRight, "下月", tint = tokens.textSecondary, modifier = Modifier.size(18.dp))
+                                Icon(
+                                    Icons.Rounded.ChevronRight,
+                                    contentDescription = if (showMonthPicker) "下一年" else "下月",
+                                    tint = tokens.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (showMonthPicker) {
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(999.dp))
                                     .background(tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.18f else 0.12f))
                                     .clickable {
-                                        visibleMonth = YearMonth.from(today)
-                                        emitDateTime(today, parsedDateTime.hour, parsedDateTime.minute)
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                        pickerYear = today.year
                                     }
                                     .padding(horizontal = 10.dp, vertical = 4.dp)
                             ) {
                                 Text(
-                                    text = "今天",
+                                    text = "今年",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = tokens.accentBlue
                                 )
                             }
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(tokens.pillTrack.copy(alpha = if (tokens.isDark) 0.70f else 0.85f))
-                                    .clickable {
-                                        val tomorrow = today.plusDays(1)
-                                        visibleMonth = YearMonth.from(tomorrow)
-                                        emitDateTime(tomorrow, parsedDateTime.hour, parsedDateTime.minute)
-                                    }
-                                    .padding(horizontal = 10.dp, vertical = 4.dp)
-                            ) {
-                                Text(
-                                    text = "明天",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = FontWeight.Medium,
-                                    color = tokens.textSecondary
-                                )
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.18f else 0.12f))
+                                        .clickable {
+                                            visibleMonth = YearMonth.from(today)
+                                            emitDateTime(today, parsedDateTime.hour, parsedDateTime.minute)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "今天",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tokens.accentBlue
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(999.dp))
+                                        .background(tokens.pillTrack.copy(alpha = if (tokens.isDark) 0.70f else 0.85f))
+                                        .clickable {
+                                            val tomorrow = today.plusDays(1)
+                                            visibleMonth = YearMonth.from(tomorrow)
+                                            emitDateTime(tomorrow, parsedDateTime.hour, parsedDateTime.minute)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = "明天",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Medium,
+                                        color = tokens.textSecondary
+                                    )
+                                }
                             }
                         }
                     }
 
-                    Row(modifier = Modifier.fillMaxWidth()) {
-                        listOf("一", "二", "三", "四", "五", "六", "日").forEach { w ->
-                            Text(
-                                text = w,
-                                modifier = Modifier.weight(1f),
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                color = tokens.textMuted,
-                                textAlign = androidx.compose.ui.text.style.TextAlign.Center
-                            )
-                        }
-                    }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                        for (row in 0 until rows) {
-                            Row(modifier = Modifier.fillMaxWidth()) {
-                                for (col in 0 until 7) {
-                                    val dayNum = row * 7 + col - leadingBlanks + 1
-                                    if (dayNum in 1..daysInMonth) {
-                                        val cellDate = visibleMonth.atDay(dayNum)
-                                        val isSelected = value.isNotBlank() && cellDate == selectedDate
-                                        val isToday = cellDate == today
+                    if (showMonthPicker) {
+                        val todayYm = remember(today) { YearMonth.from(today) }
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            for (rowIdx in 0 until 3) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    for (colIdx in 0 until 4) {
+                                        val monthNum = rowIdx * 4 + colIdx + 1
+                                        val candidateYm = YearMonth.of(pickerYear, monthNum)
+                                        val isCurrentVisible = candidateYm == visibleMonth
+                                        val isThisMonth = candidateYm == todayYm
                                         Box(
                                             modifier = Modifier
                                                 .weight(1f)
-                                                .height(32.dp)
-                                                .padding(horizontal = 2.dp)
-                                                .clip(RoundedCornerShape(9.dp))
+                                                .height(40.dp)
+                                                .clip(RoundedCornerShape(10.dp))
                                                 .then(
                                                     when {
-                                                        isSelected -> Modifier.background(tokens.accentBlue)
-                                                        isToday -> Modifier
+                                                        isCurrentVisible -> Modifier.background(tokens.accentBlue)
+                                                        isThisMonth -> Modifier
                                                             .background(tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.16f else 0.10f))
-                                                            .border(0.8.dp, tokens.accentBlue.copy(alpha = 0.55f), RoundedCornerShape(9.dp))
-                                                        else -> Modifier
+                                                            .border(0.8.dp, tokens.accentBlue.copy(alpha = 0.55f), RoundedCornerShape(10.dp))
+                                                        else -> Modifier.background(
+                                                            tokens.pillTrack.copy(alpha = if (tokens.isDark) 0.45f else 0.65f)
+                                                        )
                                                     }
                                                 )
                                                 .clickable {
                                                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                                    emitDateTime(cellDate, parsedDateTime.hour, parsedDateTime.minute)
+                                                    visibleMonth = candidateYm
+                                                    showMonthPicker = false
                                                 },
                                             contentAlignment = Alignment.Center
                                         ) {
                                             Text(
-                                                text = dayNum.toString(),
+                                                text = "${monthNum}月",
                                                 style = MaterialTheme.typography.labelMedium.copy(
                                                     fontSize = 13.sp,
                                                     fontFeatureSettings = "tnum"
                                                 ),
-                                                fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Medium,
+                                                fontWeight = if (isCurrentVisible || isThisMonth) FontWeight.Bold else FontWeight.Medium,
                                                 color = when {
-                                                    isSelected -> tokens.onAccent
-                                                    isToday -> tokens.accentBlue
+                                                    isCurrentVisible -> tokens.onAccent
+                                                    isThisMonth -> tokens.accentBlue
                                                     else -> tokens.textPrimary
                                                 }
                                             )
                                         }
-                                    } else {
-                                        Spacer(modifier = Modifier.weight(1f).height(32.dp))
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Row(modifier = Modifier.fillMaxWidth()) {
+                            listOf("一", "二", "三", "四", "五", "六", "日").forEach { w ->
+                                Text(
+                                    text = w,
+                                    modifier = Modifier.weight(1f),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                    color = tokens.textMuted,
+                                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                                )
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            for (row in 0 until rows) {
+                                Row(modifier = Modifier.fillMaxWidth()) {
+                                    for (col in 0 until 7) {
+                                        val dayNum = row * 7 + col - leadingBlanks + 1
+                                        if (dayNum in 1..daysInMonth) {
+                                            val cellDate = visibleMonth.atDay(dayNum)
+                                            val isSelected = value.isNotBlank() && cellDate == selectedDate
+                                            val isToday = cellDate == today
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .height(32.dp)
+                                                    .padding(horizontal = 2.dp)
+                                                    .clip(RoundedCornerShape(9.dp))
+                                                    .then(
+                                                        when {
+                                                            isSelected -> Modifier.background(tokens.accentBlue)
+                                                            isToday -> Modifier
+                                                                .background(tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.16f else 0.10f))
+                                                                .border(0.8.dp, tokens.accentBlue.copy(alpha = 0.55f), RoundedCornerShape(9.dp))
+                                                            else -> Modifier
+                                                        }
+                                                    )
+                                                    .clickable {
+                                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                        emitDateTime(cellDate, parsedDateTime.hour, parsedDateTime.minute)
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text(
+                                                    text = dayNum.toString(),
+                                                    style = MaterialTheme.typography.labelMedium.copy(
+                                                        fontSize = 13.sp,
+                                                        fontFeatureSettings = "tnum"
+                                                    ),
+                                                    fontWeight = if (isSelected || isToday) FontWeight.Bold else FontWeight.Medium,
+                                                    color = when {
+                                                        isSelected -> tokens.onAccent
+                                                        isToday -> tokens.accentBlue
+                                                        else -> tokens.textPrimary
+                                                    }
+                                                )
+                                            }
+                                        } else {
+                                            Spacer(modifier = Modifier.weight(1f).height(32.dp))
+                                        }
                                     }
                                 }
                             }

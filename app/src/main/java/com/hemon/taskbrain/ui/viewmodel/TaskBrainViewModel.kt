@@ -1339,8 +1339,25 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private var lastAlarmHealMillis: Long = 0L
+
+    /** 前台恢复时防断催自愈（2 分钟节流），修补被 MagicOS 后台清理或覆盖安装后丢失的逾期复催闹钟 */
+    fun ensureAlarmsHealthy(force: Boolean = false) {
+        val now = System.currentTimeMillis()
+        if (!force && now - lastAlarmHealMillis < 120_000L) return
+        lastAlarmHealMillis = now
+        viewModelScope.launch {
+            val currentSettings = settingsRepo.getCurrentSettings()
+            app.reminderScheduler.rescheduleAllTodo(taskRepo.getAllTodoTasks(), currentSettings)
+        }
+    }
+
     fun updateNagInterval(minutes: Int) {
-        viewModelScope.launch { settingsRepo.updateNagIntervalMinutes(minutes) }
+        viewModelScope.launch {
+            settingsRepo.updateNagIntervalMinutes(minutes)
+            val updated = settingsRepo.getCurrentSettings()
+            app.reminderScheduler.rescheduleAllTodo(taskRepo.getAllTodoTasks(), updated)
+        }
     }
 
     fun setQuietHoursForNag(enabled: Boolean) {

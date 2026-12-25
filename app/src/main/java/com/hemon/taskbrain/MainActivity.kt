@@ -754,6 +754,7 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         requestHighestSupportedRefreshRate()
+        viewModel.ensureAlarmsHealthy()
     }
 
     /**

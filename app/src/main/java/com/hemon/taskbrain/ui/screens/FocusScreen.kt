@@ -1750,7 +1750,9 @@ private fun FocusTabTaskList(
                                     else onActivateTempFocus(item.task.id, null)
                                 },
                                 enableRightSwipe = false,
-                                tagColorConfigs = settings.tagColorConfigs
+                                tagColorConfigs = settings.tagColorConfigs,
+                                nagIntervalMinutes = settings.nagIntervalMinutes,
+                                quietHoursConfig = settings.quietHoursConfig
                             )
                         }
                     }
@@ -1786,7 +1788,9 @@ private fun FocusTabTaskList(
                             else onActivateTempFocus(item.task.id, null)
                         },
                         enableRightSwipe = false,
-                        tagColorConfigs = settings.tagColorConfigs
+                        tagColorConfigs = settings.tagColorConfigs,
+                        nagIntervalMinutes = settings.nagIntervalMinutes,
+                        quietHoursConfig = settings.quietHoursConfig
                     )
                 }
             } else {
@@ -1896,7 +1900,9 @@ private fun FocusTabTaskList(
                                 else onActivateTempFocus(item.task.id, null)
                             },
                             enableRightSwipe = allowRightSwipeComplete,
-                            tagColorConfigs = settings.tagColorConfigs
+                            tagColorConfigs = settings.tagColorConfigs,
+                            nagIntervalMinutes = settings.nagIntervalMinutes,
+                            quietHoursConfig = settings.quietHoursConfig
                         )
                     }
                 }
@@ -2304,7 +2310,9 @@ private fun CalendarSectionContent(
                     onDelete = { onDeleteTask(item.task.id) },
                     isTempFocus = isItemTempFocus,
                     onKeycapDoubleTap = { onActivateTempFocus(item.task.id, null) },
-                    tagColorConfigs = settings.tagColorConfigs
+                    tagColorConfigs = settings.tagColorConfigs,
+                    nagIntervalMinutes = settings.nagIntervalMinutes,
+                    quietHoursConfig = settings.quietHoursConfig
                 )
             }
         }
