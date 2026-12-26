@@ -571,6 +571,7 @@ class MainActivity : ComponentActivity() {
             onRemoveCustomHoliday = viewModel::removeCustomHoliday,
             onSetReminderSoundMode = viewModel::setReminderSoundMode,
             onPreviewReminderSound = viewModel::previewReminderSound,
+            onScheduleTestBackgroundReminder = viewModel::scheduleTestBackgroundReminder,
             onExportBackup = onExportBackup,
             onImportBackup = onImportBackup,
             onCheckAppUpdate = viewModel::checkAppUpdate,

@@ -117,6 +117,7 @@ enum class TodayLeftSwipeAction(
     val description: String,
     val removesFromToday: Boolean
 ) {
+    TODAY_NOW("TODAY_NOW", "排到今天", "排今天", "左滑排到今天", "松手排到今天", "立即拉回今日待办列表并同步提醒时间", false),
     TOMORROW_930("TOMORROW_930", "排到明天", "排明天", "左滑排到明天", "松手排到明早 9:30", "顺延至明天 09:30 并自动移出今日列表", true),
     SMART_SNOOZE("SMART_SNOOZE", "智能顺延", "顺延", "左滑智能顺延", "松手智能顺延", "上午→14:00 · 下午→20:00 · 晚间→明早9:30", false),
     SNOOZE_1H("SNOOZE_1H", "延后 1 小时", "延 1h", "左滑延后 1 小时", "松手延后 +1h", "提醒时间向后顺延 1 小时", false),

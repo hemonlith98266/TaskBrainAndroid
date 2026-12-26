@@ -7,11 +7,17 @@ import com.hemon.taskbrain.data.repository.TaskRepository
 import com.hemon.taskbrain.data.settings.SettingsRepository
 import com.hemon.taskbrain.reminder.NotificationHelper
 import com.hemon.taskbrain.reminder.ReminderScheduler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 
 /**
  * TaskBrain 应用程序入口，集中持有本地单机依赖图
  */
 class TaskBrainApp : Application() {
+
+    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     lateinit var database: TaskDatabase
         private set
@@ -45,7 +51,13 @@ class TaskBrainApp : Application() {
         )
         aiClient = AiClient()
 
-        // 应用启动时即注册三通知渠道
+        // 应用启动时即注册默认通知渠道，并异步同步用户实际选用的音效渠道
         notificationHelper.ensureChannels()
+        appScope.launch {
+            runCatching {
+                val saved = settingsRepository.getCurrentSettings()
+                notificationHelper.ensureChannels(saved.reminderSoundMode)
+            }
+        }
     }
 }

@@ -3,6 +3,7 @@ package com.hemon.taskbrain.reminder
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.os.PowerManager
 import com.hemon.taskbrain.TaskBrainApp
 import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.util.TimeUtils
@@ -12,22 +13,39 @@ import kotlinx.coroutines.launch
 
 /**
  * 到点死磕提醒广播接收器
- * 触发时校验任务仍为 TODO -> 弹出通知 -> nagCount + 1 & lifetimeNagCount + 1 -> 预约下一次复催闹钟。
+ * - 在 onReceive 同步持有 PARTIAL_WAKE_LOCK（15 秒安全上限），防止息屏 Doze 下异步读库发通知前 CPU 立刻休眠
+ * - 显式指定时间的首次到点提醒绝不被夜间/周末免打扰吞掉；自动排期与后续复催仍遵守免打扰时段
+ * - 触发时校验任务仍为 TODO -> 弹出通知 -> nagCount + 1 & lifetimeNagCount + 1 -> 预约下一次复催闹钟
  */
 class ReminderReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
+        val isTestReminder = intent.getBooleanExtra(NotificationHelper.EXTRA_IS_TEST_REMINDER, false)
         val taskId = intent.getLongExtra(NotificationHelper.EXTRA_TASK_ID, -1L)
-        if (taskId <= 0L) return
+        if (!isTestReminder && taskId <= 0L) return
         val isTempFocus = intent.getBooleanExtra(NotificationHelper.EXTRA_IS_TEMP_FOCUS, false)
+
+        // 同步申请 CPU 唤醒锁，确保 goAsync() 协程在息屏/深度休眠中完整执行发通知与重建下一次闹钟
+        val wakeLock = runCatching {
+            val pm = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+            pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "DingDongJi:ReminderReceiver").apply {
+                setReferenceCounted(false)
+                acquire(15_000L)
+            }
+        }.getOrNull()
 
         val pendingResult = goAsync()
         val app = context.applicationContext as TaskBrainApp
 
         CoroutineScope(Dispatchers.IO).launch {
             try {
-                val dao = app.database.taskDao()
                 val settings = app.settingsRepository.getCurrentSettings()
+                if (isTestReminder) {
+                    app.notificationHelper.showTestReminderNotification(settings.reminderSoundMode)
+                    return@launch
+                }
+
+                val dao = app.database.taskDao()
                 val now = System.currentTimeMillis()
 
                 if (isTempFocus) {
@@ -54,8 +72,9 @@ class ReminderReceiver : BroadcastReceiver() {
                     return@launch
                 }
 
-                // 夜间免打扰：落入工作日或周末/节假日免打扰时段内，不亮屏、不弹通知、不响铃不震动，自动顺延至结束时刻准点补发
-                if (TimeUtils.isInQuietHours(now, settings.timezone, settings.quietHoursConfig)) {
+                // 夜间/周末免打扰：显式设定时间的首次准点提醒强制放行不漏响；自动排期或后续复催落入免打扰时段则顺延至结束时刻补发
+                val isExplicitFirstFire = task.isExplicitTime && task.nagCount == 0
+                if (!isExplicitFirstFire && TimeUtils.isInQuietHours(now, settings.timezone, settings.quietHoursConfig)) {
                     val resumeAt = TimeUtils.nextQuietEndMillis(now, settings.timezone, settings.quietHoursConfig)
                     app.reminderScheduler.scheduleTask(taskId, resumeAt)
                     return@launch
@@ -89,6 +108,9 @@ class ReminderReceiver : BroadcastReceiver() {
                 )
                 app.reminderScheduler.scheduleTask(taskId, nextNagMillis)
             } finally {
+                runCatching {
+                    if (wakeLock != null && wakeLock.isHeld) wakeLock.release()
+                }
                 pendingResult.finish()
             }
         }

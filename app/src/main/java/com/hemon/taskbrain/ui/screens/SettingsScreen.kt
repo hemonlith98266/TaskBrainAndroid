@@ -173,6 +173,7 @@ fun SettingsScreen(
     onRemoveCustomHoliday: (String) -> Unit,
     onSetReminderSoundMode: (ReminderSoundMode) -> Unit,
     onPreviewReminderSound: (ReminderSoundMode) -> Unit,
+    onScheduleTestBackgroundReminder: () -> Unit = {},
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onCheckAppUpdate: () -> Unit,
@@ -1486,6 +1487,30 @@ fun SettingsScreen(
                         }
                         HealthCheckRow("关闭省电限制", "防止系统息屏后在后台清理应用", isIgnoringBattery) {
                             openBatteryOptimizationSettings(context)
+                        }
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .bounceClick(onClick = onScheduleTestBackgroundReminder),
+                            shape = RoundedCornerShape(13.dp),
+                            color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.16f else 0.10f),
+                            border = BorderStroke(0.8.dp, tokens.accentBlue.copy(alpha = 0.42f)),
+                            tonalElevation = 0.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(Icons.Default.NotificationsActive, null, tint = tokens.accentBlue, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = "5 秒后测试后台提醒（点完可立刻锁屏验证）",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.accentBlue
+                                )
+                            }
                         }
                 }
                 }

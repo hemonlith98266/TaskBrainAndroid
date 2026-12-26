@@ -271,6 +271,30 @@ object TimeUtils {
     }
 
     /**
+     * 将任务“排到今天”：
+     * - 若原任务时间点落在今天且尚未过去（晚于当前 +5 分钟），保留原墙钟时刻拉回今天；
+     * - 否则落到 当前 +30 分钟（上限当日 23:59），确保立即出现在「今日」待办并准点响铃。
+     */
+    fun computePullToTodayMillis(
+        originalRemindMillis: Long,
+        zoneIdStr: String,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Long {
+        val zone = safeZoneId(zoneIdStr)
+        val nowZoned = Instant.ofEpochMilli(nowMillis).atZone(zone)
+        val today = nowZoned.toLocalDate()
+        val originalWallTime = Instant.ofEpochMilli(originalRemindMillis).atZone(zone).toLocalTime()
+        val candidateToday = ZonedDateTime.of(today, originalWallTime, zone).toInstant().toEpochMilli()
+        val endOfTodayLatest = ZonedDateTime.of(today.plusDays(1), LocalTime.MIDNIGHT, zone)
+            .toInstant().toEpochMilli() - 60_000L
+        return if (candidateToday > nowMillis + 5 * 60_000L) {
+            candidateToday.coerceAtMost(endOfTodayLatest)
+        } else {
+            (nowMillis + 30 * 60_000L).coerceAtMost(endOfTodayLatest)
+        }
+    }
+
+    /**
      * 智能顺延：上午显示并落 下午 14:00；下午显示并落 今晚 20:00；20:00 后显示并落 明早 9:30
      */
     fun computeSmartSnooze(zoneIdStr: String, nowMillis: Long = System.currentTimeMillis()): Pair<String, Long> {

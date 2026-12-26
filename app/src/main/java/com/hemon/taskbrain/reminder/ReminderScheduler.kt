@@ -5,6 +5,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import com.hemon.taskbrain.MainActivity
 import com.hemon.taskbrain.data.local.TaskEntity
 import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.settings.SettingsState
@@ -12,13 +13,16 @@ import com.hemon.taskbrain.util.TimeUtils
 
 /**
  * 基于 AlarmManager 的精准本地闹钟调度器
- * 无精准闹钟权限时自动优雅降级为 setAndAllowWhileIdle，绝不崩溃。
+ * - 优先使用系统级 setAlarmClock（穿透 Honor MagicOS / 深度 Doze 后台冻结，息屏零延迟准点唤醒）
+ * - 无精准闹钟权限或异常时自动优雅降级为 setExactAndAllowWhileIdle / setAndAllowWhileIdle，绝不崩溃
  */
 class ReminderScheduler(private val context: Context) {
 
     companion object {
         private const val TEMP_FOCUS_REQUEST_CODE = 990_001
         private const val TEMP_FOCUS_ACTION = "com.hemon.taskbrain.TEMP_FOCUS_TRIGGER"
+        private const val TEST_REMINDER_REQUEST_CODE = 990_002
+        private const val TEST_REMINDER_ACTION = "com.hemon.taskbrain.TEST_REMINDER_TRIGGER"
     }
 
     private val alarmManager: AlarmManager
@@ -33,32 +37,74 @@ class ReminderScheduler(private val context: Context) {
         }
     }
 
-    /** 为指定任务预约触发闹钟 */
+    /** 为指定任务预约触发闹钟（优先 setAlarmClock 系统级闹钟通道，强穿透后台省电冻结） */
     fun scheduleTask(taskId: Long, triggerAtMillis: Long) {
         val pendingIntent = buildReminderPendingIntent(taskId)
         val safeTrigger = triggerAtMillis.coerceAtLeast(System.currentTimeMillis() + 1_000L)
+        scheduleHighPriorityAlarm(safeTrigger, pendingIntent, buildShowAppPendingIntent(taskId))
+    }
 
+    /** 预约 5 秒后后台自测提醒（用户可立刻切桌面或锁屏验证系统后台弹窗/响铃） */
+    fun scheduleTestReminderIn5Seconds() {
+        val intent = Intent(context, ReminderReceiver::class.java).apply {
+            action = TEST_REMINDER_ACTION
+            putExtra(NotificationHelper.EXTRA_IS_TEST_REMINDER, true)
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            TEST_REMINDER_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val triggerAt = System.currentTimeMillis() + 5_000L
+        scheduleHighPriorityAlarm(triggerAt, pi, buildShowAppPendingIntent(-1L))
+    }
+
+    private fun scheduleHighPriorityAlarm(
+        triggerAtMillis: Long,
+        operation: PendingIntent,
+        showIntent: PendingIntent
+    ) {
         try {
             if (canScheduleExactAlarms()) {
-                alarmManager.setExactAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    safeTrigger,
-                    pendingIntent
-                )
+                val clockInfo = AlarmManager.AlarmClockInfo(triggerAtMillis, showIntent)
+                alarmManager.setAlarmClock(clockInfo, operation)
             } else {
                 alarmManager.setAndAllowWhileIdle(
                     AlarmManager.RTC_WAKEUP,
-                    safeTrigger,
-                    pendingIntent
+                    triggerAtMillis,
+                    operation
                 )
             }
         } catch (_: SecurityException) {
-            alarmManager.setAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                safeTrigger,
-                pendingIntent
-            )
+            runCatching {
+                alarmManager.setExactAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAtMillis,
+                    operation
+                )
+            }.onFailure {
+                alarmManager.setAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    triggerAtMillis,
+                    operation
+                )
+            }
         }
+    }
+
+    private fun buildShowAppPendingIntent(taskId: Long): PendingIntent {
+        val intent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            if (taskId > 0L) putExtra(NotificationHelper.EXTRA_TASK_ID, taskId)
+        }
+        val reqCode = if (taskId > 0L) ((taskId % 1_000_000L).toInt() + 2_000_000) else 2_990_000
+        return PendingIntent.getActivity(
+            context,
+            reqCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
     }
 
     /** 取消指定任务的待触发闹钟 */
@@ -72,27 +118,7 @@ class ReminderScheduler(private val context: Context) {
     fun scheduleTempFocus(taskId: Long, triggerAtMillis: Long) {
         val pendingIntent = buildTempFocusPendingIntent(taskId)
         val safeTrigger = triggerAtMillis.coerceAtLeast(System.currentTimeMillis() + 5_000L)
-        try {
-            if (canScheduleExactAlarms()) {
-                alarmManager.setExactAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    safeTrigger,
-                    pendingIntent
-                )
-            } else {
-                alarmManager.setAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    safeTrigger,
-                    pendingIntent
-                )
-            }
-        } catch (_: SecurityException) {
-            alarmManager.setAndAllowWhileIdle(
-                AlarmManager.RTC_WAKEUP,
-                safeTrigger,
-                pendingIntent
-            )
-        }
+        scheduleHighPriorityAlarm(safeTrigger, pendingIntent, buildShowAppPendingIntent(taskId))
     }
 
     /** 取消当前第一要务的临时复催闹钟 */

@@ -51,6 +51,8 @@ class NotificationHelper(private val context: Context) {
         const val EXTRA_TASK_ID = "extra_task_id"
         const val EXTRA_ACTION_TYPE = "extra_action_type"
         const val EXTRA_IS_TEMP_FOCUS = "extra_is_temp_focus"
+        const val EXTRA_IS_TEST_REMINDER = "extra_is_test_reminder"
+        private const val TEST_NOTIFICATION_ID = 990_002
 
         const val ACTION_DONE = "com.hemon.taskbrain.ACTION_DONE"
         const val ACTION_SNOOZE_1H = "com.hemon.taskbrain.ACTION_SNOOZE_1H"
@@ -384,6 +386,39 @@ class NotificationHelper(private val context: Context) {
 
         runCatching {
             NotificationManagerCompat.from(context).notify(notificationIdFor(completedTaskId), notification)
+        }
+    }
+
+    /** 弹出 5 秒后台提醒自测通知（用于验证锁屏/后台亮屏、横幅与提示音通道畅通） */
+    fun showTestReminderNotification(soundMode: ReminderSoundMode = ReminderSoundMode.MARIMBA) {
+        if (!hasNotificationPermission()) return
+        ensureChannels(soundMode)
+        wakeScreenForReminder()
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPi = PendingIntent.getActivity(
+            context,
+            TEST_NOTIFICATION_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(context, urgentChannelId(soundMode))
+            .setSmallIcon(R.drawable.ic_notification)
+            .setColor(0xFF4F7CFF.toInt())
+            .setContentTitle("后台提醒通道正常")
+            .setContentText("系统闹钟已准点穿透后台冻结（当前音效：${soundMode.label}）")
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+            .setAutoCancel(true)
+            .setContentIntent(openPi)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(TEST_NOTIFICATION_ID, notification)
         }
     }
 

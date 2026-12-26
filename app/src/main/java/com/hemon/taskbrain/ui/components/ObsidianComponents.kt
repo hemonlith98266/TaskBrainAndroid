@@ -1724,6 +1724,7 @@ fun MetallicSpotlightTaskCard(
     onClearTempFocus: () -> Unit,
     enableRightSwipe: Boolean = true,
     enableLeftSwipe: Boolean = enableRightSwipe,
+    flyOutOnDefer: Boolean = enableRightSwipe,
     todayLeftSwipeAction: TodayLeftSwipeAction = TodayLeftSwipeAction.DISABLED,
     leftSwipeWheelEnabled: Boolean = true,
     leftSwipeWheelSlots: List<TodayLeftSwipeAction> = TodayLeftSwipeAction.DEFAULT_WHEEL_SLOTS,
@@ -2509,6 +2510,7 @@ private fun InlineSubStepCheckRow(
  */
 private fun leftSwipeActionAccent(action: TodayLeftSwipeAction, tokens: TaskBrainTokens): Color = when (action) {
     TodayLeftSwipeAction.DELETE -> tokens.semanticUrgent
+    TodayLeftSwipeAction.TODAY_NOW -> tokens.semanticGreen
     TodayLeftSwipeAction.TONIGHT_20 -> tokens.semanticIndigo
     TodayLeftSwipeAction.TOMORROW_930 -> tokens.accentBlue
     TodayLeftSwipeAction.SNOOZE_1H, TodayLeftSwipeAction.SNOOZE_2H, TodayLeftSwipeAction.SMART_SNOOZE -> tokens.semanticGreen
@@ -2517,6 +2519,7 @@ private fun leftSwipeActionAccent(action: TodayLeftSwipeAction, tokens: TaskBrai
 }
 
 private fun leftSwipeActionIcon(action: TodayLeftSwipeAction): ImageVector = when (action) {
+    TodayLeftSwipeAction.TODAY_NOW -> Icons.Default.WbSunny
     TodayLeftSwipeAction.TOMORROW_930 -> Icons.Default.WbSunny
     TodayLeftSwipeAction.TONIGHT_20 -> Icons.Default.NightsStay
     TodayLeftSwipeAction.SNOOZE_1H, TodayLeftSwipeAction.SNOOZE_2H, TodayLeftSwipeAction.SMART_SNOOZE -> Icons.Default.Schedule
@@ -2659,6 +2662,7 @@ fun CustomizableTaskTicketCard(
     onKeycapDoubleTap: (() -> Unit)? = null,
     enableRightSwipe: Boolean = true,
     enableLeftSwipe: Boolean = enableRightSwipe,
+    flyOutOnDefer: Boolean = enableRightSwipe,
     todayLeftSwipeAction: TodayLeftSwipeAction = TodayLeftSwipeAction.DISABLED,
     leftSwipeWheelEnabled: Boolean = true,
     leftSwipeWheelSlots: List<TodayLeftSwipeAction> = TodayLeftSwipeAction.DEFAULT_WHEEL_SLOTS,
@@ -2682,17 +2686,17 @@ fun CustomizableTaskTicketCard(
     val isDone = task.status == TaskStatus.DONE
     val isOverdue = isTodo && task.remindAtMillis < System.currentTimeMillis()
 
-    // 倒金字塔权重排版：高权重满宽标准卡，低权重克制内收与紧凑密度；聚焦展开时平滑回弹至 100% 满宽
+    // 倒金字塔权重排版：高权重满宽标准卡，低权重克制内收与紧凑密度；使用无过冲临界阻尼并强夹紧 >=0.dp，彻底杜绝负 padding 崩溃
     val pyramidWeightFactor = ((task.weight.coerceIn(45, 90) - 45f) / 45f)
     val applyPyramid = weightPyramidEnabled && isTodo && !isFocused && !isTempFocus
     val pyramidSideInset by animateDpAsState(
         targetValue = if (applyPyramid) ((1f - pyramidWeightFactor) * 12f).dp else 0.dp,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 480f),
         label = "pyramidSideInset"
     )
     val pyramidVerticalPad by animateDpAsState(
         targetValue = if (applyPyramid) (9.5f + pyramidWeightFactor * 3.5f).dp else 13.dp,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = 480f),
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 480f),
         label = "pyramidVerticalPad"
     )
     val pyramidTitleSp = if (applyPyramid) (14.5f + pyramidWeightFactor * 1.5f).sp else 16.sp
@@ -2807,7 +2811,7 @@ fun CustomizableTaskTicketCard(
         triggerConfirmHaptic()
         val shouldFlyOut = chosenAction == TodayLeftSwipeAction.DELETE ||
             chosenAction == TodayLeftSwipeAction.ARCHIVE ||
-            (enableRightSwipe && chosenAction.removesFromToday)
+            (flyOutOnDefer && chosenAction.removesFromToday)
         if (shouldFlyOut) {
             isCompleting = true
             scope.launch {
@@ -2828,7 +2832,7 @@ fun CustomizableTaskTicketCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = pyramidSideInset)
+            .padding(horizontal = pyramidSideInset.coerceAtLeast(0.dp))
             .zIndex(if (activeWheelSlot >= 0 || swipeOffsetX.value < -12f) 14f else if (isFocused) 2f else 0f)
     ) {
         if (isTodo && enableRightSwipe && swipeOffsetX.value > 12f) {
@@ -3139,7 +3143,12 @@ fun CustomizableTaskTicketCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 12.dp, top = pyramidVerticalPad, bottom = pyramidVerticalPad),
+                        .padding(
+                            start = 16.dp,
+                            end = 12.dp,
+                            top = pyramidVerticalPad.coerceAtLeast(0.dp),
+                            bottom = pyramidVerticalPad.coerceAtLeast(0.dp)
+                        ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -3978,9 +3987,11 @@ fun PermanentQuickCaptureBar(
                 val plusPlaceable = measurables[0].measure(loose)
                 val rowPlaceable = measurables[1].measure(loose)
                 val collapsedW = plusPlaceable.width
-                val expandedW = rowPlaceable.width
+                val expandedW = rowPlaceable.width.coerceAtLeast(collapsedW)
+                val maxAllowedW = if (constraints.hasBoundedWidth) constraints.maxWidth.coerceAtLeast(collapsedW) else Int.MAX_VALUE
                 val rawWidth = collapsedW + (expandedW - collapsedW) * toolsExpandProgress
-                val width = rawWidth.roundToInt().coerceIn(collapsedW, (expandedW * 1.06f).roundToInt())
+                val maxAnimW = (expandedW * 1.06f).roundToInt().coerceAtMost(maxAllowedW)
+                val width = rawWidth.roundToInt().coerceIn(collapsedW.coerceAtMost(maxAnimW), maxAnimW).coerceAtLeast(0)
                 val height = maxOf(plusPlaceable.height, rowPlaceable.height)
                 layout(width, height) {
                     if (toolsExpandProgress < 0.65f) {

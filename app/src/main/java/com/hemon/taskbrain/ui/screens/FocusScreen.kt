@@ -1655,7 +1655,16 @@ private fun FocusTabTaskList(
         tabSpotlightItem?.task?.id == focusedTaskId || tabRemainingList.any { it.task.id == focusedTaskId }
     )
     val isAllTab = tab == FocusTab.ALL_TODO
-    val allowRightSwipeComplete = tab == FocusTab.TODAY_AND_OVERDUE
+    val allowRightSwipeComplete = tab == FocusTab.TODAY_AND_OVERDUE || tab == FocusTab.ALL_TODO
+    val allTabWheelSlots = remember {
+        listOf(
+            TodayLeftSwipeAction.TONIGHT_20,
+            TodayLeftSwipeAction.TODAY_NOW,
+            TodayLeftSwipeAction.TOMORROW_930
+        )
+    }
+    val effectiveLeftAction = if (isAllTab) TodayLeftSwipeAction.TODAY_NOW else settings.todayLeftSwipeAction
+    val effectiveWheelSlots = if (isAllTab) allTabWheelSlots else settings.leftSwipeWheelSlots
     val fallbackSwapPx = with(density) { 86.dp.toPx() }
     val edgeScrollZonePx = with(density) { 68.dp.toPx() }
     val maxScrollStepPx = with(density) { 14.dp.toPx() }
@@ -2052,11 +2061,12 @@ private fun FocusTabTaskList(
                                     if (isItemTempFocus) onClearTempFocus()
                                     else onActivateTempFocus(item.task.id, null)
                                 },
-                                enableRightSwipe = false,
+                                enableRightSwipe = true,
                                 enableLeftSwipe = true,
-                                todayLeftSwipeAction = settings.todayLeftSwipeAction,
+                                flyOutOnDefer = false,
+                                todayLeftSwipeAction = effectiveLeftAction,
                                 leftSwipeWheelEnabled = settings.leftSwipeWheelEnabled,
-                                leftSwipeWheelSlots = settings.leftSwipeWheelSlots,
+                                leftSwipeWheelSlots = effectiveWheelSlots,
                                 onTodayLeftSwipeAction = { action ->
                                     onClearFocus()
                                     onTodayLeftSwipe(item, action)
@@ -2099,11 +2109,12 @@ private fun FocusTabTaskList(
                             if (isItemTempFocus) onClearTempFocus()
                             else onActivateTempFocus(item.task.id, null)
                         },
-                        enableRightSwipe = false,
+                        enableRightSwipe = true,
                         enableLeftSwipe = true,
-                        todayLeftSwipeAction = settings.todayLeftSwipeAction,
+                        flyOutOnDefer = false,
+                        todayLeftSwipeAction = effectiveLeftAction,
                         leftSwipeWheelEnabled = settings.leftSwipeWheelEnabled,
-                        leftSwipeWheelSlots = settings.leftSwipeWheelSlots,
+                        leftSwipeWheelSlots = effectiveWheelSlots,
                         onTodayLeftSwipeAction = { action ->
                             onClearFocus()
                             onTodayLeftSwipe(item, action)
@@ -2222,9 +2233,10 @@ private fun FocusTabTaskList(
                             },
                             enableRightSwipe = allowRightSwipeComplete,
                             enableLeftSwipe = tab != FocusTab.DONE_AND_ARCHIVED,
-                            todayLeftSwipeAction = if (tab != FocusTab.DONE_AND_ARCHIVED) settings.todayLeftSwipeAction else TodayLeftSwipeAction.DISABLED,
+                            flyOutOnDefer = tab == FocusTab.TODAY_AND_OVERDUE,
+                            todayLeftSwipeAction = if (tab != FocusTab.DONE_AND_ARCHIVED) effectiveLeftAction else TodayLeftSwipeAction.DISABLED,
                             leftSwipeWheelEnabled = settings.leftSwipeWheelEnabled,
-                            leftSwipeWheelSlots = settings.leftSwipeWheelSlots,
+                            leftSwipeWheelSlots = effectiveWheelSlots,
                             onTodayLeftSwipeAction = if (tab != FocusTab.DONE_AND_ARCHIVED) {
                                 { action ->
                                     onClearFocus()

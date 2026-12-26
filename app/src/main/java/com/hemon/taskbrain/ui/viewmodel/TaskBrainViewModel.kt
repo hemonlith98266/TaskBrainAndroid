@@ -1378,9 +1378,18 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    /** 今日列表任务卡左滑自定义快捷动作执行 */
+    /** 今日/全部列表任务卡左滑自定义快捷动作执行 */
     fun executeTodayLeftSwipe(item: TaskWithSubSteps, action: TodayLeftSwipeAction) {
         when (action) {
+            TodayLeftSwipeAction.TODAY_NOW -> {
+                viewModelScope.launch {
+                    val tz = settingsRepo.getCurrentSettings().timezone
+                    val targetToday = TimeUtils.computePullToTodayMillis(item.task.remindAtMillis, tz)
+                    taskRepo.snoozeTaskToTimestamp(item.task.id, targetToday)
+                    val friendly = TimeUtils.formatFriendly(targetToday, tz)
+                    emitToast("已排到$friendly")
+                }
+            }
             TodayLeftSwipeAction.TOMORROW_930 -> {
                 viewModelScope.launch {
                     val tz = settingsRepo.getCurrentSettings().timezone
@@ -1576,6 +1585,12 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     /** 试听当前提醒音效 */
     fun previewReminderSound(mode: ReminderSoundMode) {
         app.notificationHelper.previewSound(mode)
+    }
+
+    /** 预约 5 秒后后台测试闹钟（验证锁屏/切桌面后系统级闹钟穿透能力） */
+    fun scheduleTestBackgroundReminder() {
+        app.reminderScheduler.scheduleTestReminderIn5Seconds()
+        emitToast("已预约 5 秒后提醒，可立即切回桌面或锁屏测试")
     }
 
     fun testApiConnection(baseUrl: String, model: String, apiKey: String) {
