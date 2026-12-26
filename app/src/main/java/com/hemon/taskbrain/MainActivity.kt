@@ -1,7 +1,6 @@
 package com.hemon.taskbrain
 
 import android.Manifest
-import android.app.Activity
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -10,7 +9,6 @@ import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
-import android.speech.RecognizerIntent
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -68,6 +66,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.hemon.taskbrain.reminder.NotificationHelper
 import com.hemon.taskbrain.ui.components.PermanentQuickCaptureBar
 import com.hemon.taskbrain.ui.components.TaskBrainCanvas
@@ -86,11 +86,15 @@ import com.hemon.taskbrain.ui.viewmodel.TaskBrainViewModel
 import com.hemon.taskbrain.util.AppUpdateManager
 import com.hemon.taskbrain.util.DocumentExtractor
 import com.hemon.taskbrain.util.ImageCompressor
-import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.util.Locale
 
 private sealed interface AppRoute {
     data object Focus : AppRoute
@@ -104,6 +108,12 @@ private sealed interface AppRoute {
  * - 挂载清单/日历主界面、详情、设置、傻瓜救场、全屏单步引导、批量预览抽屉与 5 秒撤销 Snackbar
  */
 class MainActivity : ComponentActivity() {
+
+    companion object {
+        private const val STATE_CAMERA_URI = "state_pending_camera_uri"
+        private const val STATE_ROUTE_KIND = "state_route_kind"
+        private const val STATE_ROUTE_TASK_ID = "state_route_task_id"
+    }
 
     private val viewModel: TaskBrainViewModel by viewModels()
 
@@ -122,18 +132,6 @@ class MainActivity : ComponentActivity() {
     private val requestNotificationPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { /* 权限结果自动反映在设置页体检灯中 */ }
-
-    private val voiceRecognizerLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val matches = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
-            val best = matches?.firstOrNull()
-            if (!best.isNullOrBlank()) {
-                viewModel.appendVoiceText(best)
-            }
-        }
-    }
 
     private val galleryPickerLauncher = registerForActivityResult(
         ActivityResultContracts.GetMultipleContents()
@@ -163,6 +161,8 @@ class MainActivity : ComponentActivity() {
         val uri = pendingCameraUri
         if (success && uri != null) {
             viewModel.addCaptureImages(listOf(uri))
+        } else if (uri != null) {
+            runCatching { contentResolver.delete(uri, null, null) }
         }
         pendingCameraUri = null
     }
@@ -179,8 +179,32 @@ class MainActivity : ComponentActivity() {
         if (uri != null) viewModel.importBackupFromUri(uri)
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        pendingCameraUri?.let { outState.putString(STATE_CAMERA_URI, it.toString()) }
+        when (val r = currentRoute) {
+            AppRoute.Focus -> outState.putString(STATE_ROUTE_KIND, "focus")
+            AppRoute.Settings -> outState.putString(STATE_ROUTE_KIND, "settings")
+            is AppRoute.Detail -> {
+                outState.putString(STATE_ROUTE_KIND, "detail")
+                outState.putLong(STATE_ROUTE_TASK_ID, r.taskId)
+            }
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState != null) {
+            pendingCameraUri = savedInstanceState.getString(STATE_CAMERA_URI)?.let { Uri.parse(it) }
+            currentRoute = when (savedInstanceState.getString(STATE_ROUTE_KIND)) {
+                "settings" -> AppRoute.Settings
+                "detail" -> {
+                    val id = savedInstanceState.getLong(STATE_ROUTE_TASK_ID, -1L)
+                    if (id > 0L) AppRoute.Detail(id) else AppRoute.Focus
+                }
+                else -> AppRoute.Focus
+            }
+        }
         requestHighestSupportedRefreshRate()
 
         enableEdgeToEdge(
@@ -195,7 +219,9 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        handleIntent(intent)
+        if (savedInstanceState == null) {
+            handleIntent(intent)
+        }
 
         setContent {
             // 根层仅订阅 themeMode，彻底隔绝打字/搜索/切 Tab 等高频状态，杜绝系统栏反复重绘
@@ -229,29 +255,50 @@ class MainActivity : ComponentActivity() {
                 }
 
                 LaunchedEffect(Unit) {
-                    AppUpdateManager.pendingConfirmIntent.collect { confirmIntent ->
-                        runCatching {
-                            this@MainActivity.startActivity(confirmIntent)
-                        }.onFailure {
-                            confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            runCatching { startActivity(confirmIntent) }
+                    lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                        AppUpdateManager.pendingConfirmIntent.collect { confirmIntent ->
+                            if (confirmIntent != null) {
+                                AppUpdateManager.consumePendingConfirmIntent()
+                                runCatching {
+                                    this@MainActivity.startActivity(confirmIntent)
+                                }.onFailure {
+                                    confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                    runCatching { startActivity(confirmIntent) }
+                                }
+                            }
                         }
                     }
                 }
 
+                // 精准追踪第一要务倒计时到期，避免到期后极光一直停留在高活力态
+                val tempFocusUntilFlow = remember(viewModel) {
+                    viewModel.settings.map { it.tempFocusTaskId to it.tempFocusUntilMillis }.distinctUntilChanged()
+                }
+                val tempFocusPair by tempFocusUntilFlow.collectAsState(initial = null to 0L)
+                var isTempFocusLive by remember { mutableStateOf(false) }
+                LaunchedEffect(tempFocusPair) {
+                    val (focusId, untilMs) = tempFocusPair
+                    val remain = untilMs - System.currentTimeMillis()
+                    if (focusId != null && remain > 0L) {
+                        isTempFocusLive = true
+                        delay(remain + 200L)
+                    }
+                    isTempFocusLive = false
+                }
+
                 // 全局极光活力呼吸联动：仅在布尔态切换时发射，打字期间 0 发射
-                val auroraHighEnergyFlow = remember(viewModel) {
+                val auroraBusyFlow = remember(viewModel) {
                     combine(
                         viewModel.captureBarState.map { it.isAnalyzing || it.isParsingDocs }.distinctUntilChanged(),
                         viewModel.isBreakingDownMicroSteps,
                         viewModel.rescueState.map { it.isLoadingAi }.distinctUntilChanged(),
-                        viewModel.settings.map { it.hasActiveTempFocus(System.currentTimeMillis()) }.distinctUntilChanged(),
                         viewModel.activeGuideTaskId.map { it != null }.distinctUntilChanged()
-                    ) { analyzing, breaking, rescueAi, tempFocus, inGuide ->
-                        analyzing || breaking || rescueAi || tempFocus || inGuide
+                    ) { analyzing, breaking, rescueAi, inGuide ->
+                        analyzing || breaking || rescueAi || inGuide
                     }.distinctUntilChanged()
                 }
-                val auroraHighEnergy by auroraHighEnergyFlow.collectAsState(initial = false)
+                val auroraBusy by auroraBusyFlow.collectAsState(initial = false)
+                val auroraHighEnergy = auroraBusy || isTempFocusLive
 
                 val isOverlayCoveringFlow = remember(viewModel) {
                     combine(
@@ -265,6 +312,11 @@ class MainActivity : ComponentActivity() {
 
                 // 全 App 唯一单实例视频同款 AGSL 极光背景：切页/弹覆层相位永不断裂、零双倍全屏过绘
                 TaskBrainCanvas(auroraHighEnergy = auroraHighEnergy) {
+                    // 路由级返回拦截必须先于 AnimatedContent 注册，确保设置页/详情页内的子抽屉 BackHandler 优先消费返回键
+                    BackHandler(enabled = currentRoute != AppRoute.Focus) {
+                        currentRoute = AppRoute.Focus
+                    }
+
                     Box(modifier = Modifier.fillMaxSize()) {
                         AnimatedContent(
                             targetState = currentRoute,
@@ -301,7 +353,6 @@ class MainActivity : ComponentActivity() {
                                         viewModel = viewModel,
                                         onOpenSettings = { currentRoute = AppRoute.Settings },
                                         onOpenTaskDetail = { id -> currentRoute = AppRoute.Detail(id) },
-                                        onRequestVoice = ::launchVoiceInput,
                                         onRequestCamera = ::launchCameraCapture,
                                         onRequestGallery = { galleryPickerLauncher.launch("image/*") },
                                         onRequestDocument = ::launchDocumentPicker
@@ -338,7 +389,6 @@ class MainActivity : ComponentActivity() {
                         MainOverlaysHost(
                             viewModel = viewModel,
                             currentRoute = currentRoute,
-                            onNavigateToFocus = { currentRoute = AppRoute.Focus },
                             onNavigateToDetail = { id -> currentRoute = AppRoute.Detail(id) },
                             onNavigateToSettings = { currentRoute = AppRoute.Settings }
                         )
@@ -353,7 +403,6 @@ class MainActivity : ComponentActivity() {
         viewModel: TaskBrainViewModel,
         onOpenSettings: () -> Unit,
         onOpenTaskDetail: (Long) -> Unit,
-        onRequestVoice: () -> Unit,
         onRequestCamera: () -> Unit,
         onRequestGallery: () -> Unit,
         onRequestDocument: () -> Unit
@@ -402,6 +451,7 @@ class MainActivity : ComponentActivity() {
             onOpenTaskDetail = onOpenTaskDetail,
             onOpenRescueMode = viewModel::openRescueMode,
             onMarkDone = viewModel::markDone,
+            onMarkTasksDone = viewModel::markTasksDone,
             onExecuteCustomAction = viewModel::executeCardQuickAction,
             onTodayLeftSwipe = viewModel::executeTodayLeftSwipe,
             onToggleSubStep = viewModel::toggleSubStep,
@@ -418,12 +468,10 @@ class MainActivity : ComponentActivity() {
             onDismissPickTime = viewModel::dismissPickTimeDialog,
             onApplyPickedTime = viewModel::applyPickedTime,
             onReorderTask = viewModel::reorderTaskByNeighbors,
-            bottomCaptureBar = { placeholder ->
+            bottomCaptureBar = {
                 CaptureBarHost(
                     viewModel = viewModel,
                     defaultTempFocusMinutes = settings.tempFocusDefaultMinutes,
-                    placeholder = placeholder,
-                    onRequestVoice = onRequestVoice,
                     onRequestCamera = onRequestCamera,
                     onRequestGallery = onRequestGallery,
                     onRequestDocument = onRequestDocument
@@ -437,8 +485,6 @@ class MainActivity : ComponentActivity() {
     private fun CaptureBarHost(
         viewModel: TaskBrainViewModel,
         defaultTempFocusMinutes: Int,
-        placeholder: String,
-        onRequestVoice: () -> Unit,
         onRequestCamera: () -> Unit,
         onRequestGallery: () -> Unit,
         onRequestDocument: () -> Unit
@@ -453,10 +499,8 @@ class MainActivity : ComponentActivity() {
             isTranscribingVoice = captureBarState.isTranscribingVoice,
             setAsTopPriority = captureBarState.setAsTopPriority,
             defaultTempFocusMinutes = defaultTempFocusMinutes,
-            placeholder = placeholder,
             onTextChange = viewModel::updateCaptureText,
             onToggleTopPriority = viewModel::toggleCaptureTopPriority,
-            onRequestVoice = onRequestVoice,
             onVoiceAudioRecorded = viewModel::transcribeVoiceAudio,
             onRequestCamera = onRequestCamera,
             onRequestGallery = onRequestGallery,
@@ -464,7 +508,7 @@ class MainActivity : ComponentActivity() {
             onRemoveImage = viewModel::removeCaptureImage,
             onRemoveDocument = viewModel::removeCaptureDocument,
             onSubmit = viewModel::submitAiCapture,
-            onCancelAnalyze = viewModel::cancelActiveAiParse
+            onCancelAnalyze = { viewModel.cancelActiveAiParse() }
         )
     }
 
@@ -513,12 +557,9 @@ class MainActivity : ComponentActivity() {
                 )
             },
             onReplanDraft = viewModel::replanTaskDraft,
-            onToggleSubStep = viewModel::toggleSubStep,
-            onAddSubStep = viewModel::addSubStep,
-            onDeleteSubStep = viewModel::deleteSubStep,
-            onMarkDone = viewModel::markDone,
+            onSaveAndMarkDone = viewModel::saveTaskDetailsAndMarkDone,
             onReopen = viewModel::reopenTask,
-            onArchive = viewModel::archiveTask,
+            onSaveAndArchive = viewModel::saveTaskDetailsAndArchive,
             onDelete = viewModel::deleteTask
         )
     }
@@ -552,7 +593,6 @@ class MainActivity : ComponentActivity() {
             onSetTodayLeftSwipeAction = viewModel::setTodayLeftSwipeAction,
             onSetLeftSwipeWheelEnabled = viewModel::setLeftSwipeWheelEnabled,
             onUpdateLeftSwipeWheelSlot = viewModel::updateLeftSwipeWheelSlot,
-            onApplyCardPreset = viewModel::applyCardPreset,
             onSelectPreset = viewModel::selectProviderPreset,
             onSaveApiConfig = viewModel::saveApiConfig,
             onSaveAiProfile = viewModel::saveAiProfile,
@@ -571,6 +611,7 @@ class MainActivity : ComponentActivity() {
             onRemoveCustomHoliday = viewModel::removeCustomHoliday,
             onSetReminderSoundMode = viewModel::setReminderSoundMode,
             onPreviewReminderSound = viewModel::previewReminderSound,
+            onStopSoundPreview = viewModel::stopReminderSoundPreview,
             onScheduleTestBackgroundReminder = viewModel::scheduleTestBackgroundReminder,
             onExportBackup = onExportBackup,
             onImportBackup = onImportBackup,
@@ -599,7 +640,6 @@ class MainActivity : ComponentActivity() {
     private fun MainOverlaysHost(
         viewModel: TaskBrainViewModel,
         currentRoute: AppRoute,
-        onNavigateToFocus: () -> Unit,
         onNavigateToDetail: (Long) -> Unit,
         onNavigateToSettings: () -> Unit
     ) {
@@ -615,23 +655,37 @@ class MainActivity : ComponentActivity() {
         val snackbarHostState = remember { SnackbarHostState() }
 
         LaunchedEffect(Unit) {
-            viewModel.messages.collectLatest { banner ->
-                val res = snackbarHostState.showSnackbar(
-                    message = banner.text,
-                    actionLabel = banner.actionLabel,
-                    duration = if (banner.actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short
-                )
-                if (res == SnackbarResult.ActionPerformed) {
-                    banner.onAction?.invoke()
+            var activeSnackJob: Job? = null
+            var activeHasAction = false
+            viewModel.messages.collect { banner ->
+                if (activeSnackJob?.isActive == true) {
+                    if (!activeHasAction) {
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                        activeSnackJob?.cancelAndJoin()
+                    } else {
+                        // 保留带「撤销」动作的 Snackbar，等待用户点击或自然结束后再展示下一条
+                        activeSnackJob?.join()
+                    }
+                }
+                activeHasAction = banner.actionLabel != null
+                activeSnackJob = launch {
+                    val res = snackbarHostState.showSnackbar(
+                        message = banner.text,
+                        actionLabel = banner.actionLabel,
+                        duration = if (banner.actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short
+                    )
+                    if (res == SnackbarResult.ActionPerformed) {
+                        banner.onAction?.invoke()
+                    }
                 }
             }
         }
 
-        BackHandler(enabled = activeGuideTaskId != null || rescueState.isVisible || currentRoute != AppRoute.Focus) {
+        // 仅在全屏救场/单步引导覆层激活时拦截返回，避免劫持下层页面的 BottomSheet 返回键
+        BackHandler(enabled = activeGuideTaskId != null || rescueState.isVisible) {
             when {
                 activeGuideTaskId != null -> viewModel.exitStepGuide()
                 rescueState.isVisible -> viewModel.closeRescueMode()
-                else -> onNavigateToFocus()
             }
         }
 
@@ -777,9 +831,9 @@ class MainActivity : ComponentActivity() {
                     text = {
                         Text(
                             text = "当前服务商（${settings.providerPreset.displayName}）余额为 ${
-                                "%.2f".format(settings.lastKnownBalance)
+                                "%.2f".format(Locale.US, settings.lastKnownBalance)
                             } ${settings.lastKnownBalanceCurrency}，已低于设定阈值 ${
-                                "%.2f".format(settings.lowBalanceThreshold)
+                                "%.2f".format(Locale.US, settings.lowBalanceThreshold)
                             } ${settings.lastKnownBalanceCurrency}。建议及时充值以免影响 AI 解析。",
                             color = tokens.textSecondary
                         )
@@ -878,32 +932,44 @@ class MainActivity : ComponentActivity() {
             Intent.ACTION_SEND -> {
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)
                 val uris = collectSharedUris(intent)
-                dispatchIncomingShare(text, uris, intent.type)
+                val mime = intent.type
+                intent.action = null
+                dispatchIncomingShare(text, uris, mime)
             }
 
             Intent.ACTION_SEND_MULTIPLE -> {
                 val text = intent.getStringExtra(Intent.EXTRA_TEXT)
                 val uris = collectSharedUris(intent)
-                dispatchIncomingShare(text, uris, intent.type)
+                val mime = intent.type
+                intent.action = null
+                dispatchIncomingShare(text, uris, mime)
             }
 
             Intent.ACTION_VIEW -> {
                 val uris = collectSharedUris(intent)
+                val mime = intent.type
+                intent.action = null
                 if (uris.isNotEmpty()) {
-                    dispatchIncomingShare(null, uris, intent.type)
+                    dispatchIncomingShare(null, uris, mime)
                 }
             }
         }
     }
 
-    /** 兼容微信 / 企业微信 / 飞书 / 钉钉 / WPS：合并读取 EXTRA_STREAM、intent.data 与 clipData */
+    /** 兼容微信 / 企业微信 / 飞书 / 钉钉 / WPS：按 Action 类型精准读取 EXTRA_STREAM、intent.data 与 clipData */
     private fun collectSharedUris(intent: Intent): List<Uri> {
         val result = linkedSetOf<Uri>()
-        IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let {
-            result.add(it)
-        }
-        IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.forEach {
-            result.add(it)
+        when (intent.action) {
+            Intent.ACTION_SEND_MULTIPLE -> {
+                IntentCompat.getParcelableArrayListExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.forEach {
+                    result.add(it)
+                }
+            }
+            else -> {
+                IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)?.let {
+                    result.add(it)
+                }
+            }
         }
         intent.data?.let { result.add(it) }
         intent.clipData?.let { clip ->
@@ -950,16 +1016,6 @@ class MainActivity : ComponentActivity() {
             )
         }.onFailure {
             Toast.makeText(this, "无法打开系统文件选择器：${it.message}", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun launchVoiceInput() {
-        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-            putExtra(RecognizerIntent.EXTRA_PROMPT, "请说出你的备忘与提醒时间")
-        }
-        runCatching { voiceRecognizerLauncher.launch(intent) }.onFailure {
-            Toast.makeText(this, "当前设备未安装系统语音识别服务，请使用输入法语音键", Toast.LENGTH_LONG).show()
         }
     }
 

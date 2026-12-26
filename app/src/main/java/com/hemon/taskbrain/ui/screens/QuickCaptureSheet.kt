@@ -33,7 +33,9 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -54,6 +56,7 @@ import com.hemon.taskbrain.ui.components.bounceClick
 import com.hemon.taskbrain.ui.components.PrismaticPullToScoreBadge
 import com.hemon.taskbrain.ui.components.samplePrioritySpectrum
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
+import com.hemon.taskbrain.util.TimeUtils
 import java.time.ZoneId
 
 /**
@@ -75,15 +78,21 @@ fun BatchPreviewSheet(
 ) {
     val tokens = LocalTaskBrainTokens.current
     var cachedItems by remember { mutableStateOf(items) }
-    if (items.isNotEmpty()) {
-        cachedItems = items
-    }
     var editingItem by remember { mutableStateOf<BatchPreviewItem?>(null) }
-    if (items.isEmpty() && editingItem != null) {
-        editingItem = null
-    }
+    var isSubmitting by remember { mutableStateOf(false) }
 
     val sheetVisible = items.isNotEmpty() && isVisible
+    LaunchedEffect(items) {
+        if (items.isNotEmpty()) {
+            cachedItems = items
+        } else {
+            editingItem = null
+        }
+    }
+    LaunchedEffect(sheetVisible) {
+        if (sheetVisible) isSubmitting = false
+    }
+
     val activeItems = if (items.isNotEmpty()) items else cachedItems
     val selectedCount = activeItems.count { it.selected }
 
@@ -133,13 +142,16 @@ fun BatchPreviewSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 activeItems.forEach { item ->
-                    BatchPreviewTicketRow(
-                        item = item,
-                        onToggleSelect = { onToggleSelect(item.localKey) },
-                        onToggleTopPriority = { onToggleTopPriority(item.localKey) },
-                        onScoreChange = { newScore -> onScoreChange(item.localKey, newScore) },
-                        onEdit = { editingItem = item }
-                    )
+                    key(item.localKey) {
+                        BatchPreviewTicketRow(
+                            item = item,
+                            timezone = timezone,
+                            onToggleSelect = { onToggleSelect(item.localKey) },
+                            onToggleTopPriority = { onToggleTopPriority(item.localKey) },
+                            onScoreChange = { newScore -> onScoreChange(item.localKey, newScore) },
+                            onEdit = { editingItem = item }
+                        )
+                    }
                 }
             }
 
@@ -160,8 +172,13 @@ fun BatchPreviewSheet(
                     }
                 }
                 Button(
-                    enabled = selectedCount > 0,
-                    onClick = onCommitSelected,
+                    enabled = sheetVisible && selectedCount > 0 && !isSubmitting,
+                    onClick = {
+                        if (!isSubmitting) {
+                            isSubmitting = true
+                            onCommitSelected()
+                        }
+                    },
                     shape = RoundedCornerShape(999.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = tokens.accentBlue,
@@ -192,6 +209,7 @@ fun BatchPreviewSheet(
 @Composable
 private fun BatchPreviewTicketRow(
     item: BatchPreviewItem,
+    timezone: String,
     onToggleSelect: () -> Unit,
     onToggleTopPriority: () -> Unit,
     onScoreChange: (Int) -> Unit,
@@ -292,8 +310,15 @@ private fun BatchPreviewTicketRow(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     val recur = RecurrenceRule.displayLabel(draft.recurrence)
+                    val formattedTime = remember(draft.remindTime, timezone) {
+                        val raw = draft.remindTime.trim()
+                        if (raw.isEmpty()) ""
+                        else TimeUtils.parseDateTimeMillis(raw, timezone)
+                            ?.let { TimeUtils.formatFriendly(it, timezone) }
+                            ?: raw.take(16)
+                    }
                     val meta = buildString {
-                        if (draft.remindTime.isNotBlank()) append(draft.remindTime.takeLast(11))
+                        if (formattedTime.isNotBlank()) append(formattedTime)
                         if (recur.isNotEmpty()) append(" · $recur")
                         draft.tags.firstOrNull()?.let { append(" · #$it") }
                     }
@@ -349,10 +374,10 @@ private fun SingleDraftEditSheet(
 ) {
     val tokens = LocalTaskBrainTokens.current
     var cachedItem by remember { mutableStateOf(item) }
-    if (item != null) {
-        cachedItem = item
+    LaunchedEffect(item) {
+        if (item != null) cachedItem = item
     }
-    val active = cachedItem
+    val active = item ?: cachedItem
 
     ObsidianInWindowBottomSheet(
         visible = item != null,

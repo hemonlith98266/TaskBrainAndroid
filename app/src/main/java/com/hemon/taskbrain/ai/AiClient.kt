@@ -2,6 +2,7 @@ package com.hemon.taskbrain.ai
 
 import com.hemon.taskbrain.data.local.TaskEntity
 import com.hemon.taskbrain.data.settings.SettingsState
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -24,6 +25,7 @@ import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.File
 import java.io.IOException
+import java.util.Locale
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -123,6 +125,8 @@ class AiClient {
                 throw IllegalStateException("未识别到有效任务，请换一种说法或补充细节")
             }
             valid
+        }.onFailure { err ->
+            if (err is CancellationException) throw err
         }
     }
 
@@ -214,10 +218,11 @@ class AiClient {
                 trackAsParseCall = false
             )
             val cleaned = extractJsonObject(raw)
-            val obj = json.parseToJsonElement(cleaned).jsonObject
-            val nextAction = obj["next_action"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            val notes = obj["notes"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
-            val steps = obj["sub_steps"]?.jsonArray
+            val obj = json.parseToJsonElement(cleaned) as? JsonObject
+                ?: throw IllegalStateException("AI 重排结果不是有效 JSON 对象")
+            val nextAction = (obj["next_action"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            val notes = (obj["notes"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+            val steps = (obj["sub_steps"] as? JsonArray)
                 ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull?.trim() }
                 ?.filter { it.isNotEmpty() }
                 ?.take(6)
@@ -248,14 +253,13 @@ class AiClient {
             val latency = System.currentTimeMillis() - start
             ApiPingResult(
                 success = true,
-                latencyMs = latency,
                 message = "连接成功 (${latency}ms) · 响应：${reply.trim().take(24)}"
             )
         } catch (e: Exception) {
+            if (e is CancellationException) throw e
             val latency = System.currentTimeMillis() - start
             ApiPingResult(
                 success = false,
-                latencyMs = latency,
                 message = "连接失败 (${latency}ms)：${e.message ?: e.javaClass.simpleName}"
             )
         }
@@ -300,27 +304,29 @@ class AiClient {
                         }
                     )
                 }
-                val root = json.parseToJsonElement(raw).jsonObject
-                val infos = root["balance_infos"]?.jsonArray
-                if (infos != null && infos.isNotEmpty()) {
+                val root = json.parseToJsonElement(raw) as? JsonObject
+                val infos = root?.get("balance_infos") as? JsonArray
+                val infoObjects = infos?.mapNotNull { it as? JsonObject }.orEmpty()
+                if (infoObjects.isNotEmpty()) {
                     // 优先取 CNY，其次取第一项
-                    val chosen = infos.mapNotNull { it as? JsonObject }
-                        .firstOrNull { it["currency"]?.jsonPrimitive?.contentOrNull.equals("CNY", ignoreCase = true) }
-                        ?: infos.first().jsonObject
-                    val currency = chosen["currency"]?.jsonPrimitive?.contentOrNull ?: "CNY"
-                    val total = chosen["total_balance"]?.jsonPrimitive?.contentOrNull?.toDoubleOrNull()
+                    val chosen = infoObjects.firstOrNull {
+                        (it["currency"] as? JsonPrimitive)?.contentOrNull.equals("CNY", ignoreCase = true)
+                    } ?: infoObjects.first()
+                    val currency = (chosen["currency"] as? JsonPrimitive)?.contentOrNull ?: "CNY"
+                    val total = (chosen["total_balance"] as? JsonPrimitive)?.contentOrNull?.toDoubleOrNull()
                     if (total != null) {
                         return@runCatching ApiBalanceResult(
                             supported = true,
                             balance = total,
                             currency = currency,
-                            message = "当前余额 ${"%.2f".format(total)} $currency"
+                            message = "当前余额 ${"%.2f".format(Locale.US, total)} $currency"
                         )
                     }
                 }
                 ApiBalanceResult(supported = false, message = "未解析到有效余额字段")
             }
         }.getOrElse { err ->
+            if (err is CancellationException) throw err
             ApiBalanceResult(supported = false, message = "查询余额失败：${err.message ?: err.javaClass.simpleName}")
         }
     }
@@ -342,11 +348,12 @@ class AiClient {
                 if (!resp.isSuccessful) {
                     throw IOException("HTTP ${resp.code}: ${raw.take(180).ifBlank { "无法拉取模型列表" }}")
                 }
-                val root = json.parseToJsonElement(raw).jsonObject
-                val dataArr = root["data"]?.jsonArray
+                val root = json.parseToJsonElement(raw) as? JsonObject
+                    ?: throw IllegalStateException("模型列表响应格式异常")
+                val dataArr = root["data"] as? JsonArray
                     ?: throw IllegalStateException("响应缺少 data 模型列表")
                 dataArr.mapNotNull { item ->
-                    (item as? JsonObject)?.get("id")?.jsonPrimitive?.contentOrNull?.trim()
+                    ((item as? JsonObject)?.get("id") as? JsonPrimitive)?.contentOrNull?.trim()
                 }.filter { it.isNotEmpty() }.distinct().sorted()
             }
         }
@@ -376,7 +383,7 @@ class AiClient {
 
             val req = Request.Builder()
                 .url(endpoint)
-                .header("Authorization", "Bearer $targetApiKey")
+                .header("Authorization", "Bearer ${targetApiKey.trim()}")
                 .post(multipart)
                 .build()
 
@@ -386,8 +393,8 @@ class AiClient {
                     val snippet = raw.take(180).ifBlank { "语音转写失败" }
                     throw IOException("HTTP ${resp.code}: $snippet")
                 }
-                val root = runCatching { json.parseToJsonElement(raw).jsonObject }.getOrNull()
-                val text = root?.get("text")?.jsonPrimitive?.contentOrNull?.trim()
+                val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
+                val text = (root?.get("text") as? JsonPrimitive)?.contentOrNull?.trim()
                     ?: raw.trim().takeIf { it.isNotEmpty() && !it.startsWith("{") }
                     ?: ""
                 if (text.isBlank()) {
@@ -400,13 +407,14 @@ class AiClient {
 
     private fun resolveTranscriptionConfig(settings: SettingsState): Triple<String, String, String> {
         fun isDirectAsrCapable(providerId: String, baseUrl: String): Boolean {
+            if (baseUrl.isBlank()) return false
             val low = baseUrl.lowercase()
             return providerId == "zhipu" ||
                 low.contains("bigmodel.cn") ||
                 low.contains("openai.com") ||
                 low.contains("groq.com") ||
                 low.contains("siliconflow") ||
-                (providerId == "custom" && baseUrl.isNotBlank())
+                providerId == "custom"
         }
 
         fun pickModel(baseUrl: String): String {
@@ -592,9 +600,18 @@ class AiClient {
         }
     }
 
+    private fun stripThinkBlocks(raw: String): String {
+        var text = raw.replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "").trim()
+        // 兼容部分推理代理漏输出开标签 <think>、仅返回 "...\n</think>\n{...}" 的情况
+        val orphanEnd = text.indexOf("</think>", ignoreCase = true)
+        if (orphanEnd >= 0) {
+            text = text.substring(orphanEnd + "</think>".length).trim()
+        }
+        return text
+    }
+
     private fun stripWrappers(raw: String): String {
-        var text = raw.trim()
-        text = text.replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "").trim()
+        var text = stripThinkBlocks(raw)
         if (text.startsWith("```")) {
             text = text.removePrefix("```json")
                 .removePrefix("```JSON")
@@ -602,17 +619,21 @@ class AiClient {
                 .trim()
             if (text.endsWith("```")) text = text.removeSuffix("```").trim()
         }
+        // 优先匹配最外层 JSON 对象（防止解释文本中出现 "[注]" 误判为数组）
+        if (text.startsWith("[")) {
+            return extractJsonArray(text)
+        }
         val objStart = text.indexOf('{')
         val arrStart = text.indexOf('[')
         return when {
-            arrStart in 0 until (if (objStart >= 0) objStart else Int.MAX_VALUE) -> extractJsonArray(text)
             objStart >= 0 -> extractJsonObject(text)
+            arrStart >= 0 -> extractJsonArray(text)
             else -> throw IllegalStateException("AI 返回内容中未找到合法 JSON：$raw")
         }
     }
 
     private fun extractJsonObject(raw: String): String {
-        val text = raw.replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "").trim()
+        val text = stripThinkBlocks(raw)
         val start = text.indexOf('{')
         val end = text.lastIndexOf('}')
         if (start >= 0 && end > start) return text.substring(start, end + 1)
@@ -620,7 +641,7 @@ class AiClient {
     }
 
     private fun extractJsonArray(raw: String): String {
-        val text = raw.replace(Regex("<think>[\\s\\S]*?</think>", RegexOption.IGNORE_CASE), "").trim()
+        val text = stripThinkBlocks(raw)
         val start = text.indexOf('[')
         val end = text.lastIndexOf(']')
         if (start >= 0 && end > start) return text.substring(start, end + 1)

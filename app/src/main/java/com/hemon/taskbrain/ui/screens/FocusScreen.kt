@@ -56,7 +56,6 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ChevronLeft
@@ -66,10 +65,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Schedule
-import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapVert
-import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
@@ -90,8 +86,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -214,6 +212,7 @@ fun FocusScreen(
     onOpenTaskDetail: (Long) -> Unit,
     onOpenRescueMode: () -> Unit,
     onMarkDone: (Long) -> Unit,
+    onMarkTasksDone: (Collection<Long>) -> Unit = { ids -> ids.forEach(onMarkDone) },
     onExecuteCustomAction: (TaskWithSubSteps, CardQuickAction) -> Unit,
     onTodayLeftSwipe: (TaskWithSubSteps, TodayLeftSwipeAction) -> Unit = { _, _ -> },
     onToggleSubStep: (SubStepEntity) -> Unit,
@@ -230,14 +229,25 @@ fun FocusScreen(
     onDismissPickTime: () -> Unit,
     onApplyPickedTime: (Long, String) -> Unit,
     onReorderTask: (Long, Long?, Long?) -> Unit,
-    bottomCaptureBar: @Composable (placeholder: String) -> Unit
+    bottomCaptureBar: @Composable () -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     var liveNowMillis by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                liveNowMillis = System.currentTimeMillis()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     LaunchedEffect(settings.tempFocusTaskId, settings.tempFocusUntilMillis) {
         liveNowMillis = System.currentTimeMillis()
-        while (settings.tempFocusTaskId != null && settings.tempFocusUntilMillis > liveNowMillis) {
-            delay(15_000L)
+        while (true) {
+            val isTempFocusRunning = settings.tempFocusTaskId != null && settings.tempFocusUntilMillis > liveNowMillis
+            delay(if (isTempFocusRunning) 15_000L else 60_000L)
             liveNowMillis = System.currentTimeMillis()
         }
     }
@@ -253,12 +263,10 @@ fun FocusScreen(
             .filter { it.task.status == TaskStatus.ARCHIVED }
             .sortedByDescending { it.task.completedAtMillis ?: it.task.updatedAtMillis }
     }
-    val doneOnlyCount = remember(allTasks) { allTasks.count { it.task.status == TaskStatus.DONE } }
     val overdueCount = remember(allTodo, now) { allTodo.count { it.task.remindAtMillis < now } }
     val overdueLowPriorityCount = remember(allTodo, now) {
         allTodo.count { it.task.remindAtMillis < now && it.task.weight < 70 }
     }
-    val urgentCount = remember(allTodo) { allTodo.count { it.task.weight >= 90 } }
     val showRescueCapsule = allTodo.size >= 5 || overdueCount >= 2
 
     val dateSubtitle = remember(settings.timezone, systemTimezoneId, todayDate) {
@@ -310,8 +318,18 @@ fun FocusScreen(
         selectedTaskIds = emptySet()
     }
 
-    // 多选全选用集合仅在多选态计算；普通浏览态切换标签筛选不重复扫描全表
-    val currentVisibleIds = remember(allTasks, selectedTab, selectedTag, searchQuery, endOfToday, isSelectionMode) {
+    // 多选全选用集合仅在多选态计算，与列表筛选口径严格一致（含子步骤关键词与此刻专注卡）
+    val currentVisibleIds = remember(
+        allTasks,
+        selectedTab,
+        selectedTag,
+        searchQuery,
+        endOfToday,
+        isSelectionMode,
+        settings.tempFocusTaskId,
+        settings.tempFocusUntilMillis,
+        now
+    ) {
         if (!isSelectionMode) {
             emptySet()
         } else {
@@ -324,14 +342,39 @@ fun FocusScreen(
                     t.title.lowercase().contains(q) ||
                     t.nextAction.lowercase().contains(q) ||
                     t.notes.lowercase().contains(q) ||
-                    t.tags.lowercase().contains(q)
+                    t.tags.lowercase().contains(q) ||
+                    item.subSteps.any { it.content.lowercase().contains(q) }
                 tagOk && queryOk
             }
+            val activeFocusId = settings.tempFocusTaskId?.takeIf { settings.hasActiveTempFocus(now) }
             when (selectedTab) {
-                FocusTab.TODAY_AND_OVERDUE -> base.filter { it.task.status == TaskStatus.TODO && it.task.remindAtMillis < endOfToday }
+                FocusTab.TODAY_AND_OVERDUE -> base.filter {
+                    it.task.status == TaskStatus.TODO && (it.task.remindAtMillis < endOfToday || it.task.id == activeFocusId)
+                }
                 FocusTab.ALL_TODO -> base.filter { it.task.status == TaskStatus.TODO }
                 FocusTab.DONE_AND_ARCHIVED -> base.filter { it.task.status == TaskStatus.DONE }
             }.map { it.task.id }.toSet()
+        }
+    }
+
+    // 切离清单视图或切换 Tab 时自动退出多选，防止多选条滞留日历页或跨 Tab 误删
+    LaunchedEffect(topSection, selectedTab) {
+        if (isSelectionMode && (topSection != TopSection.LIST || selectedTaskIds.isNotEmpty())) {
+            if (topSection != TopSection.LIST) {
+                isSelectionMode = false
+                selectedTaskIds = emptySet()
+            } else {
+                selectedTaskIds = emptySet()
+            }
+        }
+    }
+    // 筛选/搜索收窄时同步剔除已不可见的勾选 ID，杜绝误操作隐藏项
+    LaunchedEffect(currentVisibleIds, isSelectionMode) {
+        if (isSelectionMode) {
+            val pruned = selectedTaskIds.intersect(currentVisibleIds)
+            if (pruned.size != selectedTaskIds.size) {
+                selectedTaskIds = pruned
+            }
         }
     }
 
@@ -511,7 +554,7 @@ fun FocusScreen(
                 },
                 label = "calendarSectionFraction"
             ) { section -> if (section == TopSection.CALENDAR) 1f else 0f }
-            val stageSlidePx = with(LocalDensity.current) { 20.dp.toPx() }
+            val stageSlidePx = if (reduceMotion) 0f else with(LocalDensity.current) { 20.dp.toPx() }
 
             Box(modifier = Modifier.weight(1f)) {
                 if (calendarPreloaded) {
@@ -519,6 +562,7 @@ fun FocusScreen(
                     CalendarSectionContent(
                         calendarIndex = calendarIndex,
                         settings = settings,
+                        nowMillis = now,
                         todayDate = todayDate,
                         visibleMonth = visibleMonth,
                         selectedDate = selectedDate,
@@ -528,7 +572,6 @@ fun FocusScreen(
                         onToggleFocus = { id ->
                             if (calActive) focusedTaskId = if (focusedTaskId == id) null else id
                         },
-                        onClearFocus = { focusedTaskId = null },
                         onChangeMonth = { visibleMonth = it },
                         onSelectDate = {
                             selectedDate = it
@@ -545,6 +588,7 @@ fun FocusScreen(
                             focusedTaskId = null
                             onActivateTempFocus(id, mins)
                         },
+                        onClearTempFocus = onClearTempFocus,
                         onReopenTask = onReopenTask,
                         onDeleteTask = { id ->
                             if (focusedTaskId == id) focusedTaskId = null
@@ -571,9 +615,6 @@ fun FocusScreen(
                 ListSectionContent(
                     allTasks = allTasks,
                     allTodo = allTodo,
-                    doneOnlyCount = doneOnlyCount,
-                    urgentCount = urgentCount,
-                    dateSubtitle = dateSubtitle,
                     showRescueCapsule = showRescueCapsule,
                     settings = settings,
                     endOfToday = endOfToday,
@@ -746,7 +787,7 @@ fun FocusScreen(
                                         val toComplete = selectedTaskIds.toList()
                                         isSelectionMode = false
                                         selectedTaskIds = emptySet()
-                                        toComplete.forEach { onMarkDone(it) }
+                                        onMarkTasksDone(toComplete)
                                     }
                                     .clip(RoundedCornerShape(999.dp))
                                     .background(
@@ -814,13 +855,8 @@ fun FocusScreen(
                     }
                 }
             } else {
-                val placeholder = if (topSection == TopSection.CALENDAR) {
-                    "为 ${selectedDate.monthValue}月${selectedDate.dayOfMonth}日 记一条备忘..."
-                } else {
-                    "记一条备忘，支持语音、贴图或文档..."
-                }
                 // 独立状态插槽：打字仅重组输入条，彻底隔离首页列表与顶栏
-                bottomCaptureBar(placeholder)
+                bottomCaptureBar()
             }
         }
 
@@ -956,9 +992,6 @@ fun FocusScreen(
 private fun ListSectionContent(
     allTasks: List<TaskWithSubSteps>,
     allTodo: List<TaskWithSubSteps>,
-    doneOnlyCount: Int,
-    urgentCount: Int,
-    dateSubtitle: String,
     showRescueCapsule: Boolean,
     settings: SettingsState,
     endOfToday: Long,
@@ -1018,8 +1051,17 @@ private fun ListSectionContent(
         }
     }
 
-    // 底部三态胶囊只需计数：单遍统计不排序、不为非激活 Tab 分配排序列表
-    val tabCounts = remember(baseFiltered, endOfToday) {
+    // 优先检测是否处于「当前第一要务（临时专心置顶）」有效窗口内（遵循当前搜索与标签筛选）
+    val activeTempFocusItem = remember(baseFiltered, settings.tempFocusTaskId, settings.tempFocusUntilMillis, nowMillis) {
+        if (settings.hasActiveTempFocus(nowMillis)) {
+            baseFiltered.firstOrNull { it.task.status == TaskStatus.TODO && it.task.id == settings.tempFocusTaskId }
+        } else null
+    }
+    val isTempFocusActive = activeTempFocusItem != null
+
+    // 底部三态胶囊只需计数：单遍统计不排序（未来排期的此刻专注卡也计入今日数量，与列表展示口径一致）
+    val tabCounts = remember(baseFiltered, endOfToday, activeTempFocusItem) {
+        val activeFocusId = activeTempFocusItem?.task?.id
         var todayCount = 0
         var todoCount = 0
         var doneCount = 0
@@ -1027,21 +1069,13 @@ private fun ListSectionContent(
             when (item.task.status) {
                 TaskStatus.TODO -> {
                     todoCount++
-                    if (item.task.remindAtMillis < endOfToday) todayCount++
+                    if (item.task.remindAtMillis < endOfToday || item.task.id == activeFocusId) todayCount++
                 }
                 TaskStatus.DONE -> doneCount++
             }
         }
         listOf(todayCount, todoCount, doneCount)
     }
-
-    // 优先检测是否处于「当前第一要务（临时专心置顶）」有效窗口内
-    val activeTempFocusItem = remember(allTodo, settings.tempFocusTaskId, settings.tempFocusUntilMillis, nowMillis) {
-        if (settings.hasActiveTempFocus(nowMillis)) {
-            allTodo.firstOrNull { it.task.id == settings.tempFocusTaskId }
-        } else null
-    }
-    val isTempFocusActive = activeTempFocusItem != null
     val tempFocusRemainingMinutes = remember(settings.tempFocusUntilMillis, nowMillis, isTempFocusActive) {
         if (!isTempFocusActive) 0
         else (((settings.tempFocusUntilMillis - nowMillis) + 59_999L) / 60_000L).toInt().coerceAtLeast(1)
@@ -1400,19 +1434,22 @@ private fun DraggableFocusTabBar(
     val latestSelectedTab by rememberUpdatedState(selectedTab)
     val latestOnSelectTab by rememberUpdatedState(onSelectTab)
 
-    LaunchedEffect(selectedTab, isDragging) {
+    LaunchedEffect(selectedTab) {
         if (!isDragging) {
             lastHapticIdx = selectedTab.ordinal
-            if (reduceMotion) {
-                sliderPos.snapTo(selectedTab.ordinal.toFloat())
-            } else {
-                sliderPos.animateTo(
-                    targetValue = selectedTab.ordinal.toFloat(),
-                    animationSpec = spring(
-                        dampingRatio = 0.58f,
-                        stiffness = 430f
+            val target = selectedTab.ordinal.toFloat()
+            if (kotlin.math.abs(sliderPos.value - target) > 0.005f) {
+                if (reduceMotion) {
+                    sliderPos.snapTo(target)
+                } else {
+                    sliderPos.animateTo(
+                        targetValue = target,
+                        animationSpec = spring(
+                            dampingRatio = 0.58f,
+                            stiffness = 430f
+                        )
                     )
-                )
+                }
             }
         }
     }
@@ -1493,23 +1530,31 @@ private fun DraggableFocusTabBar(
                                 latestOnSelectTab(finalTab)
                             }
                             scope.launch {
-                                sliderPos.animateTo(
-                                    targetValue = projected.toFloat(),
-                                    animationSpec = spring(
-                                        dampingRatio = 0.56f,
-                                        stiffness = 440f
-                                    ),
-                                    initialVelocity = vxSlots.coerceIn(-12f, 12f)
-                                )
+                                if (reduceMotion) {
+                                    sliderPos.snapTo(projected.toFloat())
+                                } else {
+                                    sliderPos.animateTo(
+                                        targetValue = projected.toFloat(),
+                                        animationSpec = spring(
+                                            dampingRatio = 0.56f,
+                                            stiffness = 440f
+                                        ),
+                                        initialVelocity = vxSlots.coerceIn(-12f, 12f)
+                                    )
+                                }
                             }
                         },
                         onDragCancel = {
                             isDragging = false
                             scope.launch {
-                                sliderPos.animateTo(
-                                    targetValue = latestSelectedTab.ordinal.toFloat(),
-                                    animationSpec = spring(dampingRatio = 0.60f, stiffness = 440f)
-                                )
+                                if (reduceMotion) {
+                                    sliderPos.snapTo(latestSelectedTab.ordinal.toFloat())
+                                } else {
+                                    sliderPos.animateTo(
+                                        targetValue = latestSelectedTab.ordinal.toFloat(),
+                                        animationSpec = spring(dampingRatio = 0.60f, stiffness = 440f)
+                                    )
+                                }
                             }
                         }
                     )
@@ -1687,11 +1732,9 @@ private fun FocusTabTaskList(
         }
     }
 
-    // 拖拽中同步触发全局极光呼吸提亮加速，松手无感回落
+    // 拖拽中同步触发全局极光呼吸提亮加速，松手或切离 Tab 无感回落
     LaunchedEffect(isTabActive, draggingTaskId) {
-        if (isTabActive) {
-            auroraDragBoost.value = draggingTaskId != null
-        }
+        auroraDragBoost.value = isTabActive && draggingTaskId != null
     }
     DisposableEffect(Unit) {
         onDispose {
@@ -1890,15 +1933,15 @@ private fun FocusTabTaskList(
                         onClearTempFocus = onClearTempFocus,
                         enableRightSwipe = allowRightSwipeComplete,
                         enableLeftSwipe = true,
-                        todayLeftSwipeAction = settings.todayLeftSwipeAction,
+                        flyOutOnDefer = tab == FocusTab.TODAY_AND_OVERDUE && !isSpotTempFocus,
+                        todayLeftSwipeAction = effectiveLeftAction,
                         leftSwipeWheelEnabled = settings.leftSwipeWheelEnabled,
-                        leftSwipeWheelSlots = settings.leftSwipeWheelSlots,
+                        leftSwipeWheelSlots = effectiveWheelSlots,
                         onTodayLeftSwipeAction = { action ->
                             onClearFocus()
                             onTodayLeftSwipe(tabSpotlightItem, action)
                         },
-                        onLongClick = { onEnterMultiSelect(tabSpotlightItem.task.id) },
-                        tagColorConfigs = settings.tagColorConfigs
+                        onLongClick = { onEnterMultiSelect(tabSpotlightItem.task.id) }
                     )
                 }
             }
@@ -1965,7 +2008,8 @@ private fun FocusTabTaskList(
             }
         } else {
             val orderedTicketList = tabRemainingList
-            val canReorderInList = tab != FocusTab.DONE_AND_ARCHIVED && orderedTicketList.size > 1
+            // 仅权重排序模式下启用拖拽重算权重，避免「按时间排序」时拖拽打乱权重又弹回原位
+            val canReorderInList = tab != FocusTab.DONE_AND_ARCHIVED && sortMode == TaskSortMode.WEIGHT_DESC && orderedTicketList.size > 1
             val useTagStacks = tab == FocusTab.ALL_TODO && stackByTagInAll && selectedTag == null && query.isEmpty() && !isSelectionMode
 
             if (useTagStacks) {
@@ -2034,7 +2078,6 @@ private fun FocusTabTaskList(
                         }
                         items(groupItems, key = { it.task.id }, contentType = { "ticket_card" }) { item ->
                             val isItemFocused = focusedTaskId == item.task.id
-                            val isItemTempFocus = isTempFocusActive && activeTempFocusItem?.task?.id == item.task.id
                             val isItemDimmed = when {
                                 tabHasManualFocus -> !isItemFocused
                                 isTempFocusActive -> true
@@ -2048,7 +2091,6 @@ private fun FocusTabTaskList(
                                 slot2Action = settings.cardSlot2,
                                 slot3Action = settings.cardSlot3,
                                 onToggleFocus = { onToggleFocus(item.task.id) },
-                                onLeftSwipeTempFocus = { onActivateTempFocus(item.task.id, null) },
                                 onClick = { onOpenTaskDetail(item.task.id) },
                                 onDone = { onMarkDone(item.task.id) },
                                 onExecuteCustomAction = { action -> onExecuteCustomAction(item, action) },
@@ -2056,11 +2098,8 @@ private fun FocusTabTaskList(
                                 onReopen = { onReopenTask(item.task.id) },
                                 onDelete = { onDeleteTask(item.task.id) },
                                 onLongPress = { onEnterMultiSelect(item.task.id) },
-                                isTempFocus = isItemTempFocus,
-                                onKeycapDoubleTap = {
-                                    if (isItemTempFocus) onClearTempFocus()
-                                    else onActivateTempFocus(item.task.id, null)
-                                },
+                                isTempFocus = false,
+                                onKeycapDoubleTap = { onActivateTempFocus(item.task.id, null) },
                                 enableRightSwipe = true,
                                 enableLeftSwipe = true,
                                 flyOutOnDefer = false,
@@ -2082,7 +2121,6 @@ private fun FocusTabTaskList(
 
                 items(flatItems, key = { it.task.id }, contentType = { "ticket_card" }) { item ->
                     val isItemFocused = focusedTaskId == item.task.id
-                    val isItemTempFocus = isTempFocusActive && activeTempFocusItem?.task?.id == item.task.id
                     val isItemDimmed = when {
                         tabHasManualFocus -> !isItemFocused
                         isTempFocusActive -> true
@@ -2096,7 +2134,6 @@ private fun FocusTabTaskList(
                         slot2Action = settings.cardSlot2,
                         slot3Action = settings.cardSlot3,
                         onToggleFocus = { onToggleFocus(item.task.id) },
-                        onLeftSwipeTempFocus = { onActivateTempFocus(item.task.id, null) },
                         onClick = { onOpenTaskDetail(item.task.id) },
                         onDone = { onMarkDone(item.task.id) },
                         onExecuteCustomAction = { action -> onExecuteCustomAction(item, action) },
@@ -2104,11 +2141,8 @@ private fun FocusTabTaskList(
                         onReopen = { onReopenTask(item.task.id) },
                         onDelete = { onDeleteTask(item.task.id) },
                         onLongPress = { onEnterMultiSelect(item.task.id) },
-                        isTempFocus = isItemTempFocus,
-                        onKeycapDoubleTap = {
-                            if (isItemTempFocus) onClearTempFocus()
-                            else onActivateTempFocus(item.task.id, null)
-                        },
+                        isTempFocus = false,
+                        onKeycapDoubleTap = { onActivateTempFocus(item.task.id, null) },
                         enableRightSwipe = true,
                         enableLeftSwipe = true,
                         flyOutOnDefer = false,
@@ -2132,7 +2166,6 @@ private fun FocusTabTaskList(
                     contentType = { _, _ -> "ticket_card" }
                 ) { itemIdx, item ->
                     val isItemFocused = !isSelectionMode && focusedTaskId == item.task.id
-                    val isItemTempFocus = isTempFocusActive && activeTempFocusItem?.task?.id == item.task.id
                     val isItemDimmed = if (isSelectionMode) false else when {
                         tabHasManualFocus -> !isItemFocused
                         isTempFocusActive -> true
@@ -2180,15 +2213,20 @@ private fun FocusTabTaskList(
                             }
                         },
                         onDragEnd = {
-                            val origin = dragOriginIndex
                             val target = dragHoverIndex
                             val shouldExitSelection = dragStartedFromNormalMode
-                            if (origin >= 0 && target >= 0 && target != origin && origin < orderedTicketList.size) {
-                                val finalOrder = orderedTicketList.map { it.task.id }.toMutableList()
-                                val moved = finalOrder.removeAt(origin)
-                                finalOrder.add(target.coerceIn(0, finalOrder.size), moved)
-                                val aboveId = finalOrder.getOrNull(target - 1) ?: tabSpotlightItem?.task?.id
-                                val belowId = finalOrder.getOrNull(target + 1)
+                            val finalOrder = orderedTicketList.map { it.task.id }.toMutableList()
+                            val actualOrigin = finalOrder.indexOf(item.task.id)
+                            if (actualOrigin >= 0 && target >= 0 && target != actualOrigin) {
+                                val moved = finalOrder.removeAt(actualOrigin)
+                                val safeTarget = target.coerceIn(0, finalOrder.size)
+                                finalOrder.add(safeTarget, moved)
+                                val belowId = finalOrder.getOrNull(safeTarget + 1)
+                                val belowWeight = belowId?.let { id -> orderedTicketList.firstOrNull { it.task.id == id }?.task?.weight } ?: 0
+                                val spotlightAbove = tabSpotlightItem?.takeIf {
+                                    !it.task.isPinned && it.task.weight >= belowWeight
+                                }?.task?.id
+                                val aboveId = finalOrder.getOrNull(safeTarget - 1) ?: spotlightAbove
                                 onReorderTask(item.task.id, aboveId, belowId)
                             }
                             draggingTaskId = null
@@ -2218,7 +2256,6 @@ private fun FocusTabTaskList(
                             slot2Action = settings.cardSlot2,
                             slot3Action = settings.cardSlot3,
                             onToggleFocus = { onToggleFocus(item.task.id) },
-                            onLeftSwipeTempFocus = { onActivateTempFocus(item.task.id, null) },
                             onClick = { onOpenTaskDetail(item.task.id) },
                             onDone = { onMarkDone(item.task.id) },
                             onExecuteCustomAction = { action -> onExecuteCustomAction(item, action) },
@@ -2226,11 +2263,8 @@ private fun FocusTabTaskList(
                             onReopen = { onReopenTask(item.task.id) },
                             onDelete = { onDeleteTask(item.task.id) },
                             onLongPress = if (canReorderInList) null else { { onEnterMultiSelect(item.task.id) } },
-                            isTempFocus = isItemTempFocus,
-                            onKeycapDoubleTap = {
-                                if (isItemTempFocus) onClearTempFocus()
-                                else onActivateTempFocus(item.task.id, null)
-                            },
+                            isTempFocus = false,
+                            onKeycapDoubleTap = { onActivateTempFocus(item.task.id, null) },
                             enableRightSwipe = allowRightSwipeComplete,
                             enableLeftSwipe = tab != FocusTab.DONE_AND_ARCHIVED,
                             flyOutOnDefer = tab == FocusTab.TODAY_AND_OVERDUE,
@@ -2268,8 +2302,13 @@ private fun TagTaskStackCard(
 ) {
     val tokens = LocalTaskBrainTokens.current
     val topTask = items.first().task
-    val accentColor = remember(tagName, tagColorConfig, tokens.isDark) {
-        Color(tagColorConfig?.resolveColorHex(tokens.isDark) ?: TagColorSpectrum.fallbackColorHex(tagName, tokens.isDark))
+    val autoColored = tagColorConfig?.autoColor ?: true
+    val accentColor = remember(tagName, tagColorConfig, autoColored, tokens.isDark) {
+        if (autoColored) {
+            Color(tagColorConfig?.resolveColorHex(tokens.isDark) ?: TagColorSpectrum.fallbackColorHex(tagName, tokens.isDark))
+        } else {
+            tokens.textSecondary
+        }
     }
     Box(
         modifier = Modifier
@@ -2405,13 +2444,13 @@ private val CalendarWeekdayLabels = listOf("一", "二", "三", "四", "五", "�
 private fun CalendarSectionContent(
     calendarIndex: CalendarIndex,
     settings: SettingsState,
+    nowMillis: Long,
     todayDate: LocalDate,
     visibleMonth: YearMonth,
     selectedDate: LocalDate,
     focusedTaskId: Long?,
     isActive: Boolean,
     onToggleFocus: (Long) -> Unit,
-    onClearFocus: () -> Unit,
     onChangeMonth: (YearMonth) -> Unit,
     onSelectDate: (LocalDate) -> Unit,
     onToggleHoliday: (String) -> Unit,
@@ -2420,6 +2459,7 @@ private fun CalendarSectionContent(
     onExecuteCustomAction: (TaskWithSubSteps, CardQuickAction) -> Unit,
     onToggleSubStep: (SubStepEntity) -> Unit,
     onActivateTempFocus: (Long, Int?) -> Unit,
+    onClearTempFocus: () -> Unit,
     onReopenTask: (Long) -> Unit,
     onDeleteTask: (Long) -> Unit,
     modifier: Modifier = Modifier
@@ -2483,44 +2523,48 @@ private fun CalendarSectionContent(
 
     val hasFocus = focusedTaskId != null && selectedDayTasks.any { it.task.id == focusedTaskId }
     val calView = LocalView.current
+    val calDensity = LocalDensity.current
+    val monthSwipeThresholdPx = remember(calDensity) { with(calDensity) { 52.dp.toPx() } }
+    val latestOnChangeMonth by rememberUpdatedState(onChangeMonth)
     var calSwipeAccum by remember { mutableFloatStateOf(0f) }
     val selectedIso = remember(selectedDate) { selectedDate.toString() }
     val isSelectedHoliday = selectedIso in customHolidaySet
     val weekdayLabelStyle = MaterialTheme.typography.labelSmall
-    val activeCalTempFocusId = remember(settings.tempFocusTaskId, settings.tempFocusUntilMillis) {
-        if (settings.hasActiveTempFocus(System.currentTimeMillis())) settings.tempFocusTaskId else null
+    val activeCalTempFocusId = remember(settings.tempFocusTaskId, settings.tempFocusUntilMillis, nowMillis) {
+        if (settings.hasActiveTempFocus(nowMillis)) settings.tempFocusTaskId else null
     }
 
     LazyColumn(
         state = listState,
-        modifier = modifier
-            .fillMaxSize()
-            .pointerInput(visibleMonth) {
-                detectHorizontalDragGestures(
-                    onDragStart = { calSwipeAccum = 0f },
-                    onHorizontalDrag = { _, dragAmount ->
-                        calSwipeAccum += dragAmount
-                    },
-                    onDragEnd = {
-                        val threshold = 110f
-                        if (calSwipeAccum <= -threshold) {
-                            calView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            onChangeMonth(visibleMonth.plusMonths(1))
-                        } else if (calSwipeAccum >= threshold) {
-                            calView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                            onChangeMonth(visibleMonth.minusMonths(1))
-                        }
-                        calSwipeAccum = 0f
-                    },
-                    onDragCancel = { calSwipeAccum = 0f }
-                )
-            },
+        modifier = modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 6.dp, bottom = 18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item(key = "calendar_card") {
             ObsidianCard(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .pointerInput(visibleMonth, monthSwipeThresholdPx) {
+                        detectHorizontalDragGestures(
+                            onDragStart = { calSwipeAccum = 0f },
+                            onHorizontalDrag = { change, dragAmount ->
+                                if (!change.isConsumed) {
+                                    calSwipeAccum += dragAmount
+                                }
+                            },
+                            onDragEnd = {
+                                if (calSwipeAccum <= -monthSwipeThresholdPx) {
+                                    calView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    latestOnChangeMonth(visibleMonth.plusMonths(1))
+                                } else if (calSwipeAccum >= monthSwipeThresholdPx) {
+                                    calView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    latestOnChangeMonth(visibleMonth.minusMonths(1))
+                                }
+                                calSwipeAccum = 0f
+                            },
+                            onDragCancel = { calSwipeAccum = 0f }
+                        )
+                    },
                 cornerRadius = 24.dp,
                 contentPadding = PaddingValues(16.dp)
             ) {
@@ -2643,7 +2687,6 @@ private fun CalendarSectionContent(
                     slot2Action = settings.cardSlot2,
                     slot3Action = settings.cardSlot3,
                     onToggleFocus = { onToggleFocus(item.task.id) },
-                    onLeftSwipeTempFocus = { onActivateTempFocus(item.task.id, null) },
                     onClick = { onOpenTaskDetail(item.task.id) },
                     onDone = { onMarkDone(item.task.id) },
                     onExecuteCustomAction = { action -> onExecuteCustomAction(item, action) },
@@ -2651,7 +2694,10 @@ private fun CalendarSectionContent(
                     onReopen = { onReopenTask(item.task.id) },
                     onDelete = { onDeleteTask(item.task.id) },
                     isTempFocus = isItemTempFocus,
-                    onKeycapDoubleTap = { onActivateTempFocus(item.task.id, null) },
+                    onKeycapDoubleTap = {
+                        if (isItemTempFocus) onClearTempFocus()
+                        else onActivateTempFocus(item.task.id, null)
+                    },
                     tagColorConfigs = settings.tagColorConfigs,
                     nagIntervalMinutes = settings.nagIntervalMinutes,
                     quietHoursConfig = settings.quietHoursConfig

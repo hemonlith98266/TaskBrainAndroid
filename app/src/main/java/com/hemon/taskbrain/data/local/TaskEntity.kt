@@ -127,16 +127,21 @@ data class TaskEntity(
             else -> 35
         }
 
+        private val TAG_INVALID_CHARS_REGEX = Regex("[:|,，、;；\\s]+")
+
+        /** 统一清洗单个标签名（与 SettingsRepository 保持一致，杜绝 : / | 分隔符破坏配色持久化） */
+        fun sanitizeSingleTag(raw: String): String =
+            raw.trim()
+                .removePrefix("#")
+                .replace(TAG_INVALID_CHARS_REGEX, "")
+                .take(12)
+
         /** 清洗并规范化标签列表（最多 3 个，单标签 <= 12 字） */
         fun normalizeTags(rawTags: List<String>): String {
             val seen = LinkedHashSet<String>()
             val result = mutableListOf<String>()
             for (tag in rawTags) {
-                val cleaned = tag
-                    .trim()
-                    .removePrefix("#")
-                    .replace(Regex("[,，、;；\\s]+"), "")
-                    .take(12)
+                val cleaned = sanitizeSingleTag(tag)
                 if (cleaned.isNotEmpty()) {
                     val key = cleaned.lowercase()
                     if (seen.add(key)) {

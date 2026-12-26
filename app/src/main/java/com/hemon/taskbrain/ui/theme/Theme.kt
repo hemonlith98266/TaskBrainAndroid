@@ -9,7 +9,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.State
-import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
@@ -32,8 +31,6 @@ data class TaskBrainTokens(
     // L0 氛围画布舞台
     val bgCanvas: Color,
     val bgCanvasBottom: Color,
-    val bgAmbientTop: Color,
-    val bgAmbientMid: Color,
     // L1/L2 实体表面微渐变（绝不使用死板单色块）
     val surfaceCard: Color,
     val surfaceCardStart: Color,
@@ -50,7 +47,6 @@ data class TaskBrainTokens(
     // L3 5层菲涅尔液态水晶玻璃
     val glassBgTop: Color,
     val glassBgBottom: Color,
-    val glassBg: Color,
     val glassVolumeTop: Color,
     val glassVolumeBottom: Color,
     val glassFresnelTop: Color,
@@ -58,8 +54,6 @@ data class TaskBrainTokens(
     val glassFresnelBottom: Color,
     val glassActivePillTop: Color,
     val glassActivePillBottom: Color,
-    val glassBorderTop: Color,
-    val glassBorderBottom: Color,
     // 文字层级
     val textPrimary: Color,
     val textSecondary: Color,
@@ -82,22 +76,7 @@ data class TaskBrainTokens(
     val stubNormalStart: Color,
     val stubNormalEnd: Color,
     val stubNormalFg: Color,
-    val stubDoneStart: Color,
-    val stubDoneEnd: Color,
-    val stubDoneFg: Color,
-    val stubArchivedStart: Color,
-    val stubArchivedEnd: Color,
-    val stubArchivedFg: Color,
-    // 兼容访问
-    val stubUrgentBg: Color,
-    val stubImportantBg: Color,
-    val stubNormalBg: Color,
-    val stubDoneBg: Color,
-    val stubArchivedBg: Color,
-    // 实体锯齿缝与模切落差影
-    val perforationGapColor: Color,
-    val perforationDropShadow: Color,
-    val hatchLineColor: Color
+    val stubImportantBg: Color
 ) {
     fun weightAccent(weight: Int): Color = when {
         weight >= 90 -> stubUrgentFg
@@ -110,12 +89,6 @@ data class TaskBrainTokens(
         weight >= 70 -> stubImportantStart to stubImportantEnd
         else -> stubNormalStart to stubNormalEnd
     }
-
-    fun stubBgForWeight(weight: Int): Color = when {
-        weight >= 90 -> stubUrgentBg
-        weight >= 70 -> stubImportantBg
-        else -> stubNormalBg
-    }
 }
 
 val DarkTaskBrainTokens = TaskBrainTokens(
@@ -123,8 +96,6 @@ val DarkTaskBrainTokens = TaskBrainTokens(
     // 纯黑 OLED 舞台，顶部由 TaskBrainCanvas 绘制常驻 Gemini 动态极光
     bgCanvas = Color(0xFF000000),
     bgCanvasBottom = Color(0xFF050608),
-    bgAmbientTop = Color(0xFF1E3A8A),
-    bgAmbientMid = Color(0xFF0E1324),
     surfaceCard = Color(0xCC111319),
     surfaceCardStart = Color(0xCC161922),
     surfaceCardEnd = Color(0xE00B0D12),
@@ -138,7 +109,6 @@ val DarkTaskBrainTokens = TaskBrainTokens(
     shadowContact = Color(0x28000000),
     glassBgTop = Color(0x881A1E28),
     glassBgBottom = Color(0xA6101218),
-    glassBg = Color(0x99141720),
     glassVolumeTop = Color(0x1CFFFFFF),
     glassVolumeBottom = Color(0x26000000),
     glassFresnelTop = Color(0x56FFFFFF),
@@ -146,8 +116,6 @@ val DarkTaskBrainTokens = TaskBrainTokens(
     glassFresnelBottom = Color(0x2CFFFFFF),
     glassActivePillTop = Color(0x32FFFFFF),
     glassActivePillBottom = Color(0x16FFFFFF),
-    glassBorderTop = Color(0x42FFFFFF),
-    glassBorderBottom = Color(0x18FFFFFF),
     textPrimary = Color(0xFFF6F7FA),
     textSecondary = Color(0xFF949CAE),
     textMuted = Color(0xFF636B7C),
@@ -167,20 +135,7 @@ val DarkTaskBrainTokens = TaskBrainTokens(
     stubNormalStart = Color(0xFF212B40),
     stubNormalEnd = Color(0xFF161E2E),
     stubNormalFg = Color(0xFF68A4FF),
-    stubDoneStart = Color(0xFF1E3328),
-    stubDoneEnd = Color(0xFF14241C),
-    stubDoneFg = Color(0xFF34D399),
-    stubArchivedStart = Color(0xFF252832),
-    stubArchivedEnd = Color(0xFF1C1E26),
-    stubArchivedFg = Color(0xFF8E95A5),
-    stubUrgentBg = Color(0xFF341D20),
-    stubImportantBg = Color(0xFF332518),
-    stubNormalBg = Color(0xFF1E283C),
-    stubDoneBg = Color(0xFF1A2E23),
-    stubArchivedBg = Color(0xFF232630),
-    perforationGapColor = Color(0xFF000000),
-    perforationDropShadow = Color(0x36000000),
-    hatchLineColor = Color(0x16FFFFFF)
+    stubImportantBg = Color(0xFF332518)
 )
 
 val LightTaskBrainTokens = TaskBrainTokens(
@@ -188,8 +143,6 @@ val LightTaskBrainTokens = TaskBrainTokens(
     // 画布永远比珍珠白卡片暗半阶，零边框自然浮雕！
     bgCanvas = Color(0xFFEEF1F6),
     bgCanvasBottom = Color(0xFFE7ECF3),
-    bgAmbientTop = Color(0xFFDCE8FA),
-    bgAmbientMid = Color(0xFFE8EFF9),
     surfaceCard = Color(0xFFFFFFFF),
     surfaceCardStart = Color(0xFFFFFFFF),
     surfaceCardEnd = Color(0xFFFAFBFD),
@@ -203,7 +156,6 @@ val LightTaskBrainTokens = TaskBrainTokens(
     shadowContact = Color(0x0D0F172A),
     glassBgTop = Color(0xE8FFFFFF),
     glassBgBottom = Color(0xD8F2F6FC),
-    glassBg = Color(0xE0FFFFFF),
     glassVolumeTop = Color(0xA6FFFFFF),
     glassVolumeBottom = Color(0x0C1B2E4B),
     glassFresnelTop = Color(0xFAFFFFFF),
@@ -211,8 +163,6 @@ val LightTaskBrainTokens = TaskBrainTokens(
     glassFresnelBottom = Color(0x24142646),
     glassActivePillTop = Color(0xFFFFFFFF),
     glassActivePillBottom = Color(0xFFF3F6FB),
-    glassBorderTop = Color(0xFFFFFFFF),
-    glassBorderBottom = Color(0x20142646),
     textPrimary = Color(0xFF141821),
     textSecondary = Color(0xFF5D6678),
     textMuted = Color(0xFF8F99AC),
@@ -234,28 +184,10 @@ val LightTaskBrainTokens = TaskBrainTokens(
     stubNormalStart = Color(0xFFEEF4FC),
     stubNormalEnd = Color(0xFFDFEAF7),
     stubNormalFg = Color(0xFF2563BE),
-    stubDoneStart = Color(0xFFECF7F0),
-    stubDoneEnd = Color(0xFFDCEEE3),
-    stubDoneFg = Color(0xFF1E824C),
-    stubArchivedStart = Color(0xFFF0F2F7),
-    stubArchivedEnd = Color(0xFFE5E9F0),
-    stubArchivedFg = Color(0xFF64748B),
-    stubUrgentBg = Color(0xFFFAE8E3),
-    stubImportantBg = Color(0xFFFAEFDB),
-    stubNormalBg = Color(0xFFE7F0FA),
-    stubDoneBg = Color(0xFFE4F3EA),
-    stubArchivedBg = Color(0xFFECEFF4),
-    perforationGapColor = Color(0xFFEEF1F6),
-    perforationDropShadow = Color(0x140F172A),
-    hatchLineColor = Color(0x141B2E4B)
+    stubImportantBg = Color(0xFFFAEFDB)
 )
 
 val LocalTaskBrainTokens = staticCompositionLocalOf { DarkTaskBrainTokens }
-
-/**
- * 静态兜底极光色相（兼容旧读取方，避免周期性刷新触发卡片全量重组）。
- */
-val LocalAuroraAccentColor = compositionLocalOf { Color(0xFF4F7CFF) }
 
 /**
  * 实时动态极光主色相状态容器：仅供绘制阶段（drawBehind）或轻量子图标读取，
@@ -382,12 +314,6 @@ fun sampleAuroraIconGradient(phase: Float, isDark: Boolean): List<Color> {
         blendFourCyclicColors(stops[0].second, stops[1].second, stops[2].second, stops[3].second, phase, bridge1),
         blendFourCyclicColors(stops[0].third, stops[1].third, stops[2].third, stops[3].third, phase, bridge2)
     )
-}
-
-fun weightShortLabel(weight: Int): String = when {
-    weight >= 90 -> "死磕"
-    weight >= 70 -> "重点"
-    else -> "常规"
 }
 
 fun weightLevelLabel(weight: Int): String = when {

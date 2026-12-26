@@ -76,7 +76,7 @@ class ReminderScheduler(private val context: Context) {
                     operation
                 )
             }
-        } catch (_: SecurityException) {
+        } catch (_: Exception) {
             runCatching {
                 alarmManager.setExactAndAllowWhileIdle(
                     AlarmManager.RTC_WAKEUP,
@@ -84,11 +84,13 @@ class ReminderScheduler(private val context: Context) {
                     operation
                 )
             }.onFailure {
-                alarmManager.setAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    triggerAtMillis,
-                    operation
-                )
+                runCatching {
+                    alarmManager.setAndAllowWhileIdle(
+                        AlarmManager.RTC_WAKEUP,
+                        triggerAtMillis,
+                        operation
+                    )
+                }
             }
         }
     }
@@ -129,7 +131,11 @@ class ReminderScheduler(private val context: Context) {
     }
 
     /** 开机/改时间/跨时区/退出第一要务时批量重建全部 TODO 任务的闹钟 */
-    fun rescheduleAllTodo(tasks: List<TaskEntity>, settings: SettingsState) {
+    fun rescheduleAllTodo(
+        tasks: List<TaskEntity>,
+        settings: SettingsState,
+        excludeImmediateTaskId: Long? = null
+    ) {
         val now = System.currentTimeMillis()
         val activeFocusId = settings.tempFocusTaskId?.takeIf { settings.hasActiveTempFocus(now) }
         val activeFocusTodo = activeFocusId?.let { id ->
@@ -142,9 +148,19 @@ class ReminderScheduler(private val context: Context) {
         }
 
         var overdueIndex = 0
+        var deferredIndex = 0
         tasks.filter { it.status == TaskStatus.TODO }.forEach { task ->
             val rawTarget = when {
                 task.remindAtMillis > now -> task.remindAtMillis
+                task.id == excludeImmediateTaskId -> {
+                    // 刚弹完专心复核通知的焦点任务：顺延到下一次常规复催间隔，避免 3 秒后重复响铃覆盖通知
+                    TimeUtils.computeNextNagTime(
+                        nowMillis = now,
+                        intervalMinutes = settings.nagIntervalMinutes,
+                        quietConfig = settings.quietHoursConfig,
+                        zoneIdStr = settings.timezone
+                    )
+                }
                 task.nagCount > 0 -> {
                     // 已经在死磕复催周期内的任务：保留未到期的原定下次复催时刻，若已被系统杀掉错过期次则错峰 3 秒补发自愈
                     val expectedNext = TimeUtils.computeNextNagTime(
@@ -166,9 +182,10 @@ class ReminderScheduler(private val context: Context) {
                     now + overdueIndex * 3_000L
                 }
             }
-            // 第一要务专心窗口期间，其余任务的闹钟平滑顺延至窗口结束 30 秒后，零打扰且零漏催
+            // 第一要务专心窗口期间，其余任务的闹钟独立错峰顺延至窗口结束 30 秒后，零打扰且零碰撞
             val targetMillis = if (activeFocusTodo != null && task.id != activeFocusTodo.id && rawTarget <= settings.tempFocusUntilMillis) {
-                settings.tempFocusUntilMillis + 30_000L + overdueIndex * 2_000L
+                deferredIndex += 1
+                settings.tempFocusUntilMillis + 30_000L + deferredIndex * 2_000L
             } else {
                 rawTarget
             }

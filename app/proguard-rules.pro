@@ -27,7 +27,6 @@
 -keep class * extends androidx.room.RoomDatabase
 -keep @androidx.room.Entity class * { *; }
 -keep @androidx.room.Dao class * { *; }
--keep class com.hemon.taskbrain.data.local.** { *; }
 
 # 提醒广播接收器、更新安装接收器与 FileProvider
 -keep class com.hemon.taskbrain.reminder.** { *; }

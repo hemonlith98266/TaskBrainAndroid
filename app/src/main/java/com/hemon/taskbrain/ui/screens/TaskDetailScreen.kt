@@ -81,7 +81,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.hemon.taskbrain.ai.AiClient
 import com.hemon.taskbrain.data.local.RecurrenceRule
-import com.hemon.taskbrain.data.local.SubStepEntity
 import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
 import com.hemon.taskbrain.ui.components.GeminiFourPointStarIcon
@@ -131,12 +130,9 @@ fun TaskDetailScreen(
         completedSteps: List<String>,
         pendingSteps: List<String>
     ) -> Result<AiClient.ReplanDraftResult>,
-    onToggleSubStep: (SubStepEntity) -> Unit,
-    onAddSubStep: (Long, String, Int) -> Unit,
-    onDeleteSubStep: (Long) -> Unit,
-    onMarkDone: (Long) -> Unit,
+    onSaveAndMarkDone: (Long, String, String, String, Int, String, String, String, String, List<Pair<String, Boolean>>?) -> Unit,
     onReopen: (Long) -> Unit,
-    onArchive: (Long) -> Unit,
+    onSaveAndArchive: (Long, String, String, String, Int, String, String, String, String, List<Pair<String, Boolean>>?) -> Unit,
     onDelete: (Long) -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
@@ -202,6 +198,8 @@ fun TaskDetailScreen(
     var expandedTimePicker by remember(task.id) { mutableStateOf<String?>(null) }
     var isDraggingWeight by remember(task.id) { mutableStateOf(false) }
     var weightBeforeDrag by remember(task.id) { mutableStateOf<DetailEditSnapshot?>(null) }
+    var skipDisposeFlush by remember(task.id) { mutableStateOf(false) }
+    var pendingSubStepTarget by remember(task.id) { mutableStateOf<List<Pair<String, Boolean>>?>(null) }
 
     val currentWeight = weightSlider.roundToInt()
     val weightTint = tokens.weightAccent(currentWeight)
@@ -245,6 +243,9 @@ fun TaskDetailScreen(
         val safeTitle = snap.title.trim().ifEmpty { lastSavedSnapshot.title }
         val normalized = snap.copy(title = safeTitle)
         lastSavedSnapshot = normalized
+        if (replaceSubSteps) {
+            pendingSubStepTarget = normalized.subSteps
+        }
         onSave(
             task.id,
             normalized.title,
@@ -347,14 +348,30 @@ fun TaskDetailScreen(
         }
     }
     val dbSteps = taskWithSubSteps.orderedSubSteps.map { it.content to it.isDone }
+    LaunchedEffect(pendingSubStepTarget) {
+        if (pendingSubStepTarget != null) {
+            delay(1_500L)
+            pendingSubStepTarget = null
+        }
+    }
     LaunchedEffect(dbSteps) {
+        val awaiting = pendingSubStepTarget
+        if (awaiting != null) {
+            if (dbSteps == awaiting) {
+                pendingSubStepTarget = null
+            }
+            // 等待本次异步写库回流期间忽略旧中间快照，防止连续快速勾选子步骤被旧发射回滚
+            return@LaunchedEffect
+        }
         if (dbSteps != localSubSteps && localSubSteps == lastSavedSnapshot.subSteps) {
             localSubSteps = dbSteps
             lastSavedSnapshot = lastSavedSnapshot.copy(subSteps = dbSteps)
         }
     }
 
-    val latestFlush by rememberUpdatedState<() -> Unit>({ flushPendingTextEdits() })
+    val latestFlush by rememberUpdatedState<() -> Unit>({
+        if (!skipDisposeFlush) flushPendingTextEdits()
+    })
     DisposableEffect(task.id) {
         onDispose { latestFlush() }
     }
@@ -1050,6 +1067,9 @@ fun TaskDetailScreen(
                                 weightBeforeDrag = null
                                 if (finalWeight != base.weight) {
                                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                    if (base != lastSavedSnapshot) {
+                                        pushUndoSnapshot(lastSavedSnapshot)
+                                    }
                                     pushUndoSnapshot(base)
                                     persistSnapshot(buildCurrentSnapshot(overrideWeight = finalWeight), replaceSubSteps = false)
                                 }
@@ -1079,8 +1099,22 @@ fun TaskDetailScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .bounceClick {
-                                    flushPendingTextEdits()
-                                    onMarkDone(task.id)
+                                    skipDisposeFlush = true
+                                    val snap = buildCurrentSnapshot()
+                                    val safeTitle = snap.title.trim().ifEmpty { lastSavedSnapshot.title }
+                                    val stepsToSave = if (snap.subSteps != lastSavedSnapshot.subSteps) snap.subSteps else null
+                                    onSaveAndMarkDone(
+                                        task.id,
+                                        safeTitle,
+                                        snap.nextAction,
+                                        snap.notes,
+                                        snap.weight,
+                                        snap.remindTimeText,
+                                        snap.dueTimeText,
+                                        snap.tagsText,
+                                        snap.recurrence,
+                                        stepsToSave
+                                    )
                                     onBack()
                                 },
                             shape = RoundedCornerShape(999.dp),
@@ -1103,8 +1137,22 @@ fun TaskDetailScreen(
                             modifier = Modifier
                                 .weight(1f)
                                 .bounceClick {
-                                    flushPendingTextEdits()
-                                    onArchive(task.id)
+                                    skipDisposeFlush = true
+                                    val snap = buildCurrentSnapshot()
+                                    val safeTitle = snap.title.trim().ifEmpty { lastSavedSnapshot.title }
+                                    val stepsToSave = if (snap.subSteps != lastSavedSnapshot.subSteps) snap.subSteps else null
+                                    onSaveAndArchive(
+                                        task.id,
+                                        safeTitle,
+                                        snap.nextAction,
+                                        snap.notes,
+                                        snap.weight,
+                                        snap.remindTimeText,
+                                        snap.dueTimeText,
+                                        snap.tagsText,
+                                        snap.recurrence,
+                                        stepsToSave
+                                    )
                                     onBack()
                                 },
                             shape = RoundedCornerShape(999.dp),
@@ -1171,6 +1219,7 @@ fun TaskDetailScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showDeleteConfirm = false
+                    skipDisposeFlush = true
                     onDelete(task.id)
                     onBack()
                 }) { Text("删除", color = tokens.semanticUrgent, fontWeight = FontWeight.Bold) }
@@ -1208,27 +1257,30 @@ private fun DetailWeightSlider(
         modifier = modifier,
         verticalArrangement = Arrangement.spacedBy(5.dp)
     ) {
+        val thumbHalfPx = with(density) { (thumbSize / 2).toPx() }
         BoxWithConstraints(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(34.dp)
-                .pointerInput(Unit) {
+                .pointerInput(thumbHalfPx) {
                     detectTapGestures { offset ->
-                        val w = size.width.toFloat().coerceAtLeast(1f)
+                        val usable = (size.width - thumbHalfPx * 2f).coerceAtLeast(1f)
+                        val ratio = ((offset.x - thumbHalfPx) / usable).coerceIn(0f, 1f)
                         latestOnDragStart()
-                        latestOnValueChange(((offset.x / w).coerceIn(0f, 1f) * 100f))
+                        latestOnValueChange(ratio * 100f)
                         latestOnValueChangeFinished()
                     }
                 }
-                .pointerInput(Unit) {
+                .pointerInput(thumbHalfPx) {
                     detectHorizontalDragGestures(
                         onDragStart = { latestOnDragStart() },
                         onDragEnd = { latestOnValueChangeFinished() },
                         onDragCancel = { latestOnValueChangeFinished() }
                     ) { change, _ ->
                         change.consume()
-                        val w = size.width.toFloat().coerceAtLeast(1f)
-                        latestOnValueChange(((change.position.x / w).coerceIn(0f, 1f) * 100f))
+                        val usable = (size.width - thumbHalfPx * 2f).coerceAtLeast(1f)
+                        val ratio = ((change.position.x - thumbHalfPx) / usable).coerceIn(0f, 1f)
+                        latestOnValueChange(ratio * 100f)
                     }
                 },
             contentAlignment = Alignment.CenterStart

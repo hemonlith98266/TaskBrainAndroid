@@ -25,6 +25,8 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                 }
             }
             PackageInstaller.STATUS_SUCCESS -> {
+                val apkPath = intent.getStringExtra(AppUpdateManager.EXTRA_APK_PATH).orEmpty()
+                if (apkPath.isNotBlank()) runCatching { File(apkPath).delete() }
                 Toast.makeText(context, "叮咚记更新完成", Toast.LENGTH_SHORT).show()
             }
             PackageInstaller.STATUS_FAILURE_ABORTED -> {
@@ -48,14 +50,19 @@ class UpdateInstallReceiver : BroadcastReceiver() {
                         "签名不一致无法覆盖安装：请先在设置里导出备份，卸载旧版后再安装",
                         Toast.LENGTH_LONG
                     ).show()
-                } else if (apkPath.isNotBlank() && AppUpdateManager.launchFallbackInstaller(context, File(apkPath))) {
-                    // 国产 ROM 限制 PackageInstaller 时自动无缝切回标准安装器
                 } else {
-                    Toast.makeText(
-                        context,
-                        if (msg.isNotBlank()) "安装未完成：$msg" else "安装未完成，请重试",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    val fallbackIntent = apkPath.takeIf { it.isNotBlank() }
+                        ?.let { AppUpdateManager.buildFallbackInstallerIntent(context, File(it)) }
+                    if (fallbackIntent != null) {
+                        // 国产 ROM 限制 PackageInstaller 时交由前台路由标准安装器，规避 Android 14/15 后台拉起拦截
+                        AppUpdateManager.dispatchInstallConfirmIntent(context, fallbackIntent)
+                    } else {
+                        Toast.makeText(
+                            context,
+                            if (msg.isNotBlank()) "安装未完成：$msg" else "安装未完成，请重试",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
                 }
             }
         }

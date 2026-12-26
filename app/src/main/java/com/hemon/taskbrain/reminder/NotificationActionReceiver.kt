@@ -54,7 +54,7 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         }
                     }
                     NotificationHelper.ACTION_UNDO_DONE -> {
-                        app.taskRepository.reopenTask(taskId)
+                        app.taskRepository.reopenTask(taskId, settings.timezone)
                     }
                     NotificationHelper.ACTION_SNOOZE_1H -> {
                         app.taskRepository.snoozeTaskByMinutes(taskId, 60)
@@ -63,6 +63,8 @@ class NotificationActionReceiver : BroadcastReceiver() {
                         app.taskRepository.snoozeTaskToNextMorning930(taskId, settings.timezone)
                     }
                 }
+            } catch (_: Throwable) {
+                // 吞掉广播协程异常，防止通知栏快捷操作崩溃
             } finally {
                 pendingResult.finish()
             }

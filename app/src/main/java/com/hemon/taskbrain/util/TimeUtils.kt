@@ -10,6 +10,7 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 import java.util.Locale
 import kotlin.math.abs
 
@@ -106,6 +107,15 @@ object TimeUtils {
     private val fullFormatter: DateTimeFormatter =
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
 
+    private val flexibleDateTimeFormatter: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("yyyy-M-d H:mm", Locale.US)
+
+    private val flexibleDateTimeSecFormatter: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("yyyy-M-d H:mm:ss", Locale.US)
+
+    private val flexibleDateOnlyFormatter: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("yyyy-M-d", Locale.US)
+
     private val shortFormatter: DateTimeFormatter =
         DateTimeFormatter.ofPattern("MM-dd HH:mm", Locale.US)
 
@@ -115,8 +125,7 @@ object TimeUtils {
     private val promptFormatter: DateTimeFormatter =
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm (EEEE, zzzz, XXX)", Locale.CHINA)
 
-    @Volatile private var lastZoneRaw: String? = null
-    @Volatile private var lastZoneResolved: ZoneId? = null
+    @Volatile private var lastZoneCache: Pair<String, ZoneId>? = null
 
     /** 判断配置是否为「跟随系统自动切换」模式 */
     fun isFollowSystemTimezone(zoneIdStr: String?): Boolean {
@@ -124,18 +133,16 @@ object TimeUtils {
         return raw.isNullOrEmpty() || raw.equals(SYSTEM_TIMEZONE, ignoreCase = true)
     }
 
-    /** 安全解析时区 ID：SYSTEM/空值实时读取系统时区（不缓存旧值，系统切时区即时生效） */
+    /** 安全解析时区 ID：SYSTEM/空值实时读取系统时区（单次原子 Pair 缓存，避免多线程读写错配） */
     fun safeZoneId(zoneIdStr: String?): ZoneId {
         if (isFollowSystemTimezone(zoneIdStr)) {
             return ZoneId.systemDefault()
         }
         val raw = zoneIdStr!!.trim()
-        val cachedRaw = lastZoneRaw
-        val cachedZone = lastZoneResolved
-        if (cachedZone != null && cachedRaw == raw) return cachedZone
+        val cached = lastZoneCache
+        if (cached != null && cached.first == raw) return cached.second
         val resolved = runCatching { ZoneId.of(raw) }.getOrElse { ZoneId.systemDefault() }
-        lastZoneRaw = raw
-        lastZoneResolved = resolved
+        lastZoneCache = raw to resolved
         return resolved
     }
 
@@ -148,7 +155,7 @@ object TimeUtils {
         val absSec = abs(totalSec)
         val hours = absSec / 3600
         val mins = (absSec % 3600) / 60
-        return if (mins == 0) "UTC$sign$hours" else "UTC$sign$hours:${"%02d".format(mins)}"
+        return if (mins == 0) "UTC$sign$hours" else "UTC$sign$hours:${"%02d".format(Locale.US, mins)}"
     }
 
     /** 将任意时区 ID（或 SYSTEM）转为自然中文显示（如「贝尔格莱德 (UTC+1)」） */
@@ -212,34 +219,44 @@ object TimeUtils {
 
     /** 格式化简洁倒计时/逾期时长（如 剩45m / 逾期2h / 剩3天） */
     fun formatCountdown(targetMillis: Long, nowMillis: Long = System.currentTimeMillis()): String {
-        val diffMin = (targetMillis - nowMillis) / 60_000L
-        val absMin = abs(diffMin)
+        val isRemaining = targetMillis >= nowMillis
+        val absMin = abs(targetMillis - nowMillis) / 60_000L
         val amount = when {
             absMin < 60 -> "${absMin.coerceAtLeast(1)}m"
             absMin < 24 * 60 -> "${absMin / 60}h"
             else -> "${absMin / (24 * 60)}天"
         }
-        return if (diffMin >= 0) "剩 $amount" else "逾期 $amount"
+        return if (isRemaining) "剩 $amount" else "逾期 $amount"
     }
 
-    /** 解析 YYYY-MM-DD HH:mm 或 ISO-8601 时间字符串为毫秒时间戳 */
+    /** 解析 YYYY-MM-DD HH:mm、弹性单位数日期、纯日期 YYYY-MM-DD 或带时区偏移 ISO-8601 字符串 */
     fun parseDateTimeMillis(raw: String?, zoneIdStr: String): Long? {
         if (raw.isNullOrBlank()) return null
         val trimmed = raw.trim()
-        // 优先尝试带时区偏移的 ISO-8601（例如 2026-12-24T09:00:00+01:00）
+        // 1. 优先尝试带时区偏移或 Z 的 ISO-8601（兼容用空格分隔日期与时间，如 "2026-12-24 09:00:00+08:00"）
+        val isoNormalized = trimmed.replace(Regex("""^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})"""), "$1T$2")
         runCatching {
-            return ZonedDateTime.parse(trimmed).toInstant().toEpochMilli()
+            return ZonedDateTime.parse(isoNormalized).toInstant().toEpochMilli()
         }
+        runCatching {
+            return Instant.parse(isoNormalized).toEpochMilli()
+        }
+        // 2. 无时区偏移的本地墙钟格式（严格 + 单位数弹性 + 带秒）
         val cleaned = trimmed.replace('T', ' ')
         val zone = safeZoneId(zoneIdStr)
-        val candidates = listOf(cleaned.take(16), cleaned)
-        for (text in candidates) {
+        val formatters = listOf(fullFormatter, flexibleDateTimeSecFormatter, flexibleDateTimeFormatter)
+        for (fmt in formatters) {
             runCatching {
-                val ldt = LocalDateTime.parse(text, fullFormatter)
+                val ldt = LocalDateTime.parse(cleaned, fmt)
                 return ldt.atZone(zone).toInstant().toEpochMilli()
             }
         }
-        return runCatching { Instant.parse(trimmed).toEpochMilli() }.getOrNull()
+        // 3. 兼容仅输出日期（如 due_time = "2026-12-24"）
+        runCatching {
+            val ld = LocalDate.parse(cleaned, flexibleDateOnlyFormatter)
+            return ZonedDateTime.of(ld, LocalTime.of(9, 30), zone).toInstant().toEpochMilli()
+        }
+        return null
     }
 
     /**
@@ -289,8 +306,10 @@ object TimeUtils {
             .toInstant().toEpochMilli() - 60_000L
         return if (candidateToday > nowMillis + 5 * 60_000L) {
             candidateToday.coerceAtMost(endOfTodayLatest)
-        } else {
+        } else if (nowMillis < endOfTodayLatest) {
             (nowMillis + 30 * 60_000L).coerceAtMost(endOfTodayLatest)
+        } else {
+            nowMillis + 60_000L
         }
     }
 
@@ -355,46 +374,66 @@ object TimeUtils {
         holidayDates: Set<String> = emptySet()
     ): Long {
         val zone = safeZoneId(zoneIdStr)
+        val sanitized = RecurrenceRule.sanitize(rule)
         val baseZdt = Instant.ofEpochMilli(baseOccurrenceMillis).atZone(zone)
+        val nowDate = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
         val wallTime = baseZdt.toLocalTime()
         val effectiveAnchorDay = (anchorDay ?: baseZdt.dayOfMonth).coerceIn(1, 31)
 
-        var candidate: ZonedDateTime = when (RecurrenceRule.sanitize(rule)) {
-            RecurrenceRule.DAILY -> baseZdt.plusDays(1)
+        fun zdtOn(date: LocalDate): ZonedDateTime = ZonedDateTime.of(date, wallTime, zone)
+
+        var candidate: ZonedDateTime = when (sanitized) {
+            RecurrenceRule.DAILY -> {
+                val baseDate = baseZdt.toLocalDate()
+                val startDate = if (baseDate.isBefore(nowDate)) nowDate else baseDate.plusDays(1)
+                zdtOn(startDate)
+            }
             RecurrenceRule.WEEKDAYS -> {
-                var d = baseZdt.toLocalDate().plusDays(1)
+                val baseDate = baseZdt.toLocalDate()
+                var d = if (baseDate.isBefore(nowDate)) nowDate else baseDate.plusDays(1)
                 while (isRestDay(d, holidayDates)) {
                     d = d.plusDays(1)
                 }
-                ZonedDateTime.of(d, wallTime, zone)
+                zdtOn(d)
             }
-            RecurrenceRule.WEEKLY -> baseZdt.plusWeeks(1)
+            RecurrenceRule.WEEKLY -> {
+                val baseDate = baseZdt.toLocalDate()
+                val nextDate = if (baseDate.isBefore(nowDate)) {
+                    val weeksBehind = ChronoUnit.WEEKS.between(baseDate, nowDate)
+                    baseDate.plusWeeks(weeksBehind.coerceAtLeast(1L))
+                } else {
+                    baseDate.plusWeeks(1)
+                }
+                zdtOn(nextDate)
+            }
             RecurrenceRule.MONTHLY -> {
-                val ym = YearMonth.from(baseZdt.toLocalDate()).plusMonths(1)
-                val day = minOf(effectiveAnchorDay, ym.lengthOfMonth())
-                ZonedDateTime.of(ym.atDay(day), wallTime, zone)
+                val baseYm = YearMonth.from(baseZdt.toLocalDate())
+                val nowYm = YearMonth.from(nowDate)
+                val targetYm = if (baseYm.isBefore(nowYm)) nowYm else baseYm.plusMonths(1)
+                val day = minOf(effectiveAnchorDay, targetYm.lengthOfMonth())
+                zdtOn(targetYm.atDay(day))
             }
             else -> return baseOccurrenceMillis
         }
 
-        // 若逾期多期，直接快进到严格晚于 nowMillis 的最近一期，绝不补生成欠账
+        // 精细向前步进直至严格晚于 nowMillis（跨数年逾期已在上方 O(1) 快进，此处至多循环数次）
         var guard = 0
-        while (candidate.toInstant().toEpochMilli() <= nowMillis && guard < 1000) {
+        while (candidate.toInstant().toEpochMilli() <= nowMillis && guard < 400) {
             guard++
-            candidate = when (RecurrenceRule.sanitize(rule)) {
-                RecurrenceRule.DAILY -> candidate.plusDays(1)
+            candidate = when (sanitized) {
+                RecurrenceRule.DAILY -> zdtOn(candidate.toLocalDate().plusDays(1))
                 RecurrenceRule.WEEKDAYS -> {
                     var d = candidate.toLocalDate().plusDays(1)
                     while (isRestDay(d, holidayDates)) {
                         d = d.plusDays(1)
                     }
-                    ZonedDateTime.of(d, wallTime, zone)
+                    zdtOn(d)
                 }
-                RecurrenceRule.WEEKLY -> candidate.plusWeeks(1)
+                RecurrenceRule.WEEKLY -> zdtOn(candidate.toLocalDate().plusWeeks(1))
                 RecurrenceRule.MONTHLY -> {
                     val ym = YearMonth.from(candidate.toLocalDate()).plusMonths(1)
                     val day = minOf(effectiveAnchorDay, ym.lengthOfMonth())
-                    ZonedDateTime.of(ym.atDay(day), wallTime, zone)
+                    zdtOn(ym.atDay(day))
                 }
                 else -> break
             }
@@ -439,13 +478,15 @@ object TimeUtils {
             if (time.isBefore(todayEnd)) return true
         }
 
-        // 4) 兼容前一天跨午夜进入今天清晨（如周五 23:00 开始 -> 周六 00:00..10:00）
+        // 4) 兼容前一天跨午夜进入今天清晨（如周五 23:00 开始 -> 周六清晨；若今天是午间同日窗如 13:00–15:00，清晨止于昨天的结束时刻 yEnd）
         val yesterday = today.minusDays(1)
         val yRest = isRestDay(yesterday, config.holidayDates)
         val yStartMin = (if (yRest) config.weekendStartMinutes else config.weekdayStartMinutes).coerceIn(0, 23 * 60 + 59)
         val yEndMin = (if (yRest) config.weekendEndMinutes else config.weekdayEndMinutes).coerceIn(0, 23 * 60 + 59)
-        if (yStartMin > yEndMin && time.isBefore(todayEnd)) {
-            return true
+        if (yStartMin > yEndMin) {
+            val yEnd = LocalTime.of(yEndMin / 60, yEndMin % 60)
+            val spilloverEnd = if (todayStartMin == 0 || todayStartMin > todayEndMin) todayEnd else yEnd
+            if (time.isBefore(spilloverEnd)) return true
         }
         return false
     }

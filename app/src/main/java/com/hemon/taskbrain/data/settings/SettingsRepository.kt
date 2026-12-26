@@ -3,25 +3,34 @@ package com.hemon.taskbrain.data.settings
 import android.content.Context
 import androidx.compose.runtime.Immutable
 import androidx.datastore.core.DataStore
+import androidx.datastore.core.handlers.ReplaceFileCorruptionHandler
+import androidx.datastore.preferences.core.MutablePreferences
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.doublePreferencesKey
 import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.emptyPreferences
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.hemon.taskbrain.data.local.TaskEntity
 import com.hemon.taskbrain.util.QuietHoursConfig
 import com.hemon.taskbrain.util.TimeUtils
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import org.json.JSONArray
 import org.json.JSONObject
+import java.io.IOException
+import java.time.LocalDate
+import java.util.Locale
 import java.util.UUID
 
 private val Context.settingsDataStore: DataStore<Preferences> by preferencesDataStore(
-    name = "taskbrain_settings"
+    name = "taskbrain_settings",
+    corruptionHandler = ReplaceFileCorruptionHandler { emptyPreferences() }
 )
 
 /**
@@ -142,39 +151,6 @@ enum class TodayLeftSwipeAction(
         fun fromId(id: String?): TodayLeftSwipeAction =
             entries.firstOrNull { it.id == id } ?: TOMORROW_930
     }
-}
-
-/**
- * 3 套懒人一键票据卡片预设
- */
-enum class CardPreset(
-    val id: String,
-    val title: String,
-    val subtitle: String,
-    val slot2: CardQuickAction,
-    val slot3: CardQuickAction
-) {
-    DEADLINE_GUARD(
-        id = "deadline_guard",
-        title = "防遗忘提醒",
-        subtitle = "完成 · 延迟30分 · 智能推迟",
-        slot2 = CardQuickAction.SNOOZE_30M,
-        slot3 = CardQuickAction.SMART_SNOOZE
-    ),
-    ADHD_RELIEF(
-        id = "adhd_relief",
-        title = "分步拆解",
-        subtitle = "完成 · 拆一步 · 今晚 20:00",
-        slot2 = CardQuickAction.AI_MICRO_STEP,
-        slot3 = CardQuickAction.TONIGHT_20
-    ),
-    QUICK_MEMO(
-        id = "quick_memo",
-        title = "快速处理",
-        subtitle = "完成 · 智能推迟 · 复制内容",
-        slot2 = CardQuickAction.SMART_SNOOZE,
-        slot3 = CardQuickAction.COPY_CONTENT
-    )
 }
 
 /**
@@ -433,7 +409,6 @@ data class SettingsState(
     val leftSwipeWheelSlots: List<TodayLeftSwipeAction> = TodayLeftSwipeAction.DEFAULT_WHEEL_SLOTS,
     val tempFocusTaskId: Long? = null,
     val tempFocusUntilMillis: Long = 0L,
-    val tempFocusSavedWeight: Int? = null,
     val tempFocusDefaultMinutes: Int = 10,
     val customTags: List<String> = DEFAULT_CUSTOM_TAGS,
     val tagColorConfigs: Map<String, TagColorConfig> = DEFAULT_TAG_COLOR_CONFIGS,
@@ -442,7 +417,6 @@ data class SettingsState(
     val lowBalanceThreshold: Double = 1.0,
     val lastKnownBalance: Double? = null,
     val lastKnownBalanceCurrency: String = "CNY",
-    val lastKnownBalanceAtMillis: Long = 0L,
     val lowBalanceDismissedKey: String = "",
     val modelProbeIntervalHours: Int = 24,
     val lastModelProbeAtMillis: Long = 0L,
@@ -452,7 +426,7 @@ data class SettingsState(
 ) {
     /** 当前低余额提醒抑制 Key（服务商 / 币种 / 阈值变更时会自动失效并重新提醒） */
     val currentLowBalanceDismissKey: String
-        get() = "$providerId|$lastKnownBalanceCurrency|${"%.2f".format(lowBalanceThreshold)}"
+        get() = "$providerId|$lastKnownBalanceCurrency|${"%.2f".format(Locale.US, lowBalanceThreshold)}"
 
     /** 是否应弹出低余额提醒弹窗 */
     fun shouldShowLowBalanceAlert(): Boolean {
@@ -514,7 +488,7 @@ data class SettingsState(
 
     private fun formatMinutesOfDay(totalMinutes: Int): String {
         val clamped = totalMinutes.coerceIn(0, 23 * 60 + 59)
-        return "%02d:%02d".format(clamped / 60, clamped % 60)
+        return "%02d:%02d".format(Locale.US, clamped / 60, clamped % 60)
     }
 }
 
@@ -522,6 +496,15 @@ data class SettingsState(
  * 基于 DataStore Preferences 的本地设置仓库（API Key 仅保存在本机沙盒）
  */
 class SettingsRepository(private val context: Context) {
+
+    companion object {
+        private val ISO_DATE_REGEX = Regex("""\d{4}-\d{2}-\d{2}""")
+
+        private fun isValidIsoDate(raw: String): Boolean {
+            if (!ISO_DATE_REGEX.matches(raw)) return false
+            return runCatching { LocalDate.parse(raw) }.isSuccess
+        }
+    }
 
     private object Keys {
         val PROVIDER_ID = stringPreferencesKey("provider_id")
@@ -549,7 +532,6 @@ class SettingsRepository(private val context: Context) {
         val LEFT_SWIPE_WHEEL_SLOTS = stringPreferencesKey("left_swipe_wheel_slots")
         val TEMP_FOCUS_TASK_ID = longPreferencesKey("temp_focus_task_id")
         val TEMP_FOCUS_UNTIL_MILLIS = longPreferencesKey("temp_focus_until_millis")
-        val TEMP_FOCUS_SAVED_WEIGHT = intPreferencesKey("temp_focus_saved_weight")
         val TEMP_FOCUS_DEFAULT_MINUTES = intPreferencesKey("temp_focus_default_minutes")
         val CUSTOM_TAGS = stringPreferencesKey("custom_tags")
         val TAG_COLOR_CONFIGS = stringPreferencesKey("tag_color_configs")
@@ -558,7 +540,6 @@ class SettingsRepository(private val context: Context) {
         val LOW_BALANCE_THRESHOLD = doublePreferencesKey("low_balance_threshold")
         val LAST_KNOWN_BALANCE = doublePreferencesKey("last_known_balance")
         val LAST_KNOWN_BALANCE_CURRENCY = stringPreferencesKey("last_known_balance_currency")
-        val LAST_KNOWN_BALANCE_AT_MILLIS = longPreferencesKey("last_known_balance_at_millis")
         val LOW_BALANCE_DISMISSED_KEY = stringPreferencesKey("low_balance_dismissed_key")
         val MODEL_PROBE_INTERVAL_HOURS = intPreferencesKey("model_probe_interval_hours")
         val LAST_MODEL_PROBE_AT_MILLIS = longPreferencesKey("last_model_probe_at_millis")
@@ -567,7 +548,11 @@ class SettingsRepository(private val context: Context) {
         val PENDING_NEW_MODELS = stringPreferencesKey("pending_new_models")
     }
 
-    val settingsFlow: Flow<SettingsState> = context.settingsDataStore.data.map { prefs ->
+    val settingsFlow: Flow<SettingsState> = context.settingsDataStore.data
+        .catch { err ->
+            if (err is IOException) emit(emptyPreferences()) else throw err
+        }
+        .map { prefs ->
         val provider = AiProviderPreset.fromId(prefs[Keys.PROVIDER_ID])
         val rawFocusId = prefs[Keys.TEMP_FOCUS_TASK_ID] ?: -1L
         SettingsState(
@@ -588,7 +573,7 @@ class SettingsRepository(private val context: Context) {
             weekendQuietEndMinutes = (prefs[Keys.WEEKEND_QUIET_END_MINUTES] ?: (10 * 60)).coerceIn(0, 23 * 60 + 59),
             customHolidays = prefs[Keys.CUSTOM_HOLIDAYS]?.split(",")
                 ?.map { it.trim() }
-                ?.filter { it.matches(Regex("""\d{4}-\d{2}-\d{2}""")) }
+                ?.filter { isValidIsoDate(it) }
                 ?.distinct()
                 ?.sorted()
                 ?: emptyList(),
@@ -601,7 +586,6 @@ class SettingsRepository(private val context: Context) {
             leftSwipeWheelSlots = decodeWheelSlots(prefs[Keys.LEFT_SWIPE_WHEEL_SLOTS]),
             tempFocusTaskId = rawFocusId.takeIf { it > 0L },
             tempFocusUntilMillis = prefs[Keys.TEMP_FOCUS_UNTIL_MILLIS] ?: 0L,
-            tempFocusSavedWeight = prefs[Keys.TEMP_FOCUS_SAVED_WEIGHT]?.takeIf { it in 0..100 },
             tempFocusDefaultMinutes = (prefs[Keys.TEMP_FOCUS_DEFAULT_MINUTES] ?: 10).coerceIn(5, 120),
             customTags = prefs[Keys.CUSTOM_TAGS]?.let { raw ->
                 raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }.distinct()
@@ -612,7 +596,6 @@ class SettingsRepository(private val context: Context) {
             lowBalanceThreshold = (prefs[Keys.LOW_BALANCE_THRESHOLD] ?: 1.0).coerceIn(0.01, 10_000.0),
             lastKnownBalance = prefs[Keys.LAST_KNOWN_BALANCE],
             lastKnownBalanceCurrency = prefs[Keys.LAST_KNOWN_BALANCE_CURRENCY] ?: "CNY",
-            lastKnownBalanceAtMillis = prefs[Keys.LAST_KNOWN_BALANCE_AT_MILLIS] ?: 0L,
             lowBalanceDismissedKey = prefs[Keys.LOW_BALANCE_DISMISSED_KEY] ?: "",
             modelProbeIntervalHours = (prefs[Keys.MODEL_PROBE_INTERVAL_HOURS] ?: 24).coerceAtLeast(0),
             lastModelProbeAtMillis = prefs[Keys.LAST_MODEL_PROBE_AT_MILLIS] ?: 0L,
@@ -705,6 +688,17 @@ class SettingsRepository(private val context: Context) {
         return arr.toString()
     }
 
+    private fun clearProviderDerivedCacheIfChanged(prefs: MutablePreferences, newProviderId: String, newBaseUrl: String) {
+        val oldProviderId = prefs[Keys.PROVIDER_ID]
+        val oldBaseUrl = prefs[Keys.BASE_URL]
+        if (oldProviderId != newProviderId || (oldBaseUrl != null && oldBaseUrl.trim() != newBaseUrl.trim())) {
+            prefs.remove(Keys.LAST_KNOWN_BALANCE)
+            prefs.remove(Keys.DISCOVERED_MODELS)
+            prefs.remove(Keys.PENDING_NEW_MODELS)
+            prefs.remove(Keys.LAST_MODEL_PROBE_AT_MILLIS)
+        }
+    }
+
     suspend fun saveAiProfile(
         name: String,
         providerId: String,
@@ -719,6 +713,7 @@ class SettingsRepository(private val context: Context) {
         }
         var saved: SavedAiProfile? = null
         context.settingsDataStore.edit { prefs ->
+            clearProviderDerivedCacheIfChanged(prefs, providerId, baseUrl)
             val existing = decodeAiProfiles(prefs[Keys.SAVED_AI_PROFILES]).toMutableList()
             val targetIdx = overwriteProfileId?.let { id -> existing.indexOfFirst { it.id == id } } ?: -1
             val profile = SavedAiProfile(
@@ -736,7 +731,7 @@ class SettingsRepository(private val context: Context) {
                 existing.add(profile)
             }
             saved = profile
-            prefs[Keys.SAVED_AI_PROFILES] = encodeAiProfiles(existing.take(12))
+            prefs[Keys.SAVED_AI_PROFILES] = encodeAiProfiles(existing.takeLast(12))
             prefs[Keys.ACTIVE_AI_PROFILE_ID] = profile.id
             prefs[Keys.PROVIDER_ID] = profile.providerId
             prefs[Keys.BASE_URL] = profile.baseUrl
@@ -753,6 +748,7 @@ class SettingsRepository(private val context: Context) {
             val profiles = decodeAiProfiles(prefs[Keys.SAVED_AI_PROFILES])
             val found = profiles.firstOrNull { it.id == profileId } ?: return@edit
             chosen = found
+            clearProviderDerivedCacheIfChanged(prefs, found.providerId, found.baseUrl)
             prefs[Keys.ACTIVE_AI_PROFILE_ID] = found.id
             prefs[Keys.PROVIDER_ID] = found.providerId
             prefs[Keys.BASE_URL] = found.baseUrl
@@ -777,6 +773,9 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun selectProviderPreset(preset: AiProviderPreset) {
         context.settingsDataStore.edit { prefs ->
+            val nextUrl = if (preset != AiProviderPreset.CUSTOM) preset.baseUrl else (prefs[Keys.BASE_URL] ?: "")
+            clearProviderDerivedCacheIfChanged(prefs, preset.id, nextUrl)
+            prefs.remove(Keys.ACTIVE_AI_PROFILE_ID)
             prefs[Keys.PROVIDER_ID] = preset.id
             if (preset != AiProviderPreset.CUSTOM) {
                 prefs[Keys.BASE_URL] = preset.baseUrl
@@ -787,6 +786,9 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun updateApiConfig(baseUrl: String, model: String, apiKey: String) {
         context.settingsDataStore.edit { prefs ->
+            val curProvider = prefs[Keys.PROVIDER_ID] ?: AiProviderPreset.ZHIPU.id
+            clearProviderDerivedCacheIfChanged(prefs, curProvider, baseUrl)
+            prefs.remove(Keys.ACTIVE_AI_PROFILE_ID)
             prefs[Keys.BASE_URL] = baseUrl.trim()
             prefs[Keys.MODEL] = model.trim()
             prefs[Keys.API_KEY] = apiKey.trim()
@@ -839,13 +841,13 @@ class SettingsRepository(private val context: Context) {
     /** 手动添加自定义节假日（YYYY-MM-DD） */
     suspend fun addCustomHoliday(isoDate: String) {
         val clean = isoDate.trim()
-        if (!clean.matches(Regex("""\d{4}-\d{2}-\d{2}"""))) return
+        if (!isValidIsoDate(clean)) return
         context.settingsDataStore.edit { prefs ->
             val current = prefs[Keys.CUSTOM_HOLIDAYS]?.split(",")
                 ?.map { it.trim() }
-                ?.filter { it.isNotEmpty() }
+                ?.filter { isValidIsoDate(it) }
                 .orEmpty()
-            val updated = (current + clean).distinct().sorted().take(60)
+            val updated = (current + clean).distinct().sorted().takeLast(60)
             prefs[Keys.CUSTOM_HOLIDAYS] = updated.joinToString(",")
         }
     }
@@ -903,22 +905,10 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    suspend fun applyCardPreset(preset: CardPreset) {
-        context.settingsDataStore.edit { prefs ->
-            prefs[Keys.CARD_SLOT_2] = preset.slot2.id
-            prefs[Keys.CARD_SLOT_3] = preset.slot3.id
-        }
-    }
-
-    suspend fun setTempFocus(taskId: Long, untilMillis: Long, savedWeight: Int? = null) {
+    suspend fun setTempFocus(taskId: Long, untilMillis: Long) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.TEMP_FOCUS_TASK_ID] = taskId
             prefs[Keys.TEMP_FOCUS_UNTIL_MILLIS] = untilMillis
-            if (savedWeight != null) {
-                prefs[Keys.TEMP_FOCUS_SAVED_WEIGHT] = savedWeight.coerceIn(0, 100)
-            } else {
-                prefs.remove(Keys.TEMP_FOCUS_SAVED_WEIGHT)
-            }
         }
     }
 
@@ -926,7 +916,6 @@ class SettingsRepository(private val context: Context) {
         context.settingsDataStore.edit { prefs ->
             prefs.remove(Keys.TEMP_FOCUS_TASK_ID)
             prefs.remove(Keys.TEMP_FOCUS_UNTIL_MILLIS)
-            prefs.remove(Keys.TEMP_FOCUS_SAVED_WEIGHT)
         }
     }
 
@@ -937,7 +926,7 @@ class SettingsRepository(private val context: Context) {
         palette: TagCeramicPalette,
         customColorHex: Long? = null
     ) {
-        val clean = tag.trim().removePrefix("#")
+        val clean = TaskEntity.sanitizeSingleTag(tag)
         if (clean.isEmpty()) return
         context.settingsDataStore.edit { prefs ->
             val current = decodeTagColorConfigs(prefs[Keys.TAG_COLOR_CONFIGS]).toMutableMap()
@@ -952,7 +941,7 @@ class SettingsRepository(private val context: Context) {
 
     /** 为指定标签从 256 色广谱中自动生成一枚与现有所有标签均不重复的新颜色 */
     suspend fun randomizeTagColor(tag: String) {
-        val clean = tag.trim().removePrefix("#")
+        val clean = TaskEntity.sanitizeSingleTag(tag)
         if (clean.isEmpty()) return
         context.settingsDataStore.edit { prefs ->
             val current = decodeTagColorConfigs(prefs[Keys.TAG_COLOR_CONFIGS]).toMutableMap()
@@ -983,11 +972,10 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    suspend fun saveBalanceSnapshot(balance: Double, currency: String, checkedAtMillis: Long) {
+    suspend fun saveBalanceSnapshot(balance: Double, currency: String) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.LAST_KNOWN_BALANCE] = balance
             prefs[Keys.LAST_KNOWN_BALANCE_CURRENCY] = currency.ifBlank { "CNY" }
-            prefs[Keys.LAST_KNOWN_BALANCE_AT_MILLIS] = checkedAtMillis
         }
     }
 
@@ -1031,7 +1019,7 @@ class SettingsRepository(private val context: Context) {
 
     /** 新增用户自定义常用标签（同步从 256 色广谱自动分配绝不重复的独立配色） */
     suspend fun addCustomTag(rawTag: String) {
-        val clean = rawTag.trim().removePrefix("#").replace(",", "").replace("，", "").take(12)
+        val clean = TaskEntity.sanitizeSingleTag(rawTag)
         if (clean.isEmpty()) return
         context.settingsDataStore.edit { prefs ->
             val current = prefs[Keys.CUSTOM_TAGS]?.let { raw ->
@@ -1055,16 +1043,21 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    /** 删除用户自定义常用标签 */
+    /** 删除用户自定义常用标签（同步清理孤立的配色条目） */
     suspend fun removeCustomTag(tag: String) {
-        val target = tag.trim().removePrefix("#")
+        val target = TaskEntity.sanitizeSingleTag(tag)
         if (target.isEmpty()) return
         context.settingsDataStore.edit { prefs ->
             val current = prefs[Keys.CUSTOM_TAGS]?.let { raw ->
                 raw.split(",").map { it.trim() }.filter { it.isNotEmpty() }
             } ?: SettingsState.DEFAULT_CUSTOM_TAGS
-            val updated = current.filterNot { it == target }
+            val updated = current.filterNot { it.equals(target, ignoreCase = true) }
             prefs[Keys.CUSTOM_TAGS] = updated.joinToString(",")
+
+            val colorMap = decodeTagColorConfigs(prefs[Keys.TAG_COLOR_CONFIGS]).toMutableMap()
+            if (colorMap.keys.removeAll { it.equals(target, ignoreCase = true) }) {
+                prefs[Keys.TAG_COLOR_CONFIGS] = encodeTagColorConfigs(colorMap)
+            }
         }
     }
 }

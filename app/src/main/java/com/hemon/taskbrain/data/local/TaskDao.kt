@@ -1,7 +1,6 @@
 package com.hemon.taskbrain.data.local
 
 import androidx.room.Dao
-import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
@@ -40,8 +39,11 @@ interface TaskDao {
     @Query("SELECT * FROM tasks WHERE status = 'TODO' ORDER BY isPinned DESC, remindAtMillis ASC")
     suspend fun getAllTodoTasks(): List<TaskEntity>
 
-    @Query("SELECT * FROM tasks WHERE status = 'DONE' AND completedAtMillis >= :sinceMillis")
-    suspend fun getRecentDoneTasks(sinceMillis: Long): List<TaskEntity>
+    @Query("SELECT id FROM tasks WHERE status = :status")
+    suspend fun getTaskIdsByStatus(status: String): List<Long>
+
+    @Query("DELETE FROM tasks WHERE status = :status")
+    suspend fun deleteTasksByStatus(status: String): Int
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTask(task: TaskEntity): Long
@@ -59,8 +61,21 @@ interface TaskDao {
     )
     suspend fun markDoneIfTodo(taskId: Long, nowMillis: Long): Int
 
-    @Delete
-    suspend fun deleteTask(task: TaskEntity)
+    /** 原子递增催办次数：仅当任务仍为 TODO 且未被并发修改时才生效，防止广播覆盖用户刚做的完成/延后/编辑 */
+    @Query(
+        """
+        UPDATE tasks
+        SET nagCount = nagCount + 1, lifetimeNagCount = lifetimeNagCount + 1, updatedAtMillis = :nowMillis
+        WHERE id = :taskId AND status = 'TODO' AND updatedAtMillis = :expectedUpdatedAt
+        """
+    )
+    suspend fun incrementNagIfTodoUnchanged(taskId: Long, expectedUpdatedAt: Long, nowMillis: Long): Int
+
+    @Query("UPDATE tasks SET updatedAtMillis = :nowMillis WHERE id = :taskId")
+    suspend fun touchTaskUpdatedAt(taskId: Long, nowMillis: Long)
+
+    @Query("SELECT COUNT(*) FROM sub_steps WHERE taskId = :taskId AND isDone = 0")
+    suspend fun countPendingSubSteps(taskId: Long): Int
 
     @Query("DELETE FROM tasks WHERE id = :taskId")
     suspend fun deleteTaskById(taskId: Long)
@@ -71,14 +86,8 @@ interface TaskDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSubSteps(steps: List<SubStepEntity>)
 
-    @Insert(onConflict = OnConflictStrategy.REPLACE)
-    suspend fun insertSubStep(step: SubStepEntity): Long
-
     @Update
     suspend fun updateSubStep(step: SubStepEntity)
-
-    @Query("DELETE FROM sub_steps WHERE id = :stepId")
-    suspend fun deleteSubStepById(stepId: Long)
 
     @Query("DELETE FROM sub_steps WHERE taskId = :taskId")
     suspend fun deleteSubStepsForTask(taskId: Long)

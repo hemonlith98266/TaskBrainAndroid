@@ -20,10 +20,8 @@ data class ExistingTaskBrief(
  * 本地保存的短序号 -> 真实任务快照映射（用于 TOCTOU 二次校验）
  */
 data class TodoSnapshotRef(
-    val ref: String,
     val taskId: Long,
     val title: String,
-    val remindTime: String,
     val updatedAtMillis: Long
 )
 
@@ -36,8 +34,6 @@ data class AiTaskDraft(
     val operation: String = "create",
     @SerialName("target_ref")
     val targetRef: String? = null,
-    @SerialName("target_task_id")
-    val targetTaskId: Long? = null,
     val title: String = "",
     val weight: Int = 75,
     @SerialName("remind_time")
@@ -91,8 +87,6 @@ data class AiRescueAdvice(
     val empathyLine: String = "",
     @SerialName("firefight_id")
     val firefightId: String? = null,
-    @SerialName("warmup_id")
-    val warmupId: String? = null,
     @SerialName("deferrable_ids")
     val deferrableIds: List<String> = emptyList()
 )
@@ -102,6 +96,5 @@ data class AiRescueAdvice(
  */
 data class ApiPingResult(
     val success: Boolean,
-    val latencyMs: Long,
     val message: String
 )

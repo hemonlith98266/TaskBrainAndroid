@@ -15,21 +15,15 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutLinearInEasing
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -38,10 +32,6 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material.icons.outlined.AttachFile
-import androidx.compose.material.icons.outlined.CameraAlt
-import androidx.compose.material.icons.outlined.Mic
-import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.MutableState
@@ -54,7 +44,6 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.layout.onSizeChanged
 import com.hemon.taskbrain.data.settings.TagColorConfig
-import com.hemon.taskbrain.ui.theme.LocalAuroraAccentColor
 import com.hemon.taskbrain.ui.theme.LocalAuroraAccentState
 import com.hemon.taskbrain.ui.theme.LocalAuroraBreathState
 import com.hemon.taskbrain.ui.theme.LocalAuroraPhaseState
@@ -79,7 +68,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.ui.input.pointer.PointerEventPass
@@ -93,7 +81,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.isImeVisible
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -119,18 +106,12 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
-import androidx.compose.material.icons.filled.AttachFile
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
-import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.NightsStay
-import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Restore
 import androidx.compose.material.icons.filled.Schedule
@@ -143,12 +124,10 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.TextField
@@ -177,7 +156,6 @@ import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -186,7 +164,6 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -222,7 +199,6 @@ import com.hemon.taskbrain.data.settings.TagColorSpectrum
 import com.hemon.taskbrain.data.settings.TodayLeftSwipeAction
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.ui.theme.TaskBrainTokens
-import com.hemon.taskbrain.ui.theme.weightShortLabel
 import com.hemon.taskbrain.util.AttachedDocument
 import com.hemon.taskbrain.util.TimeUtils
 import com.hemon.taskbrain.util.VoiceRecorder
@@ -239,7 +215,6 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
-import kotlin.math.cos
 import kotlin.math.sin
 
 /**
@@ -262,7 +237,6 @@ fun Modifier.clearFocusOnTapOutside(): Modifier {
  */
 object TaskBrainMotion {
     val EaseOut = CubicBezierEasing(0.23f, 1f, 0.32f, 1f)
-    val EaseInOut = CubicBezierEasing(0.77f, 0f, 0.175f, 1f)
     val EaseDrawer = CubicBezierEasing(0.32f, 0.72f, 0f, 1f)
 
     const val PRESS_MS = 120
@@ -404,55 +378,19 @@ fun Modifier.liquidGlassSurface(
 /**
  * 极光感应立体黑曜玻璃（深色） / 3D 冰瓷白键帽（浅色）圆角方瓷砖表面
  * - 仅在 drawBehind 阶段读取 LocalAuroraPhaseState，零重组同步顶部/底部双极光色相
- * - 深色：深邃黑曜玻璃体 + 极光动态折射内光与棱边；geminiNeonBorder = true 时在裁切前绘制外溢多层霓虹光晕
+ * - 深色：深邃黑曜玻璃体 + 极光动态折射内光与棱边
  * - 浅色：3D 饱满瓷白键帽（纯白内倒角 + 珠光冷白底 + 极光微染柔边）
  */
-private val GeminiRingColors = listOf(
-    Color(0xFF3186FF), // Google Blue
-    Color(0xFFEA4335), // Google Red
-    Color(0xFFFBBC05), // Google Yellow
-    Color(0xFF34A853)  // Google Green
-)
-
-private fun geminiRotatingSweepStops(phase: Float, alpha: Float): Array<Pair<Float, Color>> {
-    val n = GeminiRingColors.size
-    val p = ((phase % 1f) + 1f) % 1f
-    return Array(9) { i ->
-        val stop = i / 8f
-        val sample = ((stop - p) % 1f + 1f) % 1f
-        val scaled = sample * n
-        val idx = scaled.toInt().coerceIn(0, n - 1)
-        val next = (idx + 1) % n
-        val frac = scaled - idx
-        val c = lerp(GeminiRingColors[idx], GeminiRingColors[next], frac)
-        stop to c.copy(alpha = alpha)
-    }
-}
-
 @Composable
 fun Modifier.auroraSquircleTileSurface(
     cornerRadius: Dp,
     tokens: TaskBrainTokens,
     elevation: Dp = if (tokens.isDark) 8.dp else 10.dp,
     accentGlow: Boolean = false,
-    geminiNeonBorder: Boolean = false,
     transparentGlass: Boolean = false,
     auroraPhaseOffset: Float = 0f
 ): Modifier {
     val phaseState = LocalAuroraPhaseState.current
-    val reduceMotion = LocalReduceMotion.current
-    val geminiRingPhaseState = if (geminiNeonBorder && !transparentGlass && !reduceMotion) {
-        // 原生满刷连续旋转（120Hz/144Hz+ 无上限平滑流光），仅在 drawBehind 阶段读取，零重组
-        rememberInfiniteTransition(label = "geminiKeycapRing").animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 4200, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "geminiRingPhase"
-        )
-    } else null
     val shape = remember(cornerRadius) { RoundedCornerShape(cornerRadius) }
     val effectiveElevation = if (transparentGlass) {
         if (tokens.isDark) 0.dp else 3.dp
@@ -483,15 +421,6 @@ fun Modifier.auroraSquircleTileSurface(
             val darkTransparentGlassBrush = Brush.verticalGradient(
                 colors = listOf(Color(0x1CFFFFFF), Color(0x05FFFFFF), Color(0x0E000000))
             )
-            val darkGeminiGlow = Brush.radialGradient(
-                colorStops = arrayOf(
-                    0.00f to Color(0xFF3B6EFF).copy(alpha = 0.44f),
-                    0.42f to Color(0xFF1D3E9E).copy(alpha = 0.20f),
-                    1.00f to Color.Transparent
-                ),
-                center = Offset(size.width * 0.16f, size.height * 0.16f),
-                radius = size.width * 0.88f
-            )
             val lightBaseBrush = Brush.linearGradient(
                 colorStops = arrayOf(
                     0.00f to Color(0xFFFFFFFF),
@@ -511,7 +440,10 @@ fun Modifier.auroraSquircleTileSurface(
                 end = Offset(size.width, size.height)
             )
             val inset = 1.dp.toPx()
-            val insetSize = androidx.compose.ui.geometry.Size(size.width - inset * 2f, size.height - inset * 2f)
+            val insetSize = androidx.compose.ui.geometry.Size(
+                (size.width - inset * 2f).coerceAtLeast(0f),
+                (size.height - inset * 2f).coerceAtLeast(0f)
+            )
             val insetCr = CornerRadius((r - inset).coerceAtLeast(0f), (r - inset).coerceAtLeast(0f))
             val lightBevelBrush = Brush.linearGradient(
                 colorStops = arrayOf(
@@ -522,22 +454,21 @@ fun Modifier.auroraSquircleTileSurface(
                 start = Offset.Zero,
                 end = Offset(size.width, size.height)
             )
-            val darkGeminiStroke = Stroke(width = 1.65.dp.toPx())
             val darkRimStroke = Stroke(width = 1.1.dp.toPx())
             val lightBevelStroke = Stroke(width = 1.4.dp.toPx())
-            val lightGeminiStroke = Stroke(width = 1.6.dp.toPx())
             val lightRimStroke = Stroke(width = 0.95.dp.toPx())
             val topLineY = 0.75.dp.toPx()
             val topLineWidth = 0.95.dp.toPx()
             val glowCenter = Offset(size.width * 0.35f, size.height * 0.14f)
-            val darkGlowRadius = size.width * 0.98f
-            val lightGlowRadius = size.width * 0.95f
+            val transparentGlowRadius = (size.width * 0.85f).coerceAtLeast(1f)
+            val darkGlowRadius = (size.width * 0.98f).coerceAtLeast(1f)
+            val lightGlowRadius = (size.width * 0.95f).coerceAtLeast(1f)
             onDrawBehind {
                 if (tokens.isDark) {
+                    val grad = sampleAuroraIconGradient(phaseState.value + auroraPhaseOffset, isDark = true)
+                    val c0 = grad[0]
+                    val c2 = grad[2]
                     if (transparentGlass) {
-                        val grad = sampleAuroraIconGradient(phaseState.value + auroraPhaseOffset, isDark = true)
-                        val c0 = grad[0]
-                        val c2 = grad[2]
                         // CONCEPT D 透明液态玻璃：零实黑底、直接透出实时极光背景，仅留通透折光与纤细极光边缘
                         drawRoundRect(brush = darkTransparentGlassBrush, cornerRadius = cr)
                         drawRoundRect(
@@ -548,7 +479,7 @@ fun Modifier.auroraSquircleTileSurface(
                                     1.00f to Color.Transparent
                                 ),
                                 center = center,
-                                radius = size.width * 0.85f
+                                radius = transparentGlowRadius
                             ),
                             cornerRadius = cr
                         )
@@ -579,19 +510,7 @@ fun Modifier.auroraSquircleTileSurface(
                             end = Offset(size.width - r * 0.42f, topLineY),
                             strokeWidth = topLineWidth
                         )
-                    } else if (geminiNeonBorder) {
-                        val ringPhase = geminiRingPhaseState?.value ?: 0f
-                        drawRoundRect(color = Color(0xFF020308), cornerRadius = cr)
-                        drawRoundRect(brush = darkGeminiGlow, cornerRadius = cr)
-                        val ringBrush = Brush.sweepGradient(
-                            colorStops = geminiRotatingSweepStops(ringPhase, alpha = 0.96f),
-                            center = center
-                        )
-                        drawRoundRect(brush = ringBrush, cornerRadius = cr, style = darkGeminiStroke)
                     } else {
-                        val grad = sampleAuroraIconGradient(phaseState.value + auroraPhaseOffset, isDark = true)
-                        val c0 = grad[0]
-                        val c2 = grad[2]
                         drawRoundRect(brush = darkBaseBrush, cornerRadius = cr)
                         drawRoundRect(
                             brush = Brush.radialGradient(
@@ -645,42 +564,33 @@ fun Modifier.auroraSquircleTileSurface(
                         cornerRadius = insetCr,
                         style = lightBevelStroke
                     )
-                    if (geminiNeonBorder && !transparentGlass) {
-                        val ringPhase = geminiRingPhaseState?.value ?: 0f
-                        val ringBrush = Brush.sweepGradient(
-                            colorStops = geminiRotatingSweepStops(ringPhase, alpha = 0.90f),
-                            center = center
-                        )
-                        drawRoundRect(brush = ringBrush, cornerRadius = cr, style = lightGeminiStroke)
-                    } else {
-                        val grad = sampleAuroraIconGradient(phaseState.value + auroraPhaseOffset, isDark = false)
-                        val c0 = grad[0]
-                        val c2 = grad[2]
-                        drawRoundRect(
-                            brush = Brush.radialGradient(
-                                colorStops = arrayOf(
-                                    0.0f to c0.copy(alpha = if (transparentGlass) 0.16f else if (accentGlow) 0.14f else 0.08f),
-                                    0.72f to Color.Transparent
-                                ),
-                                center = if (transparentGlass) center else glowCenter,
-                                radius = lightGlowRadius
+                    val grad = sampleAuroraIconGradient(phaseState.value + auroraPhaseOffset, isDark = false)
+                    val c0 = grad[0]
+                    val c2 = grad[2]
+                    drawRoundRect(
+                        brush = Brush.radialGradient(
+                            colorStops = arrayOf(
+                                0.0f to c0.copy(alpha = if (transparentGlass) 0.16f else if (accentGlow) 0.14f else 0.08f),
+                                0.72f to Color.Transparent
                             ),
-                            cornerRadius = cr
-                        )
-                        drawRoundRect(
-                            brush = Brush.linearGradient(
-                                colorStops = arrayOf(
-                                    0.00f to Color.White,
-                                    0.46f to c0.copy(alpha = if (transparentGlass) 0.34f else 0.24f),
-                                    1.00f to c2.copy(alpha = if (transparentGlass) 0.42f else 0.34f)
-                                ),
-                                start = Offset.Zero,
-                                end = Offset(size.width, size.height)
+                            center = if (transparentGlass) center else glowCenter,
+                            radius = lightGlowRadius
+                        ),
+                        cornerRadius = cr
+                    )
+                    drawRoundRect(
+                        brush = Brush.linearGradient(
+                            colorStops = arrayOf(
+                                0.00f to Color.White,
+                                0.46f to c0.copy(alpha = if (transparentGlass) 0.34f else 0.24f),
+                                1.00f to c2.copy(alpha = if (transparentGlass) 0.42f else 0.34f)
                             ),
-                            cornerRadius = cr,
-                            style = lightRimStroke
-                        )
-                    }
+                            start = Offset.Zero,
+                            end = Offset(size.width, size.height)
+                        ),
+                        cornerRadius = cr,
+                        style = lightRimStroke
+                    )
                 }
             }
         }
@@ -747,7 +657,6 @@ private const val GEMINI_AURORA_AGSL = """
 uniform float2 iResolution;
 uniform float iFlow;
 uniform float iHue;
-uniform float iBreath;
 uniform float iEnergy;
 uniform float iIsDark;
 uniform float3 iBaseTop;
@@ -940,7 +849,6 @@ private fun AuroraShaderBackdrop(
             shader.setFloatUniform("iResolution", size.width, size.height)
             shader.setFloatUniform("iFlow", flow)
             shader.setFloatUniform("iHue", hue)
-            shader.setFloatUniform("iBreath", breath)
             shader.setFloatUniform("iEnergy", energy)
             shader.setFloatUniform("iIsDark", if (isDark) 1f else 0f)
             shader.setFloatUniform("iBaseTop", baseTopColor.red, baseTopColor.green, baseTopColor.blue)
@@ -962,6 +870,9 @@ private fun AuroraShaderBackdrop(
             val botAlpha = (if (isDark) (0.40f + energy * 0.16f) else (0.18f + energy * 0.10f)) * botFade
             val topX = (topPhase * 2.50f - 0.75f) * w
             val botX = (botPhase * 2.50f - 0.75f) * w
+            val rTop = (w * 0.92f).coerceAtLeast(1f)
+            val rRight = (w * 0.78f).coerceAtLeast(1f)
+            val rBot = (w * 0.88f).coerceAtLeast(1f)
 
             drawCircle(
                 brush = Brush.radialGradient(
@@ -971,9 +882,9 @@ private fun AuroraShaderBackdrop(
                         1.00f to Color.Transparent
                     ),
                     center = Offset(topX, h * 0.12f),
-                    radius = w * 0.92f
+                    radius = rTop
                 ),
-                radius = w * 0.92f,
+                radius = rTop,
                 center = Offset(topX, h * 0.12f)
             )
             drawCircle(
@@ -984,9 +895,9 @@ private fun AuroraShaderBackdrop(
                         1.00f to Color.Transparent
                     ),
                     center = Offset(w * 0.85f, h * 0.32f),
-                    radius = w * 0.78f
+                    radius = rRight
                 ),
-                radius = w * 0.78f,
+                radius = rRight,
                 center = Offset(w * 0.85f, h * 0.32f)
             )
             drawCircle(
@@ -997,9 +908,9 @@ private fun AuroraShaderBackdrop(
                         1.00f to Color.Transparent
                     ),
                     center = Offset(botX, h * 0.93f),
-                    radius = w * 0.88f
+                    radius = rBot
                 ),
-                radius = w * 0.88f,
+                radius = rBot,
                 center = Offset(botX, h * 0.93f)
             )
         }
@@ -1122,7 +1033,6 @@ fun TaskBrainCanvas(
 
         CompositionLocalProvider(
             LocalContentColor provides tokens.textPrimary,
-            LocalAuroraAccentColor provides tokens.accentBlue,
             LocalAuroraAccentState provides auroraAccentState,
             LocalAuroraPhaseState provides iconPhaseState,
             LocalAuroraBreathState provides cardBreathState,
@@ -1178,6 +1088,7 @@ fun GeminiFourPointStarIcon(
         val cBottomRight = if (tokens.isDark) lerp(grad[2], bgPrimary, 0.28f) else grad[2]
 
         // 1. CONCEPT D 同色极光柔光外晕（星芒背后淡淡发光）
+        val haloRadius = (r * 1.28f).coerceAtLeast(1f)
         drawCircle(
             brush = Brush.radialGradient(
                 colorStops = arrayOf(
@@ -1186,9 +1097,9 @@ fun GeminiFourPointStarIcon(
                     1.00f to Color.Transparent
                 ),
                 center = Offset(cx, cy),
-                radius = r * 1.28f
+                radius = haloRadius
             ),
-            radius = r * 1.28f,
+            radius = haloRadius,
             center = Offset(cx, cy)
         )
 
@@ -1212,7 +1123,7 @@ fun GeminiFourPointStarIcon(
                     1.00f to Color.Transparent
                 ),
                 center = Offset(cx - r * 0.08f, cy - r * 0.08f),
-                radius = r * 0.72f
+                radius = (r * 0.72f).coerceAtLeast(1f)
             )
         )
     }
@@ -1230,7 +1141,7 @@ fun GeminiFourPointStarIcon(
  * - 独立消费点击事件：单击绝不触发卡片展开/收起
  */
 @Composable
-fun TranslucentKeycapScore(
+private fun TranslucentKeycapScore(
     weight: Int,
     status: String = TaskStatus.TODO,
     isTempFocus: Boolean,
@@ -1239,7 +1150,7 @@ fun TranslucentKeycapScore(
     compact: Boolean = false
 ) {
     val tokens = LocalTaskBrainTokens.current
-    val auroraAccent = LocalAuroraAccentColor.current
+    val auroraAccent = tokens.accentBlue
     val view = LocalView.current
 
     var isArmed by remember { mutableStateOf(false) }
@@ -1362,7 +1273,7 @@ fun TranslucentKeycapScore(
                         Color.Transparent
                     ),
                     center = Offset(faceTopLeft.x + faceW * 0.78f, faceTopLeft.y + faceH * 0.82f),
-                    radius = faceW * 0.9f
+                    radius = (faceW * 0.9f).coerceAtLeast(1f)
                 ),
                 topLeft = faceTopLeft,
                 size = androidx.compose.ui.geometry.Size(faceW, faceH),
@@ -1532,15 +1443,14 @@ fun ObsidianCard(
     }
 }
 
-/** 精工微渐变超椭圆图标锚点（对标「存根」03_钱包-流水列表 左侧实色立体图标） */
+/** 精工微渐变超椭圆图标锚点 */
 @Composable
 fun ObsidianIconSquircle(
     icon: ImageVector,
     tint: Color,
     modifier: Modifier = Modifier,
     size: Dp = 40.dp,
-    iconSize: Dp = 20.dp,
-    solidStyle: Boolean = false
+    iconSize: Dp = 20.dp
 ) {
     val tokens = LocalTaskBrainTokens.current
     Box(
@@ -1548,31 +1458,14 @@ fun ObsidianIconSquircle(
             .size(size)
             .clip(RoundedCornerShape(12.dp))
             .drawBehind {
-                if (solidStyle) {
-                    drawRect(
-                        brush = Brush.linearGradient(
-                            colors = listOf(tint.copy(alpha = 0.92f), tint.copy(alpha = 0.72f)),
-                            start = Offset(0f, 0f),
-                            end = Offset(size.toPx(), size.toPx())
-                        )
-                    )
-                    // 顶部细腻高光釉面
-                    drawLine(
-                        color = Color.White.copy(alpha = 0.35f),
-                        start = Offset(6.dp.toPx(), 0.6.dp.toPx()),
-                        end = Offset(size.toPx() - 6.dp.toPx(), 0.6.dp.toPx()),
-                        strokeWidth = 0.9.dp.toPx()
-                    )
-                } else {
-                    drawRect(tint.copy(alpha = if (tokens.isDark) 0.16f else 0.11f))
-                }
+                drawRect(tint.copy(alpha = if (tokens.isDark) 0.16f else 0.11f))
             },
         contentAlignment = Alignment.Center
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = if (solidStyle) Color.White else tint,
+            tint = tint,
             modifier = Modifier.size(iconSize)
         )
     }
@@ -1728,10 +1621,8 @@ fun MetallicSpotlightTaskCard(
     todayLeftSwipeAction: TodayLeftSwipeAction = TodayLeftSwipeAction.DISABLED,
     leftSwipeWheelEnabled: Boolean = true,
     leftSwipeWheelSlots: List<TodayLeftSwipeAction> = TodayLeftSwipeAction.DEFAULT_WHEEL_SLOTS,
-    onTodayLeftSwipe: (() -> Unit)? = null,
     onTodayLeftSwipeAction: ((TodayLeftSwipeAction) -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
-    tagColorConfigs: Map<String, TagColorConfig> = emptyMap(),
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalTaskBrainTokens.current
@@ -1788,11 +1679,11 @@ fun MetallicSpotlightTaskCard(
         if (leftSwipeWheelSlots.size == 3) leftSwipeWheelSlots else TodayLeftSwipeAction.DEFAULT_WHEEL_SLOTS
     }
     val latestOnDone by rememberUpdatedState(onDone)
-    val latestOnTodayLeftSwipe by rememberUpdatedState(onTodayLeftSwipe)
+    val latestFlyOutOnDefer by rememberUpdatedState(flyOutOnDefer)
     val latestOnTodayLeftSwipeAction by rememberUpdatedState(onTodayLeftSwipeAction)
     val latestWheelSlots by rememberUpdatedState(wheelSlots)
     val useWheel = leftSwipeWheelEnabled && onTodayLeftSwipeAction != null
-    val canLeftSwipe = enableLeftSwipe && (useWheel || (todayLeftSwipeAction != TodayLeftSwipeAction.DISABLED && (onTodayLeftSwipe != null || onTodayLeftSwipeAction != null)))
+    val canLeftSwipe = enableLeftSwipe && (useWheel || (todayLeftSwipeAction != TodayLeftSwipeAction.DISABLED && onTodayLeftSwipeAction != null))
     val leftSwipeAccent = leftSwipeActionAccent(todayLeftSwipeAction, tokens)
     val leftSwipeIcon = leftSwipeActionIcon(todayLeftSwipeAction)
 
@@ -1987,6 +1878,10 @@ fun MetallicSpotlightTaskCard(
                                         scope.launch {
                                             swipeOffsetX.animateTo(560f, tween(200))
                                             latestOnDone()
+                                            // 安全复位兜底：若卡片未立即移出组合（如周期任务或撤销），防止永久停留在屏外
+                                            delay(450L)
+                                            swipeOffsetX.snapTo(0f)
+                                            isSwipingDone = false
                                         }
                                     } else if (canLeftSwipe && useWheel && chosenSlot in 0..2) {
                                         val chosenAction = latestWheelSlots[chosenSlot]
@@ -1996,11 +1891,18 @@ fun MetallicSpotlightTaskCard(
                                             HapticFeedbackConstants.LONG_PRESS
                                         }
                                         view.performHapticFeedback(fb)
-                                        if (chosenAction.removesFromToday) {
+                                        val shouldFlyOut = chosenAction == TodayLeftSwipeAction.DELETE ||
+                                            chosenAction == TodayLeftSwipeAction.ARCHIVE ||
+                                            (latestFlyOutOnDefer && chosenAction.removesFromToday)
+                                        if (shouldFlyOut) {
                                             isSwipingDone = true
                                             scope.launch {
                                                 swipeOffsetX.animateTo(-560f, tween(200))
                                                 latestOnTodayLeftSwipeAction?.invoke(chosenAction)
+                                                // 若动作未使卡片移出当前列表（如撤销删除/周六延周末等），自动复位防止永久隐身
+                                                delay(450L)
+                                                swipeOffsetX.snapTo(0f)
+                                                isSwipingDone = false
                                             }
                                         } else {
                                             latestOnTodayLeftSwipeAction?.invoke(chosenAction)
@@ -2015,16 +1917,20 @@ fun MetallicSpotlightTaskCard(
                                             HapticFeedbackConstants.LONG_PRESS
                                         }
                                         view.performHapticFeedback(fb)
-                                        if (todayLeftSwipeAction.removesFromToday) {
+                                        val shouldFlyOut = todayLeftSwipeAction == TodayLeftSwipeAction.DELETE ||
+                                            todayLeftSwipeAction == TodayLeftSwipeAction.ARCHIVE ||
+                                            (latestFlyOutOnDefer && todayLeftSwipeAction.removesFromToday)
+                                        if (shouldFlyOut) {
                                             isSwipingDone = true
                                             scope.launch {
                                                 swipeOffsetX.animateTo(-560f, tween(200))
                                                 latestOnTodayLeftSwipeAction?.invoke(todayLeftSwipeAction)
-                                                    ?: latestOnTodayLeftSwipe?.invoke()
+                                                delay(450L)
+                                                swipeOffsetX.snapTo(0f)
+                                                isSwipingDone = false
                                             }
                                         } else {
                                             latestOnTodayLeftSwipeAction?.invoke(todayLeftSwipeAction)
-                                                ?: latestOnTodayLeftSwipe?.invoke()
                                             scope.launch {
                                                 swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.66f, stiffness = 460f))
                                             }
@@ -2101,7 +2007,7 @@ fun MetallicSpotlightTaskCard(
                     val topLineEnd = Offset(size.width - 20.dp.toPx(), 0.75.dp.toPx())
                     val topLineWidth = 0.9.dp.toPx()
                     val tintCenter = Offset(size.width * 0.18f, 0f)
-                    val tintRadius = size.width * 0.85f
+                    val tintRadius = (size.width * 0.85f).coerceAtLeast(1f)
                     onDrawBehind {
                         val auroraAccent = auroraState.value
                         val breath = breathState.value
@@ -2166,7 +2072,7 @@ fun MetallicSpotlightTaskCard(
                                 .background(Color(0xFFF6C68E))
                         )
                         Text(
-                            text = "此刻 · ${tempFocusRemainingMinutes.coerceAtLeast(1)}m · 左滑退出",
+                            text = "此刻 · ${tempFocusRemainingMinutes.coerceAtLeast(1)}m · 点×退出",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontFeatureSettings = "tnum",
                                 letterSpacing = 0.3.sp
@@ -2650,7 +2556,6 @@ fun CustomizableTaskTicketCard(
     slot2Action: CardQuickAction,
     slot3Action: CardQuickAction,
     onToggleFocus: () -> Unit,
-    onLeftSwipeTempFocus: () -> Unit,
     onClick: () -> Unit,
     onDone: () -> Unit,
     onExecuteCustomAction: (CardQuickAction) -> Unit,
@@ -2666,7 +2571,6 @@ fun CustomizableTaskTicketCard(
     todayLeftSwipeAction: TodayLeftSwipeAction = TodayLeftSwipeAction.DISABLED,
     leftSwipeWheelEnabled: Boolean = true,
     leftSwipeWheelSlots: List<TodayLeftSwipeAction> = TodayLeftSwipeAction.DEFAULT_WHEEL_SLOTS,
-    onTodayLeftSwipe: (() -> Unit)? = null,
     onTodayLeftSwipeAction: ((TodayLeftSwipeAction) -> Unit)? = null,
     weightPyramidEnabled: Boolean = false,
     tagColorConfigs: Map<String, TagColorConfig> = emptyMap(),
@@ -2722,13 +2626,14 @@ fun CustomizableTaskTicketCard(
     val wheelSlots = remember(leftSwipeWheelSlots) {
         if (leftSwipeWheelSlots.size == 3) leftSwipeWheelSlots else TodayLeftSwipeAction.DEFAULT_WHEEL_SLOTS
     }
+    val latestOnDone by rememberUpdatedState(onDone)
     val latestOnReopen by rememberUpdatedState(onReopen)
     val latestOnDelete by rememberUpdatedState(onDelete)
-    val latestOnTodayLeftSwipe by rememberUpdatedState(onTodayLeftSwipe)
+    val latestFlyOutOnDefer by rememberUpdatedState(flyOutOnDefer)
     val latestOnTodayLeftSwipeAction by rememberUpdatedState(onTodayLeftSwipeAction)
     val latestWheelSlots by rememberUpdatedState(wheelSlots)
     val useWheel = leftSwipeWheelEnabled && onTodayLeftSwipeAction != null
-    val canTodoLeftSwipe = isTodo && enableLeftSwipe && (useWheel || (todayLeftSwipeAction != TodayLeftSwipeAction.DISABLED && (onTodayLeftSwipe != null || onTodayLeftSwipeAction != null)))
+    val canTodoLeftSwipe = isTodo && enableLeftSwipe && (useWheel || (todayLeftSwipeAction != TodayLeftSwipeAction.DISABLED && onTodayLeftSwipeAction != null))
     val todoLeftAccent = leftSwipeActionAccent(todayLeftSwipeAction, tokens)
     val todoLeftIcon = leftSwipeActionIcon(todayLeftSwipeAction)
 
@@ -2780,7 +2685,11 @@ fun CustomizableTaskTicketCard(
         scope.launch {
             launch { swipeOffsetX.animateTo(560f, tween(220)) }
             tearAlpha.animateTo(0f, tween(200))
-            onDone()
+            latestOnDone()
+            delay(450L)
+            swipeOffsetX.snapTo(0f)
+            tearAlpha.snapTo(1f)
+            isCompleting = false
         }
     }
 
@@ -2792,6 +2701,10 @@ fun CustomizableTaskTicketCard(
             launch { swipeOffsetX.animateTo(560f, tween(220)) }
             tearAlpha.animateTo(0f, tween(200))
             latestOnReopen()
+            delay(450L)
+            swipeOffsetX.snapTo(0f)
+            tearAlpha.snapTo(1f)
+            isCompleting = false
         }
     }
 
@@ -2803,6 +2716,10 @@ fun CustomizableTaskTicketCard(
             launch { swipeOffsetX.animateTo(-560f, tween(220)) }
             tearAlpha.animateTo(0f, tween(200))
             latestOnDelete()
+            delay(450L)
+            swipeOffsetX.snapTo(0f)
+            tearAlpha.snapTo(1f)
+            isCompleting = false
         }
     }
 
@@ -2811,18 +2728,21 @@ fun CustomizableTaskTicketCard(
         triggerConfirmHaptic()
         val shouldFlyOut = chosenAction == TodayLeftSwipeAction.DELETE ||
             chosenAction == TodayLeftSwipeAction.ARCHIVE ||
-            (flyOutOnDefer && chosenAction.removesFromToday)
+            (latestFlyOutOnDefer && chosenAction.removesFromToday)
         if (shouldFlyOut) {
             isCompleting = true
             scope.launch {
                 launch { swipeOffsetX.animateTo(-560f, tween(220)) }
                 tearAlpha.animateTo(0f, tween(200))
                 latestOnTodayLeftSwipeAction?.invoke(chosenAction)
-                    ?: latestOnTodayLeftSwipe?.invoke()
+                // 安全复位兜底：若该项未移出列表（如撤销删除或周六顺延仍在今日），避免永久卡死在屏外
+                delay(450L)
+                swipeOffsetX.snapTo(0f)
+                tearAlpha.snapTo(1f)
+                isCompleting = false
             }
         } else {
             latestOnTodayLeftSwipeAction?.invoke(chosenAction)
-                ?: latestOnTodayLeftSwipe?.invoke()
             scope.launch {
                 swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.62f, stiffness = 440f))
             }
@@ -3104,7 +3024,7 @@ fun CustomizableTaskTicketCard(
                                 else auroraAccent.copy(alpha = dynamicRimAlpha),
                                 if (isFocused) Color.White.copy(alpha = if (tokens.isDark) 0.22f else 0.72f)
                                 else auroraAccent.copy(alpha = if (tokens.isDark) (0.08f + breath * 0.10f) else 0.08f),
-                                if (tokens.isDark) tokens.rimBorder else tokens.rimBorder
+                                tokens.rimBorder
                             )
                         )
                         drawRoundRect(brush = bgBrush, cornerRadius = cr)
@@ -3265,7 +3185,7 @@ fun CustomizableTaskTicketCard(
                                     Text(
                                         text = primaryTag,
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                        fontWeight = if (primaryTag == "发邮件") FontWeight.SemiBold else FontWeight.Medium,
+                                        fontWeight = FontWeight.Medium,
                                         color = if (autoColored) tagColor else tokens.textSecondary,
                                         maxLines = 1
                                     )
@@ -3279,7 +3199,7 @@ fun CustomizableTaskTicketCard(
                         weight = task.weight,
                         status = task.status,
                         isTempFocus = isTempFocus,
-                        onDoubleTap = onKeycapDoubleTap ?: { onLeftSwipeTempFocus() },
+                        onDoubleTap = onKeycapDoubleTap,
                         compact = pyramidCompactKeycap
                     )
                 }
@@ -3507,10 +3427,8 @@ fun PermanentQuickCaptureBar(
     isTranscribingVoice: Boolean = false,
     setAsTopPriority: Boolean,
     defaultTempFocusMinutes: Int,
-    placeholder: String,
     onTextChange: (String) -> Unit,
     onToggleTopPriority: () -> Unit,
-    onRequestVoice: () -> Unit,
     onVoiceAudioRecorded: (java.io.File) -> Unit = {},
     onRequestCamera: () -> Unit,
     onRequestGallery: () -> Unit,
@@ -3579,6 +3497,7 @@ fun PermanentQuickCaptureBar(
         val context = LocalContext.current
         val barView = LocalView.current
         val barDensity = LocalDensity.current
+        val barScope = rememberCoroutineScope()
         val voiceRecorder = remember(context) { VoiceRecorder(context.applicationContext) }
         var isInputFocused by remember { mutableStateOf(false) }
         var isRecordingVoice by remember { mutableStateOf(false) }
@@ -3646,13 +3565,13 @@ fun PermanentQuickCaptureBar(
                             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                             if (latestIsInputFocused || !latestCanRecord) return@awaitEachGesture
 
-                            // 240ms 内抬起或明显滑动视为普通单击/滚动，放行给 BasicTextField 弹出键盘
+                            // 240ms 内抬起、指针消失或明显滑动视为普通单击/滚动，放行给 BasicTextField 弹出键盘
                             var releasedOrMoved = false
                             this.withTimeoutOrNull(240L) {
                                 while (true) {
                                     val ev = awaitPointerEvent(PointerEventPass.Initial)
-                                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                                    if (!ch.pressed) {
+                                    val ch = ev.changes.firstOrNull { it.id == down.id }
+                                    if (ch == null || !ch.pressed) {
                                         releasedOrMoved = true
                                         break
                                     }
@@ -3683,6 +3602,11 @@ fun PermanentQuickCaptureBar(
                                 Toast.makeText(context, "麦克风启动失败，请检查录音权限", Toast.LENGTH_SHORT).show()
                                 return@awaitEachGesture
                             }
+                            // 防止启动麦克风期间手指已松开导致录音卡死在录制态
+                            if (currentEvent.changes.none { it.id == down.id && it.pressed }) {
+                                voiceRecorder.cancel()
+                                return@awaitEachGesture
+                            }
 
                             isRecordingVoice = true
                             isCancelVoiceZone = false
@@ -3710,12 +3634,15 @@ fun PermanentQuickCaptureBar(
                                 if (cancelled) {
                                     voiceRecorder.cancel()
                                 } else {
-                                    val wav = voiceRecorder.stopAndBuildWav()
-                                    if (wav != null) {
-                                        barView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                        latestOnVoiceAudioRecorded(wav)
-                                    } else {
-                                        Toast.makeText(context, "说话时间太短，已取消", Toast.LENGTH_SHORT).show()
+                                    // 在 IO 协程异步停录写 WAV，杜绝阻塞 UI 主线程
+                                    barScope.launch {
+                                        val wav = voiceRecorder.stopAndBuildWav()
+                                        if (wav != null) {
+                                            barView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            latestOnVoiceAudioRecorded(wav)
+                                        } else {
+                                            Toast.makeText(context, "说话时间太短，已取消", Toast.LENGTH_SHORT).show()
+                                        }
                                     }
                                 }
                             }
@@ -4031,7 +3958,7 @@ fun PermanentQuickCaptureBar(
                     CircularProgressIndicator(
                         modifier = Modifier.size(18.dp),
                         strokeWidth = 2.dp,
-                        color = LocalAuroraAccentState.current.value
+                        color = tokens.accentBlue
                     )
                 } else {
                     GeminiFourPointStarIcon(
@@ -4308,7 +4235,7 @@ private fun ObsidianWheelPickerColumn(
     val snapBehavior = rememberSnapFlingBehavior(lazyListState = listState)
     val latestOnValueChange by rememberUpdatedState(onValueChange)
     val latestExternalValue by rememberUpdatedState(safeValue)
-    var isProgrammaticScroll by remember { mutableStateOf(false) }
+    var programmaticScrollDepth by remember { mutableIntStateOf(0) }
 
     // 基于视口与项中心点的零误差定位，与 DPI / contentPadding 完全解耦
     val centeredIndexState = remember(listState) {
@@ -4334,7 +4261,7 @@ private fun ObsidianWheelPickerColumn(
             .drop(1)
             .collect { idx ->
                 val v = ((idx % count) + count) % count
-                if (!isProgrammaticScroll && v != lastReported) {
+                if (programmaticScrollDepth == 0 && v != lastReported) {
                     lastReported = v
                     if (listState.isScrollInProgress) {
                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -4352,16 +4279,16 @@ private fun ObsidianWheelPickerColumn(
     LaunchedEffect(safeValue, count) {
         val currentIdx = centeredIndexState.value
         val currentMod = ((currentIdx % count) + count) % count
-        if (currentMod != safeValue && !listState.isScrollInProgress) {
+        if (currentMod != safeValue && !listState.isScrollInProgress && programmaticScrollDepth == 0) {
             var delta = safeValue - currentMod
             if (delta > count / 2) delta -= count
             if (delta < -count / 2) delta += count
             val targetIdx = (currentIdx + delta).coerceIn(0, virtualCount - 1)
-            isProgrammaticScroll = true
+            programmaticScrollDepth++
             try {
                 listState.animateScrollToItem(targetIdx)
             } finally {
-                isProgrammaticScroll = false
+                programmaticScrollDepth = (programmaticScrollDepth - 1).coerceAtLeast(0)
             }
         }
     }
@@ -4406,11 +4333,11 @@ private fun ObsidianWheelPickerColumn(
                             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                             latestOnValueChange(displayVal)
                             scope.launch {
-                                isProgrammaticScroll = true
+                                programmaticScrollDepth++
                                 try {
                                     listState.animateScrollToItem(index)
                                 } finally {
-                                    isProgrammaticScroll = false
+                                    programmaticScrollDepth = (programmaticScrollDepth - 1).coerceAtLeast(0)
                                 }
                             }
                         }

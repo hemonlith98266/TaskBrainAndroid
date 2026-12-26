@@ -14,6 +14,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,7 +23,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -97,8 +97,13 @@ fun RescueTriageOverlay(
     var selectedTaskId by remember(firefight?.task?.id, warmup?.task?.id) {
         mutableStateOf(firefight?.task?.id ?: warmup?.task?.id)
     }
+    val touchBlocker = remember { MutableInteractionSource() }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(interactionSource = touchBlocker, indication = null) {}
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -399,8 +404,13 @@ fun FullScreenStepGuideOverlay(
 
     var lastClickAt by remember { mutableLongStateOf(0L) }
     var showSuspendDialog by remember { mutableStateOf(false) }
+    val guideTouchBlocker = remember { MutableInteractionSource() }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(interactionSource = guideTouchBlocker, indication = null) {}
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -452,7 +462,7 @@ fun FullScreenStepGuideOverlay(
                 verticalArrangement = Arrangement.spacedBy(20.dp)
             ) {
                 AnimatedContent(
-                    targetState = currentStepText,
+                    targetState = currentSubStep?.id to currentStepText,
                     transitionSpec = {
                         (slideInVertically(spring(0.76f, 380f)) { it / 3 } +
                             scaleIn(spring(0.78f, 400f), initialScale = 0.92f) +
@@ -462,7 +472,7 @@ fun FullScreenStepGuideOverlay(
                                 fadeOut())
                     },
                     label = "guideStepFlip"
-                ) { stepText ->
+                ) { (_, stepText) ->
                     ObsidianCard(
                         modifier = Modifier.fillMaxWidth(),
                         cornerRadius = 28.dp,
@@ -499,14 +509,21 @@ fun FullScreenStepGuideOverlay(
                     }
                 }
 
-                // 极简步骤进度点（● ○ ○ ○）
+                // 极简步骤进度点（超过 10 步时自动滑动窗口并附文字步数，保证当前步始终高亮）
                 Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    repeat(totalCount.coerceAtMost(10)) { idx ->
-                        val isDoneDot = idx < doneCount
-                        val isCurrentDot = idx == currentVisualIndex
+                    val windowSize = totalCount.coerceAtMost(10)
+                    val windowStart = if (totalCount <= 10) {
+                        0
+                    } else {
+                        (currentVisualIndex - windowSize / 2).coerceIn(0, totalCount - windowSize)
+                    }
+                    repeat(windowSize) { offset ->
+                        val stepIdx = windowStart + offset
+                        val isDoneDot = stepIdx < doneCount
+                        val isCurrentDot = stepIdx == currentVisualIndex
                         Box(
                             modifier = Modifier
                                 .size(if (isCurrentDot) 10.dp else 7.dp)
@@ -518,6 +535,13 @@ fun FullScreenStepGuideOverlay(
                                         else -> tokens.rimBorderStrong
                                     }
                                 )
+                        )
+                    }
+                    if (totalCount > 10) {
+                        Text(
+                            text = "${(currentVisualIndex + 1).coerceAtMost(totalCount)}/$totalCount",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            color = tokens.textMuted
                         )
                     }
                 }

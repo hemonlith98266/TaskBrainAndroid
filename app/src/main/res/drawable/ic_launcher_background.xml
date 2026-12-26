@@ -4,7 +4,7 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- 与 Q 版 Gemini 猫娘（怀抱 DeepSeek 鲸鱼徽章笔记本）自适应前景边缘 #DEE4F7 零色差无缝衔接 -->
+    <!-- 叮咚记应用图标自适应底色（#DEE4F7，与前景边缘无缝衔接） -->
     <path
         android:fillColor="#FFDEE4F7"
         android:pathData="M0,0h108v108h-108z" />

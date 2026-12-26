@@ -62,7 +62,12 @@ class ReminderReceiver : BroadcastReceiver() {
                         )
                     }
                     val cleared = app.settingsRepository.getCurrentSettings()
-                    app.reminderScheduler.rescheduleAllTodo(dao.getAllTodoTasks(), cleared)
+                    // 刚为该焦点任务弹完复核通知，重排其余任务时跳过该任务 3 秒内立刻二次响铃
+                    app.reminderScheduler.rescheduleAllTodo(
+                        tasks = dao.getAllTodoTasks(),
+                        settings = cleared,
+                        excludeImmediateTaskId = taskId
+                    )
                     return@launch
                 }
 
@@ -86,19 +91,24 @@ class ReminderReceiver : BroadcastReceiver() {
                     return@launch
                 }
 
-                app.notificationHelper.showTaskNotification(
+                val shown = app.notificationHelper.showTaskNotification(
                     task = task,
                     timezone = settings.timezone,
                     isTempFocusCheckIn = false,
                     soundMode = settings.reminderSoundMode
                 )
+                if (!shown) {
+                    // 无通知权限或系统拒绝发通知时，不再空转递增催办计数与反复拉起后台闹钟
+                    return@launch
+                }
 
-                val updatedTask = task.copy(
-                    nagCount = task.nagCount + 1,
-                    lifetimeNagCount = task.lifetimeNagCount + 1,
-                    updatedAtMillis = now
+                // 原子条件递增：若发通知期间用户已完成/延后/编辑该任务，绝不覆盖状态也不续排旧复催闹钟
+                val updatedRows = dao.incrementNagIfTodoUnchanged(
+                    taskId = taskId,
+                    expectedUpdatedAt = task.updatedAtMillis,
+                    nowMillis = now
                 )
-                dao.updateTask(updatedTask)
+                if (updatedRows != 1) return@launch
 
                 val nextNagMillis = TimeUtils.computeNextNagTime(
                     nowMillis = now,
@@ -107,6 +117,8 @@ class ReminderReceiver : BroadcastReceiver() {
                     zoneIdStr = settings.timezone
                 )
                 app.reminderScheduler.scheduleTask(taskId, nextNagMillis)
+            } catch (_: Throwable) {
+                // 吞掉广播协程异常，确保 WakeLock 释放且后台不闪退
             } finally {
                 runCatching {
                     if (wakeLock != null && wakeLock.isHeld) wakeLock.release()

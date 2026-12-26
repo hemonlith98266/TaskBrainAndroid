@@ -4,7 +4,6 @@ import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -27,7 +26,6 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -47,7 +45,6 @@ import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Repeat
-import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -64,6 +61,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -79,6 +77,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -91,7 +90,6 @@ import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
 import com.hemon.taskbrain.ui.components.ObsidianInWindowBottomSheet
 import com.hemon.taskbrain.ui.components.TaskBrainMotion
 import com.hemon.taskbrain.ui.components.bounceClick
-import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
 import com.hemon.taskbrain.ui.components.rememberReduceMotion
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.ui.theme.weightLevelLabel
@@ -126,10 +124,12 @@ fun ManualTaskSheet(
     var recurrence by remember { mutableStateOf(RecurrenceRule.NONE) }
     var setAsTopPriority by remember { mutableStateOf(false) }
     var showAdvanced by remember { mutableStateOf(false) }
+    var isSubmitting by remember { mutableStateOf(false) }
 
     // 每次重新打开时刷新默认时间并重置表单状态
     LaunchedEffect(visible) {
         if (visible) {
+            isSubmitting = false
             title = ""
             nextAction = ""
             notes = ""
@@ -672,19 +672,22 @@ fun ManualTaskSheet(
                         }
 
                         Button(
-                            enabled = title.isNotBlank(),
+                            enabled = visible && !isSubmitting && title.isNotBlank(),
                             onClick = {
-                                onConfirm(
-                                    title.trim(),
-                                    nextAction.trim(),
-                                    notes.trim(),
-                                    weightInt,
-                                    remindTime.trim(),
-                                    dueTime.trim(),
-                                    tagsText.trim(),
-                                    recurrence,
-                                    setAsTopPriority
-                                )
+                                if (!isSubmitting) {
+                                    isSubmitting = true
+                                    onConfirm(
+                                        title.trim(),
+                                        nextAction.trim(),
+                                        notes.trim(),
+                                        weightInt,
+                                        remindTime.trim(),
+                                        dueTime.trim(),
+                                        tagsText.trim(),
+                                        recurrence,
+                                        setAsTopPriority
+                                    )
+                                }
                             },
                             shape = RoundedCornerShape(999.dp),
                             colors = ButtonDefaults.buttonColors(
@@ -904,18 +907,25 @@ private fun RefinedWeightSlider(
     modifier: Modifier = Modifier
 ) {
     val view = LocalView.current
+    val thumbRadiusPx = with(LocalDensity.current) { 9.dp.toPx() }
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
     var trackWidthPx by remember { mutableIntStateOf(1) }
     var lastBucket by remember { mutableIntStateOf(weightBucket(value.roundToInt())) }
 
+    LaunchedEffect(value.roundToInt()) {
+        lastBucket = weightBucket(value.roundToInt())
+    }
+
     fun updateFromX(x: Float) {
-        val ratio = (x / trackWidthPx.coerceAtLeast(1)).coerceIn(0f, 1f)
+        val usable = (trackWidthPx - thumbRadiusPx * 2f).coerceAtLeast(1f)
+        val ratio = ((x - thumbRadiusPx) / usable).coerceIn(0f, 1f)
         val newVal = (ratio * 100f).roundToInt().toFloat()
         val newBucket = weightBucket(newVal.roundToInt())
         if (newBucket != lastBucket) {
             lastBucket = newBucket
             view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
         }
-        onValueChange(newVal)
+        latestOnValueChange(newVal)
     }
 
     val fraction = (value / 100f).coerceIn(0f, 1f)

@@ -10,15 +10,15 @@ import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.hemon.taskbrain.BuildConfig
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableSharedFlow
-import kotlinx.coroutines.flow.SharedFlow
-import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.contentOrNull
-import kotlinx.serialization.json.jsonArray
-import kotlinx.serialization.json.jsonObject
-import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
@@ -29,8 +29,6 @@ import java.util.concurrent.TimeUnit
 /** GitHub Release 版本检查结果 */
 data class AppUpdateInfo(
     val tagName: String,
-    val versionName: String,
-    val remoteVersionCode: Int,
     val releaseNotes: String,
     val apkDownloadUrl: String,
     val apkApiAssetUrl: String = "",
@@ -106,32 +104,27 @@ object AppUpdateManager {
                     throw IllegalStateException("检查更新失败（HTTP ${r.code}）")
                 }
                 val bodyStr = r.body?.string().orEmpty()
-                val obj = json.parseToJsonElement(bodyStr).jsonObject
-                val tag = obj["tag_name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                val obj = json.parseToJsonElement(bodyStr) as? JsonObject
+                    ?: throw IllegalStateException("GitHub Release 响应格式异常")
+                val tag = (obj["tag_name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                 val versionName = tag.removePrefix("v").ifBlank { "未知版本" }
-                val notes = obj["body"]?.jsonPrimitive?.contentOrNull.orEmpty().trim()
-                val htmlUrl = obj["html_url"]?.jsonPrimitive?.contentOrNull
+                val notes = (obj["body"] as? JsonPrimitive)?.contentOrNull.orEmpty().trim()
+                val htmlUrl = (obj["html_url"] as? JsonPrimitive)?.contentOrNull
                     ?: "https://github.com/$REPO_OWNER/$REPO_NAME/releases"
 
-                val assets = obj["assets"]?.jsonArray.orEmpty()
+                val assets = (obj["assets"] as? JsonArray)?.mapNotNull { it as? JsonObject }.orEmpty()
                 val apkAsset = assets.firstOrNull { el ->
-                    val name = el.jsonObject["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
+                    val name = (el["name"] as? JsonPrimitive)?.contentOrNull.orEmpty()
                     name.endsWith(".apk", ignoreCase = true)
-                }?.jsonObject
-                val apkUrl = apkAsset?.get("browser_download_url")?.jsonPrimitive?.contentOrNull.orEmpty()
-                val apkApiUrl = apkAsset?.get("url")?.jsonPrimitive?.contentOrNull.orEmpty()
-
-                val remoteCode = parseRemoteVersionCode(versionName, notes)
-                val hasUpdate = if (remoteCode > 0) {
-                    remoteCode > BuildConfig.VERSION_CODE
-                } else {
-                    versionName != BuildConfig.VERSION_NAME && (apkUrl.isNotBlank() || apkApiUrl.isNotBlank())
                 }
+                val apkUrl = (apkAsset?.get("browser_download_url") as? JsonPrimitive)?.contentOrNull.orEmpty()
+                val apkApiUrl = (apkAsset?.get("url") as? JsonPrimitive)?.contentOrNull.orEmpty()
+
+                val hasApk = apkUrl.isNotBlank() || apkApiUrl.isNotBlank()
+                val hasUpdate = hasApk && isRemoteVersionNewer(versionName, notes)
 
                 AppUpdateInfo(
                     tagName = tag.ifBlank { "v$versionName" },
-                    versionName = versionName,
-                    remoteVersionCode = remoteCode,
                     releaseNotes = notes,
                     apkDownloadUrl = apkUrl,
                     apkApiAssetUrl = apkApiUrl,
@@ -157,15 +150,17 @@ object AppUpdateManager {
 
             // 私有仓库：先通过 Asset API 获取不带鉴权的 S3 预签名临时下载 URL
             val candidates = mutableListOf<String>()
+            var hasSignedPrivateUrl = false
             if (token.isNotEmpty() && info.apkApiAssetUrl.isNotBlank()) {
                 val signedUrl = resolvePrivateAssetSignedUrl(info.apkApiAssetUrl, token)
                 if (!signedUrl.isNullOrBlank()) {
                     candidates.add(signedUrl)
+                    hasSignedPrivateUrl = true
                 }
             }
             if (info.apkDownloadUrl.isNotBlank()) {
                 candidates.add(info.apkDownloadUrl)
-                if (token.isEmpty()) {
+                if (!hasSignedPrivateUrl) {
                     candidates.add(MIRROR_PREFIX + info.apkDownloadUrl)
                 }
             }
@@ -201,12 +196,16 @@ object AppUpdateManager {
                     if (!target.exists() || target.length() < 100_000L) {
                         throw IllegalStateException("下载的安装包不完整")
                     }
-                }.onFailure { lastError = it }.isSuccess
+                }.onFailure {
+                    lastError = it
+                    runCatching { if (target.exists()) target.delete() }
+                }.isSuccess
                 if (ok) {
                     onProgress(1f)
                     return@runCatching target
                 }
             }
+            runCatching { if (target.exists()) target.delete() }
             throw (lastError ?: IllegalStateException("下载失败，请检查网络连接"))
         }
     }
@@ -227,16 +226,37 @@ object AppUpdateManager {
 
     const val EXTRA_APK_PATH = "extra_apk_path"
 
-    private val _pendingConfirmIntent = MutableSharedFlow<Intent>(extraBufferCapacity = 1)
-    val pendingConfirmIntent: SharedFlow<Intent> = _pendingConfirmIntent.asSharedFlow()
+    private val _pendingConfirmIntent = MutableStateFlow<Intent?>(null)
+    val pendingConfirmIntent: StateFlow<Intent?> = _pendingConfirmIntent.asStateFlow()
 
-    /** 优先交由前台 MainActivity 拉起 PackageInstaller 确认弹窗，避免 Android 14/15 后台拉起拦截导致转圈 */
+    fun consumePendingConfirmIntent() {
+        _pendingConfirmIntent.value = null
+    }
+
+    /** 交由前台处于 RESUMED 状态的 MainActivity 拉起安装确认弹窗，规避 Android 14/15 后台拉起拦截 */
     fun dispatchInstallConfirmIntent(context: Context, confirmIntent: Intent) {
-        if (_pendingConfirmIntent.subscriptionCount.value > 0 && _pendingConfirmIntent.tryEmit(confirmIntent)) {
-            return
+        _pendingConfirmIntent.value = confirmIntent
+        if (_pendingConfirmIntent.subscriptionCount.value == 0) {
+            confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(confirmIntent) }
         }
-        confirmIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        runCatching { context.startActivity(confirmIntent) }
+    }
+
+    /** 构造标准 ACTION_VIEW 安装 Intent（供前台拉起或广播回退排队） */
+    fun buildFallbackInstallerIntent(context: Context, apkFile: File): Intent? {
+        if (!apkFile.exists()) return null
+        return runCatching {
+            val uri = FileProvider.getUriForFile(
+                context,
+                "${context.packageName}.fileprovider",
+                apkFile
+            )
+            Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+        }.getOrNull()
     }
 
     /** 在外部浏览器打开 GitHub Release 页面作为最终兜底 */
@@ -254,18 +274,8 @@ object AppUpdateManager {
 
     /** 使用系统标准 ACTION_VIEW 调起安装包（作为 PackageInstaller 受限时的兜底方案） */
     fun launchFallbackInstaller(context: Context, apkFile: File): Boolean {
-        if (!apkFile.exists()) return false
+        val installIntent = buildFallbackInstallerIntent(context, apkFile) ?: return false
         return runCatching {
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                apkFile
-            )
-            val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
             context.startActivity(installIntent)
             true
         }.getOrDefault(false)
@@ -284,7 +294,7 @@ object AppUpdateManager {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             withContext(Dispatchers.Main) {
-                context.startActivity(permIntent)
+                runCatching { context.startActivity(permIntent) }
             }
             return@withContext false
         }
@@ -305,41 +315,68 @@ object AppUpdateManager {
                 }
             }
             val sessionId = installer.createSession(params)
+            var committed = false
             installer.openSession(sessionId).use { session ->
-                session.openWrite("dingdongji_update.apk", 0L, apkFile.length()).use { out ->
-                    FileInputStream(apkFile).use { input ->
-                        input.copyTo(out)
+                try {
+                    session.openWrite("dingdongji_update.apk", 0L, apkFile.length()).use { out ->
+                        FileInputStream(apkFile).use { input ->
+                            input.copyTo(out)
+                        }
+                        session.fsync(out)
                     }
-                    session.fsync(out)
+                    val callbackIntent = Intent(context, UpdateInstallReceiver::class.java).apply {
+                        putExtra(EXTRA_APK_PATH, apkFile.absolutePath)
+                    }
+                    val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+                    } else {
+                        PendingIntent.FLAG_UPDATE_CURRENT
+                    }
+                    val pendingIntent = PendingIntent.getBroadcast(context, sessionId, callbackIntent, flags)
+                    session.commit(pendingIntent.intentSender)
+                    committed = true
+                } finally {
+                    if (!committed) runCatching { session.abandon() }
                 }
-                val callbackIntent = Intent(context, UpdateInstallReceiver::class.java).apply {
-                    putExtra(EXTRA_APK_PATH, apkFile.absolutePath)
-                }
-                val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
-                } else {
-                    PendingIntent.FLAG_UPDATE_CURRENT
-                }
-                val pendingIntent = PendingIntent.getBroadcast(context, sessionId, callbackIntent, flags)
-                session.commit(pendingIntent.intentSender)
             }
             true
         }.getOrDefault(false)
 
         if (!sessionOk) {
-            withContext(Dispatchers.Main) {
+            return@withContext withContext(Dispatchers.Main) {
                 launchFallbackInstaller(context, apkFile)
             }
         }
         true
     }
 
-    /** 从 Release 描述（build 123）或版本号（2.0.23 -> 123）推断远端 versionCode */
-    private fun parseRemoteVersionCode(versionName: String, notes: String): Int {
-        val byNotes = Regex("""build\s+(\d+)""", RegexOption.IGNORE_CASE).find(notes)?.groupValues?.getOrNull(1)?.toIntOrNull()
-        if (byNotes != null && byNotes > 0) return byNotes
-        val parts = versionName.split(".")
-        val patch = parts.getOrNull(2)?.toIntOrNull()
-        return if (patch != null && patch > 0) 100 + patch else 0
+    /** 优先比对 Release 描述中的 `build N`（与 VERSION_CODE 严格对应），缺失时按 SemVer 三段数字元组比较 */
+    private fun isRemoteVersionNewer(remoteVersionName: String, notes: String): Boolean {
+        val byNotes = Regex("""build\s+(\d+)""", RegexOption.IGNORE_CASE).find(notes)
+            ?.groupValues?.getOrNull(1)?.toIntOrNull()
+        if (byNotes != null && byNotes > 0) {
+            return byNotes > BuildConfig.VERSION_CODE
+        }
+        val remoteSemver = parseSemverTuple(remoteVersionName)
+        val localSemver = parseSemverTuple(BuildConfig.VERSION_NAME)
+        if (remoteSemver != null && localSemver != null) {
+            for (i in 0 until 3) {
+                if (remoteSemver[i] != localSemver[i]) {
+                    return remoteSemver[i] > localSemver[i]
+                }
+            }
+            return false
+        }
+        return remoteVersionName != BuildConfig.VERSION_NAME
+    }
+
+    private fun parseSemverTuple(raw: String): IntArray? {
+        val clean = raw.trim().removePrefix("v").removePrefix("V").substringBefore('-')
+        val parts = clean.split(".")
+        if (parts.isEmpty()) return null
+        val major = parts.getOrNull(0)?.toIntOrNull() ?: return null
+        val minor = parts.getOrNull(1)?.toIntOrNull() ?: 0
+        val patch = parts.getOrNull(2)?.toIntOrNull() ?: 0
+        return intArrayOf(major, minor, patch)
     }
 }

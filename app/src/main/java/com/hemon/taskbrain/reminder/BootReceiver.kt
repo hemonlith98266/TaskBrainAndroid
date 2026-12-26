@@ -31,8 +31,15 @@ class BootReceiver : BroadcastReceiver() {
         CoroutineScope(Dispatchers.IO).launch {
             try {
                 val todos = app.database.taskDao().getAllTodoTasks()
-                val settings = app.settingsRepository.getCurrentSettings()
+                var settings = app.settingsRepository.getCurrentSettings()
+                val now = System.currentTimeMillis()
+                if (settings.tempFocusTaskId != null && !settings.hasActiveTempFocus(now)) {
+                    app.settingsRepository.clearTempFocus()
+                    settings = app.settingsRepository.getCurrentSettings()
+                }
                 app.reminderScheduler.rescheduleAllTodo(todos, settings)
+            } catch (_: Throwable) {
+                // 吞掉广播协程异常，防止后台静默崩溃进程
             } finally {
                 pendingResult.finish()
             }

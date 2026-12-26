@@ -2,7 +2,6 @@ package com.hemon.taskbrain.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +31,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,7 +50,6 @@ import com.hemon.taskbrain.data.local.TaskEntity
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
 import com.hemon.taskbrain.ui.components.ObsidianInWindowBottomSheet
 import com.hemon.taskbrain.ui.components.bounceClick
-import com.hemon.taskbrain.ui.theme.LocalAuroraAccentColor
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.util.TimeUtils
 import java.time.Instant
@@ -74,17 +73,21 @@ fun ArchiveVaultSheet(
     onClearArchived: () -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
-    val auroraAccent = LocalAuroraAccentColor.current
+    val auroraAccent = tokens.accentBlue
 
     var selectedTagFilter by remember { mutableStateOf<String?>(null) }
     var chartMode by remember { mutableStateOf(0) } // 0 = 标签光谱, 1 = 星级战绩
     var showClearConfirm by remember { mutableStateOf(false) }
 
     val zone = remember(timezone) { TimeUtils.safeZoneId(timezone) }
-    val today = remember(zone) { LocalDate.now(zone) }
+    val today = remember(visible, zone) { LocalDate.now(zone) }
     val dateFmt = remember { DateTimeFormatter.ofPattern("MM-dd", Locale.US) }
 
     val tasks = remember(archivedTasks) { archivedTasks.map { it.task } }
+
+    LaunchedEffect(visible) {
+        if (!visible) selectedTagFilter = null
+    }
 
     // 统计数据
     val totalCount = tasks.size
@@ -135,6 +138,12 @@ fun ArchiveVaultSheet(
         val tag = selectedTagFilter ?: return@remember tasks
         if (tag == "未分类") tasks.filter { it.tagList.isEmpty() }
         else tasks.filter { it.tagList.any { t -> t.equals(tag, ignoreCase = true) } }
+    }
+
+    LaunchedEffect(filteredTasks.size, tasks.size, selectedTagFilter) {
+        if (selectedTagFilter != null && filteredTasks.isEmpty() && tasks.isNotEmpty()) {
+            selectedTagFilter = null
+        }
     }
 
     val tagPalette = remember(tokens.isDark) {
@@ -586,8 +595,9 @@ fun ArchiveVaultSheet(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
+                        val filterDisplay = selectedTagFilter?.let { if (it == "未分类") it else "#$it" }
                         Text(
-                            text = if (selectedTagFilter != null) "已筛选：#$selectedTagFilter (${filteredTasks.size})"
+                            text = if (filterDisplay != null) "已筛选：$filterDisplay (${filteredTasks.size})"
                             else "精简记录 (${filteredTasks.size})",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,

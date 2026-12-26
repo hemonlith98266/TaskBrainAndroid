@@ -51,8 +51,8 @@ class TaskBrainApp : Application() {
         )
         aiClient = AiClient()
 
-        // 应用启动时即注册默认通知渠道，并异步同步用户实际选用的音效渠道
-        notificationHelper.ensureChannels()
+        // 启动时仅同步注册静默反馈渠道，再异步按用户实际音效注册提醒渠道，避免反复重建未使用的默认音效渠道
+        notificationHelper.ensureInfoChannel()
         appScope.launch {
             runCatching {
                 val saved = settingsRepository.getCurrentSettings()

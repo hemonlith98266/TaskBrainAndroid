@@ -19,7 +19,6 @@ import com.hemon.taskbrain.data.local.TaskEntity
 import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
 import com.hemon.taskbrain.data.settings.AiProviderPreset
-import com.hemon.taskbrain.data.settings.CardPreset
 import com.hemon.taskbrain.data.settings.CardQuickAction
 import com.hemon.taskbrain.data.settings.ReminderSoundMode
 import com.hemon.taskbrain.data.settings.SettingsState
@@ -32,7 +31,9 @@ import com.hemon.taskbrain.util.AttachedDocument
 import com.hemon.taskbrain.util.DocumentExtractor
 import com.hemon.taskbrain.util.ImageCompressor
 import com.hemon.taskbrain.util.TimeUtils
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -49,9 +50,11 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.File
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.Locale
 
 /** 顶栏 2 段主视图：清单 / 日历 */
 enum class TopSection(val label: String) {
@@ -111,10 +114,9 @@ data class ToastBannerMessage(
     val onAction: (() -> Unit)? = null
 )
 
-/** 标签抽屉目录快照（后台预计算，打开抽屉零全表扫描） */
+/** 标签抽屉遗留标签目录快照（后台预计算，打开抽屉零全表扫描） */
 @Immutable
 data class TagCatalogUiState(
-    val customTags: List<String> = SettingsState.DEFAULT_CUSTOM_TAGS,
     val legacyTags: List<String> = emptyList()
 )
 
@@ -210,7 +212,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                     if (tag !in customSet) legacy.add(tag)
                 }
             }
-            TagCatalogUiState(customTags = customTags, legacyTags = legacy.toList())
+            TagCatalogUiState(legacyTags = legacy.toList())
         }
         .flowOn(Dispatchers.Default)
         .stateIn(
@@ -245,6 +247,11 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     private val _isBatchPreviewMinimized = MutableStateFlow(false)
     val isBatchPreviewMinimized: StateFlow<Boolean> = _isBatchPreviewMinimized.asStateFlow()
     private var lastSnapshotMap: Map<String, TodoSnapshotRef> = emptyMap()
+    private var activeParseJob: Job? = null
+    private var parseGenId: Long = 0L
+    private var isCommittingBatch: Boolean = false
+    private var rescueAiJob: Job? = null
+    private var startupAiChecksStarted: Boolean = false
 
     private val _rescueState = MutableStateFlow(RescueUiState())
     val rescueState: StateFlow<RescueUiState> = _rescueState.asStateFlow()
@@ -301,10 +308,6 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun toggleTagFilter(tag: String?) {
-        _selectedTag.update { cur -> if (cur == tag) null else tag }
-    }
-
     /** 显式设置标签筛选目标（抽屉退场完成后再执行，避免 toggle 语义竞态） */
     fun setTagFilter(tag: String?) {
         _selectedTag.value = tag
@@ -312,7 +315,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     /** 新增常用标签 */
     fun addCustomTag(rawTag: String) {
-        val clean = rawTag.trim().removePrefix("#").replace(",", "").replace("，", "").take(12)
+        val clean = TaskEntity.sanitizeSingleTag(rawTag)
         if (clean.isEmpty()) return
         viewModelScope.launch {
             settingsRepo.addCustomTag(clean)
@@ -371,7 +374,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         _captureBarState.update { it.copy(setAsTopPriority = !it.setAsTopPriority) }
     }
 
-    fun appendVoiceText(recognizedText: String) {
+    private fun appendVoiceText(recognizedText: String) {
         if (recognizedText.isBlank()) return
         _captureBarState.update { state ->
             val combined = if (state.inputText.isBlank()) recognizedText.trim()
@@ -381,7 +384,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     /** 将底部输入框按住录制的 WAV 语音发往兼容 API 转为文字并填入输入框 */
-    fun transcribeVoiceAudio(wavFile: java.io.File) {
+    fun transcribeVoiceAudio(wavFile: File) {
         if (_captureBarState.value.isTranscribingVoice) {
             runCatching { wavFile.delete() }
             return
@@ -421,51 +424,79 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     /** 添加并立即离线解析文档附件（支持 Word / Excel / PPT / PDF / 文本，最多 3 份） */
     fun addCaptureDocuments(uris: List<Uri>) {
         if (uris.isEmpty()) return
+        val currentDocs = _captureBarState.value.attachedDocs
+        val remainingSlots = (3 - currentDocs.size).coerceAtLeast(0)
+        if (remainingSlots == 0) {
+            emitToast("最多同时附加 3 份文档，请先移除已有附件")
+            return
+        }
         viewModelScope.launch {
             _captureBarState.update { it.copy(isParsingDocs = true) }
-            val existingUris = _captureBarState.value.attachedDocs.map { it.uri }.toSet()
-            val pending = uris.distinct().filterNot { it in existingUris }.take(3)
-            val parsedList = mutableListOf<AttachedDocument>()
-            var lastWarning: String? = null
+            try {
+                val existingUris = _captureBarState.value.attachedDocs.map { it.uri }.toSet()
+                val slotsNow = (3 - _captureBarState.value.attachedDocs.size).coerceAtLeast(0)
+                val pending = uris.distinct().filterNot { it in existingUris }.take(slotsNow)
+                val parsedList = mutableListOf<AttachedDocument>()
+                var lastWarning: String? = null
 
-            for (uri in pending) {
-                DocumentExtractor.extract(app, uri).fold(
-                    onSuccess = { doc ->
-                        if (doc.hasUsableContent) {
-                            parsedList.add(doc)
-                        } else {
-                            lastWarning = doc.warning ?: "「${doc.displayName}」未提取到可用内容"
+                for (uri in pending) {
+                    DocumentExtractor.extract(app, uri).fold(
+                        onSuccess = { doc ->
+                            if (doc.hasUsableContent) {
+                                parsedList.add(doc)
+                            } else {
+                                lastWarning = doc.warning ?: "「${doc.displayName}」未提取到可用内容"
+                            }
+                        },
+                        onFailure = { err ->
+                            lastWarning = "读取文档失败：${err.message ?: "未知错误"}"
                         }
-                    },
-                    onFailure = { err ->
-                        lastWarning = "读取文档失败：${err.message ?: "未知错误"}"
-                    }
-                )
-            }
+                    )
+                }
 
-            _captureBarState.update { state ->
-                val merged = (state.attachedDocs + parsedList).take(3)
-                state.copy(attachedDocs = merged, isParsingDocs = false)
-            }
-            if (lastWarning != null) {
-                emitToast(lastWarning!!)
-            } else if (parsedList.isNotEmpty()) {
-                val names = parsedList.joinToString("、") { it.displayName }
-                emitToast("已载入文档：$names")
+                var actuallyAdded: List<AttachedDocument> = emptyList()
+                _captureBarState.update { state ->
+                    val free = (3 - state.attachedDocs.size).coerceAtLeast(0)
+                    actuallyAdded = parsedList.take(free)
+                    state.copy(attachedDocs = state.attachedDocs + actuallyAdded, isParsingDocs = false)
+                }
+                if (lastWarning != null) {
+                    emitToast(lastWarning!!)
+                } else if (actuallyAdded.isNotEmpty()) {
+                    val names = actuallyAdded.joinToString("、") { it.displayName }
+                    emitToast("已载入文档：$names")
+                }
+            } finally {
+                _captureBarState.update { it.copy(isParsingDocs = false) }
             }
         }
     }
 
     fun removeCaptureDocument(docId: String) {
+        val removed = _captureBarState.value.attachedDocs.firstOrNull { it.id == docId }
         _captureBarState.update { state ->
             state.copy(attachedDocs = state.attachedDocs.filterNot { it.id == docId })
         }
+        if (removed != null && removed.renderedPageUris.isNotEmpty()) {
+            viewModelScope.launch(Dispatchers.IO) {
+                removed.renderedPageUris.forEach { uri ->
+                    if (uri.scheme == "file") {
+                        uri.path?.let { runCatching { File(it).delete() } }
+                    }
+                }
+            }
+        }
     }
 
-    fun cancelActiveAiParse() {
+    fun cancelActiveAiParse(silent: Boolean = false) {
+        parseGenId++
+        activeParseJob?.cancel()
+        activeParseJob = null
         aiClient.cancelActiveParse()
         _captureBarState.update { it.copy(isAnalyzing = false) }
-        emitToast("已取消本次解析")
+        if (!silent) {
+            emitToast("已取消本次解析")
+        }
     }
 
     /** 接收安卓系统分享或「用其他应用打开」（微信/企业微信/飞书/钉钉/WPS/邮件/相册直达） */
@@ -475,6 +506,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         sharedDocuments: List<Uri> = emptyList()
     ) {
         if (sharedText.isNullOrBlank() && sharedImages.isEmpty() && sharedDocuments.isEmpty()) return
+        cancelActiveAiParse(silent = true)
         viewModelScope.launch {
             _captureBarState.value = CaptureBarUiState(
                 inputText = sharedText.orEmpty().trim(),
@@ -527,69 +559,84 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
 
-        viewModelScope.launch {
+        val myGen = ++parseGenId
+        activeParseJob?.cancel()
+        activeParseJob = viewModelScope.launch {
             _captureBarState.update { it.copy(isAnalyzing = true) }
-            val currentSettings = settingsRepo.getCurrentSettings()
+            try {
+                val currentSettings = settingsRepo.getCurrentSettings()
 
-            // 合并用户图片 + PDF 文档渲染页（上限 8 张，防止超出多模态接口图片数限制）
-            val allImageUris = (state.imageUris + state.attachedDocs.flatMap { it.renderedPageUris }).take(8)
-            val compressedImages = allImageUris.mapNotNull { uri ->
-                ImageCompressor.compressUriToDataUrl(app, uri)
-            }
-            val documentTexts = state.attachedDocs
-                .filter { it.extractedText.isNotBlank() }
-                .map { it.displayName to it.extractedText }
-
-            val (briefs, snapshotMap) = taskRepo.buildTodoSnapshots(currentSettings.timezone)
-            val nowFormatted = TimeUtils.formatNowForPrompt(currentSettings.timezone)
-
-            val result = aiClient.parseTasksBatch(
-                settings = currentSettings,
-                nowFormatted = nowFormatted,
-                existingTodos = briefs,
-                userInput = state.inputText,
-                imageDataUrls = compressedImages,
-                documentTexts = documentTexts
-            )
-
-            result.fold(
-                onSuccess = { drafts ->
-                    val previewItems = taskRepo.prepareBatchPreviewItems(
-                        drafts = drafts,
-                        snapshotMap = snapshotMap,
-                        forceFirstAsTopPriority = state.setAsTopPriority,
-                        timezone = currentSettings.timezone,
-                        quietConfig = currentSettings.quietHoursConfig
-                    )
-                    lastSnapshotMap = snapshotMap
-
-                    // 审计铁律：仅「单条 create + 无查重警告 + 开启自动入库」直接静默入库；
-                    // 凡拆出 >=2 条、或包含 update、或有查重告警，一律弹出批量预览勾选卡
-                    val canAutoCommit = currentSettings.autoSaveAfterAi &&
-                        previewItems.size == 1 &&
-                        previewItems[0].draft.normalizedAction == "create" &&
-                        previewItems[0].warningBanner == null
-
-                    if (canAutoCommit) {
-                        val commit = taskRepo.commitBatchPreview(previewItems, snapshotMap, currentSettings.timezone)
-                        val first = previewItems[0].draft
-                        _captureBarState.value = CaptureBarUiState()
-                        if (commit.topPriorityTaskId != null) {
-                            activateTempFocus(commit.topPriorityTaskId)
-                        } else if (commit.createdCount > 0) {
-                            emitToast("已入库：[${first.weight}] ${first.title}")
-                        }
-                    } else {
-                        _captureBarState.update { it.copy(isAnalyzing = false) }
-                        _isBatchPreviewMinimized.value = false
-                        _batchPreviewItems.value = previewItems
-                    }
-                },
-                onFailure = { error ->
-                    _captureBarState.update { it.copy(isAnalyzing = false) }
-                    emitToast(error.message ?: "AI 解析失败，请检查网络或 API 配置")
+                // 合并用户图片 + PDF 文档渲染页（上限 8 张，防止超出多模态接口图片数限制）
+                val allImageUris = (state.imageUris + state.attachedDocs.flatMap { it.renderedPageUris }).take(8)
+                val compressedImages = allImageUris.mapNotNull { uri ->
+                    ImageCompressor.compressUriToDataUrl(app, uri)
                 }
-            )
+                if (myGen != parseGenId) return@launch
+
+                val documentTexts = state.attachedDocs
+                    .filter { it.extractedText.isNotBlank() }
+                    .map { it.displayName to it.extractedText }
+
+                val (briefs, snapshotMap) = taskRepo.buildTodoSnapshots(currentSettings.timezone)
+                val nowFormatted = TimeUtils.formatNowForPrompt(currentSettings.timezone)
+
+                val result = aiClient.parseTasksBatch(
+                    settings = currentSettings,
+                    nowFormatted = nowFormatted,
+                    existingTodos = briefs,
+                    userInput = state.inputText,
+                    imageDataUrls = compressedImages,
+                    documentTexts = documentTexts
+                )
+                if (myGen != parseGenId) return@launch
+
+                result.fold(
+                    onSuccess = { drafts ->
+                        val previewItems = taskRepo.prepareBatchPreviewItems(
+                            drafts = drafts,
+                            snapshotMap = snapshotMap,
+                            forceFirstAsTopPriority = state.setAsTopPriority,
+                            timezone = currentSettings.timezone,
+                            quietConfig = currentSettings.quietHoursConfig
+                        )
+                        if (myGen != parseGenId) return@launch
+                        lastSnapshotMap = snapshotMap
+
+                        // 审计铁律：仅「单条 create + 无查重警告 + 开启自动入库」直接静默入库；
+                        // 凡拆出 >=2 条、或包含 update、或有查重告警，一律弹出批量预览勾选卡
+                        val canAutoCommit = currentSettings.autoSaveAfterAi &&
+                            previewItems.size == 1 &&
+                            previewItems[0].draft.normalizedAction == "create" &&
+                            previewItems[0].warningBanner == null
+
+                        if (canAutoCommit) {
+                            val commit = taskRepo.commitBatchPreview(previewItems, snapshotMap, currentSettings.timezone)
+                            val first = previewItems[0].draft
+                            _captureBarState.value = CaptureBarUiState()
+                            if (commit.topPriorityTaskId != null) {
+                                activateTempFocus(commit.topPriorityTaskId)
+                            } else if (commit.createdCount > 0) {
+                                emitToast("已入库：[${first.weight}] ${first.title}")
+                            }
+                        } else {
+                            _captureBarState.update { it.copy(isAnalyzing = false) }
+                            _isBatchPreviewMinimized.value = false
+                            _batchPreviewItems.value = previewItems
+                        }
+                    },
+                    onFailure = { error ->
+                        if (myGen != parseGenId) return@launch
+                        _captureBarState.update { it.copy(isAnalyzing = false) }
+                        emitToast(error.message ?: "AI 解析失败，请检查网络或 API 配置")
+                    }
+                )
+            } catch (_: CancellationException) {
+                // 用户主动取消或新分享打断，静默退出且不覆盖新请求状态
+            } finally {
+                if (myGen == parseGenId) {
+                    activeParseJob = null
+                }
+            }
         }
     }
 
@@ -779,29 +826,34 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun commitBatchPreview() {
         val items = _batchPreviewItems.value
-        if (items.isEmpty()) return
+        if (items.isEmpty() || isCommittingBatch) return
+        isCommittingBatch = true
         viewModelScope.launch {
-            val tz = settingsRepo.getCurrentSettings().timezone
-            val res = taskRepo.commitBatchPreview(items, lastSnapshotMap, tz)
-            _batchPreviewItems.value = emptyList()
-            _isBatchPreviewMinimized.value = false
-            _captureBarState.value = CaptureBarUiState()
-            if (res.topPriorityTaskId != null) {
-                activateTempFocus(res.topPriorityTaskId)
-                return@launch
+            try {
+                val tz = settingsRepo.getCurrentSettings().timezone
+                val res = taskRepo.commitBatchPreview(items, lastSnapshotMap, tz)
+                _batchPreviewItems.value = emptyList()
+                _isBatchPreviewMinimized.value = false
+                _captureBarState.value = CaptureBarUiState()
+                if (res.topPriorityTaskId != null) {
+                    activateTempFocus(res.topPriorityTaskId)
+                    return@launch
+                }
+                val msg = buildString {
+                    if (res.createdCount > 0) append("新建 ${res.createdCount} 项")
+                    if (res.updatedCount > 0) {
+                        if (isNotEmpty()) append(" · ")
+                        append("合并更新 ${res.updatedCount} 项")
+                    }
+                    if (res.skippedConflictCount > 0) {
+                        if (isNotEmpty()) append(" · ")
+                        append("${res.skippedConflictCount} 项因已变更未覆盖")
+                    }
+                }.ifBlank { "未入库任何任务" }
+                emitToast(msg)
+            } finally {
+                isCommittingBatch = false
             }
-            val msg = buildString {
-                if (res.createdCount > 0) append("新建 ${res.createdCount} 项")
-                if (res.updatedCount > 0) {
-                    if (isNotEmpty()) append(" · ")
-                    append("合并更新 ${res.updatedCount} 项")
-                }
-                if (res.skippedConflictCount > 0) {
-                    if (isNotEmpty()) append(" · ")
-                    append("${res.skippedConflictCount} 项因已变更未覆盖")
-                }
-            }.ifBlank { "未入库任何任务" }
-            emitToast(msg)
         }
     }
 
@@ -816,6 +868,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
 
         // 0ms 本地秒开，绝不干等
+        rescueAiJob?.cancel()
         _rescueState.value = RescueUiState(
             isVisible = true,
             firefight = localPlan.firefight,
@@ -827,7 +880,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         )
 
         // 异步 1-2s 请求 AI 温情引导语（Prompt A）
-        viewModelScope.launch {
+        rescueAiJob = viewModelScope.launch {
             val curSettings = settingsRepo.getCurrentSettings()
             if (curSettings.apiKey.isBlank()) {
                 _rescueState.update { it.copy(isLoadingAi = false) }
@@ -836,16 +889,18 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
             val todos = currentList.filter { it.task.status == TaskStatus.TODO }.map { it.task }
             val nowFormatted = TimeUtils.formatNowForPrompt(curSettings.timezone)
             val aiRes = aiClient.analyzeRescue(curSettings, nowFormatted, todos)
+            if (!_rescueState.value.isVisible) return@launch
             aiRes.onSuccess { advice ->
                 val aiFireId = advice.firefightId?.toLongOrNull()
                 val aiAlt = if (aiFireId != null) {
-                    currentList.firstOrNull { it.task.id == aiFireId }
+                    currentList.firstOrNull { it.task.id == aiFireId && it.task.status == TaskStatus.TODO }
                 } else null
                 val aiDeferIds = advice.deferrableIds.mapNotNull { it.toLongOrNull() }
                     .filter { id -> id != localPlan.firefight?.task?.id && id != localPlan.warmup?.task?.id }
 
                 _rescueState.update { st ->
-                    st.copy(
+                    if (!st.isVisible) st
+                    else st.copy(
                         empathyLine = advice.empathyLine.ifBlank { st.empathyLine },
                         aiSuggestedAlt = aiAlt,
                         deferrableIds = if (aiDeferIds.isNotEmpty()) aiDeferIds else st.deferrableIds,
@@ -859,6 +914,8 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun closeRescueMode() {
+        rescueAiJob?.cancel()
+        rescueAiJob = null
         _rescueState.value = RescueUiState(isVisible = false)
     }
 
@@ -890,6 +947,8 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun startStepGuide(taskId: Long) {
+        rescueAiJob?.cancel()
+        rescueAiJob = null
         _rescueState.value = RescueUiState(isVisible = false)
         _activeGuideTaskId.value = taskId
     }
@@ -900,20 +959,20 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun completeGuideStep(taskId: Long, currentSubStep: SubStepEntity?) {
         viewModelScope.launch {
-            val tz = settingsRepo.getCurrentSettings().timezone
+            val curSettings = settingsRepo.getCurrentSettings()
+            val tz = curSettings.timezone
             if (currentSubStep != null) {
                 taskRepo.markSubStepDone(currentSubStep)
-                // 检查是否所有子步骤均已完成
-                val remaining = tasks.value.firstOrNull { it.task.id == taskId }
-                    ?.subSteps?.count { !it.isDone && it.id != currentSubStep.id } ?: 0
+                // 直接查询 Room 实时剩余未完成子步骤数，杜绝读取过时缓存提前误判整条任务完成
+                val remaining = taskRepo.countPendingSubSteps(taskId)
                 if (remaining == 0) {
-                    val done = taskRepo.markTaskDone(taskId, tz, settingsRepo.getCurrentSettings().customHolidays.toSet())
+                    val done = taskRepo.markTaskDone(taskId, tz, curSettings.customHolidays.toSet())
                     clearTempFocusIfMatching(taskId)
                     _activeGuideTaskId.value = null
                     emitDoneToast(done.taskTitle, done.nextRemindMillis, tz)
                 }
             } else {
-                val done = taskRepo.markTaskDone(taskId, tz, settingsRepo.getCurrentSettings().customHolidays.toSet())
+                val done = taskRepo.markTaskDone(taskId, tz, curSettings.customHolidays.toSet())
                 clearTempFocusIfMatching(taskId)
                 _activeGuideTaskId.value = null
                 emitDoneToast(done.taskTitle, done.nextRemindMillis, tz)
@@ -925,18 +984,21 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         if (_isBreakingDownMicroSteps.value) return
         viewModelScope.launch {
             _isBreakingDownMicroSteps.value = true
-            val curSettings = settingsRepo.getCurrentSettings()
-            val res = aiClient.breakDownMicroSteps(curSettings, taskTitle, currentText)
-            res.fold(
-                onSuccess = { microSteps ->
-                    taskRepo.insertMicroStepsBefore(taskId, currentSubStep?.id, microSteps)
-                    emitToast("已拆成 ${microSteps.size} 个 30 秒微动作，先做第 1 步")
-                },
-                onFailure = { err ->
-                    emitToast(err.message ?: "微拆解失败，请检查网络或 API 配置")
-                }
-            )
-            _isBreakingDownMicroSteps.value = false
+            try {
+                val curSettings = settingsRepo.getCurrentSettings()
+                val res = aiClient.breakDownMicroSteps(curSettings, taskTitle, currentText)
+                res.fold(
+                    onSuccess = { microSteps ->
+                        taskRepo.insertMicroStepsBefore(taskId, currentSubStep?.id, microSteps)
+                        emitToast("已拆成 ${microSteps.size} 个 30 秒微动作，先做第 1 步")
+                    },
+                    onFailure = { err ->
+                        emitToast(err.message ?: "微拆解失败，请检查网络或 API 配置")
+                    }
+                )
+            } finally {
+                _isBreakingDownMicroSteps.value = false
+            }
         }
     }
 
@@ -1044,19 +1106,9 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
             val untilMillis = System.currentTimeMillis() + durationMin * 60_000L
             val allTodosBefore = taskRepo.getAllTodoTasks()
             val targetTask = allTodosBefore.firstOrNull { it.id == taskId }
-            val savedWeight = if (curSettings.tempFocusTaskId == taskId && curSettings.tempFocusSavedWeight != null) {
-                curSettings.tempFocusSavedWeight
-            } else {
-                targetTask?.weight
-            }
-            // 若此前已在专注另一个任务，先恢复原任务的权重分
-            if (curSettings.tempFocusTaskId != null && curSettings.tempFocusTaskId != taskId && curSettings.tempFocusSavedWeight != null) {
-                taskRepo.updateTaskWeight(curSettings.tempFocusTaskId, curSettings.tempFocusSavedWeight)
-            }
-            settingsRepo.setTempFocus(taskId, untilMillis, savedWeight)
+            settingsRepo.setTempFocus(taskId, untilMillis)
             val updatedSettings = settingsRepo.getCurrentSettings()
-            val todos = taskRepo.getAllTodoTasks()
-            app.reminderScheduler.rescheduleAllTodo(todos, updatedSettings)
+            app.reminderScheduler.rescheduleAllTodo(allTodosBefore, updatedSettings)
             _topSection.value = TopSection.LIST
             _selectedTab.value = FocusTab.TODAY_AND_OVERDUE
             val title = targetTask?.title.orEmpty()
@@ -1067,13 +1119,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun clearTempFocus(showToast: Boolean = true) {
         viewModelScope.launch {
-            val cur = settingsRepo.getCurrentSettings()
-            val prevId = cur.tempFocusTaskId
-            val prevWeight = cur.tempFocusSavedWeight
             settingsRepo.clearTempFocus()
-            if (prevId != null && prevWeight != null) {
-                taskRepo.updateTaskWeight(prevId, prevWeight)
-            }
             app.reminderScheduler.cancelTempFocus()
             val cleared = settingsRepo.getCurrentSettings()
             app.reminderScheduler.rescheduleAllTodo(taskRepo.getAllTodoTasks(), cleared)
@@ -1091,11 +1137,19 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     private suspend fun clearTempFocusIfMatching(taskId: Long) {
         val cur = settingsRepo.getCurrentSettings()
         if (cur.tempFocusTaskId == taskId) {
-            val prevWeight = cur.tempFocusSavedWeight
             settingsRepo.clearTempFocus()
-            if (prevWeight != null) {
-                taskRepo.updateTaskWeight(taskId, prevWeight)
-            }
+            app.reminderScheduler.cancelTempFocus()
+            val cleared = settingsRepo.getCurrentSettings()
+            app.reminderScheduler.rescheduleAllTodo(taskRepo.getAllTodoTasks(), cleared)
+        }
+    }
+
+    private suspend fun clearTempFocusIfMatchingAny(taskIds: Collection<Long>) {
+        if (taskIds.isEmpty()) return
+        val cur = settingsRepo.getCurrentSettings()
+        val activeId = cur.tempFocusTaskId ?: return
+        if (activeId in taskIds) {
+            settingsRepo.clearTempFocus()
             app.reminderScheduler.cancelTempFocus()
             val cleared = settingsRepo.getCurrentSettings()
             app.reminderScheduler.rescheduleAllTodo(taskRepo.getAllTodoTasks(), cleared)
@@ -1140,6 +1194,50 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    private suspend fun persistTaskDetailsSync(
+        taskId: Long,
+        title: String,
+        nextAction: String,
+        notes: String,
+        weight: Int,
+        remindTimeText: String,
+        dueTimeText: String,
+        tagsText: String,
+        recurrenceRule: String,
+        draftSubSteps: List<Pair<String, Boolean>>?,
+        silent: Boolean
+    ): Boolean {
+        val tz = settingsRepo.getCurrentSettings().timezone
+        val remindMillis = TimeUtils.parseDateTimeMillis(remindTimeText, tz)
+        if (remindMillis == null) {
+            if (!silent) emitToast("提醒时间格式无效，请使用 YYYY-MM-DD HH:mm")
+            return false
+        }
+        val dueMillis = if (dueTimeText.isBlank()) null else {
+            TimeUtils.parseDateTimeMillis(dueTimeText, tz) ?: run {
+                if (!silent) emitToast("硬截止时间格式无效，请使用 YYYY-MM-DD HH:mm 或留空")
+                return false
+            }
+        }
+        val tags = tagsText.split(",", "，").map { it.trim() }.filter { it.isNotEmpty() }
+        taskRepo.updateTaskDetails(
+            taskId = taskId,
+            title = title,
+            nextAction = nextAction,
+            notes = notes,
+            weight = weight,
+            remindAtMillis = remindMillis,
+            dueAtMillis = dueMillis,
+            tags = tags,
+            recurrenceRule = recurrenceRule,
+            timezone = tz
+        )
+        if (draftSubSteps != null) {
+            taskRepo.replaceSubStepsForTask(taskId, draftSubSteps)
+        }
+        return true
+    }
+
     fun updateTaskDetails(
         taskId: Long,
         title: String,
@@ -1154,37 +1252,91 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         silent: Boolean = false
     ) {
         viewModelScope.launch {
-            val tz = settingsRepo.getCurrentSettings().timezone
-            val remindMillis = TimeUtils.parseDateTimeMillis(remindTimeText, tz)
-            if (remindMillis == null) {
-                if (!silent) emitToast("提醒时间格式无效，请使用 YYYY-MM-DD HH:mm")
-                return@launch
-            }
-            val dueMillis = if (dueTimeText.isBlank()) null else {
-                TimeUtils.parseDateTimeMillis(dueTimeText, tz) ?: run {
-                    if (!silent) emitToast("硬截止时间格式无效，请使用 YYYY-MM-DD HH:mm 或留空")
-                    return@launch
-                }
-            }
-            val tags = tagsText.split(",", "，").map { it.trim() }.filter { it.isNotEmpty() }
-            taskRepo.updateTaskDetails(
+            val saved = persistTaskDetailsSync(
                 taskId = taskId,
                 title = title,
                 nextAction = nextAction,
                 notes = notes,
                 weight = weight,
-                remindAtMillis = remindMillis,
-                dueAtMillis = dueMillis,
-                tags = tags,
+                remindTimeText = remindTimeText,
+                dueTimeText = dueTimeText,
+                tagsText = tagsText,
                 recurrenceRule = recurrenceRule,
-                timezone = tz
+                draftSubSteps = draftSubSteps,
+                silent = silent
             )
-            if (draftSubSteps != null) {
-                taskRepo.replaceSubStepsForTask(taskId, draftSubSteps)
-            }
-            if (!silent) {
+            if (saved && !silent) {
                 emitToast("已保存并同步闹钟")
             }
+        }
+    }
+
+    /** 详情页串行「先落盘文本修改 → 再标完成」，杜绝双协程并发写库回滚状态或重排闹钟 */
+    fun saveTaskDetailsAndMarkDone(
+        taskId: Long,
+        title: String,
+        nextAction: String,
+        notes: String,
+        weight: Int,
+        remindTimeText: String,
+        dueTimeText: String,
+        tagsText: String,
+        recurrenceRule: String,
+        draftSubSteps: List<Pair<String, Boolean>>?
+    ) {
+        viewModelScope.launch {
+            persistTaskDetailsSync(
+                taskId = taskId,
+                title = title,
+                nextAction = nextAction,
+                notes = notes,
+                weight = weight,
+                remindTimeText = remindTimeText,
+                dueTimeText = dueTimeText,
+                tagsText = tagsText,
+                recurrenceRule = recurrenceRule,
+                draftSubSteps = draftSubSteps,
+                silent = true
+            )
+            val cur = settingsRepo.getCurrentSettings()
+            val res = taskRepo.markTaskDone(taskId, cur.timezone, cur.customHolidays.toSet())
+            clearTempFocusIfMatching(taskId)
+            if (res.wasUpdated) {
+                emitDoneToast(res.taskTitle, res.nextRemindMillis, cur.timezone)
+            }
+        }
+    }
+
+    /** 详情页串行「先落盘文本修改 → 再精简归档」，杜绝双协程并发覆盖归档态 */
+    fun saveTaskDetailsAndArchive(
+        taskId: Long,
+        title: String,
+        nextAction: String,
+        notes: String,
+        weight: Int,
+        remindTimeText: String,
+        dueTimeText: String,
+        tagsText: String,
+        recurrenceRule: String,
+        draftSubSteps: List<Pair<String, Boolean>>?
+    ) {
+        viewModelScope.launch {
+            persistTaskDetailsSync(
+                taskId = taskId,
+                title = title,
+                nextAction = nextAction,
+                notes = notes,
+                weight = weight,
+                remindTimeText = remindTimeText,
+                dueTimeText = dueTimeText,
+                tagsText = tagsText,
+                recurrenceRule = recurrenceRule,
+                draftSubSteps = draftSubSteps,
+                silent = true
+            )
+            taskRepo.archiveTask(taskId)
+            clearTempFocusIfMatching(taskId)
+            emitToast("已精简归档至档案库")
         }
     }
 
@@ -1281,12 +1433,32 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    /** 批量标记多条选中的备忘为已完成（单协程串联 + 单次汇总提示，避免刷爆 Toast 队列） */
+    fun markTasksDone(taskIds: Collection<Long>) {
+        val unique = taskIds.distinct()
+        if (unique.isEmpty()) return
+        viewModelScope.launch {
+            val cur = settingsRepo.getCurrentSettings()
+            val tz = cur.timezone
+            val holidays = cur.customHolidays.toSet()
+            var doneCount = 0
+            for (id in unique) {
+                val res = taskRepo.markTaskDone(id, tz, holidays)
+                if (res.wasUpdated) doneCount++
+            }
+            clearTempFocusIfMatchingAny(unique)
+            if (doneCount > 0) {
+                emitToast("已完成 $doneCount 条备忘")
+            }
+        }
+    }
+
     /** 批量删除多条选中的备忘并同步取消闹钟与专注状态 */
     fun deleteTasks(taskIds: Collection<Long>) {
         if (taskIds.isEmpty()) return
         viewModelScope.launch {
             val count = taskRepo.deleteTasks(taskIds)
-            taskIds.forEach { clearTempFocusIfMatching(it) }
+            clearTempFocusIfMatchingAny(taskIds)
             emitToast("已删除 $count 条备忘")
         }
     }
@@ -1315,14 +1487,6 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    /** 一键清空全部已完成与已归档记录 */
-    fun clearDoneAndArchivedTasks() {
-        viewModelScope.launch {
-            val count = taskRepo.clearDoneAndArchivedTasks()
-            emitToast(if (count > 0) "已清空 $count 条已完成/归档记录" else "已完列表已为空")
-        }
-    }
-
     fun archiveOverdueLowPriority() {
         viewModelScope.launch {
             val count = taskRepo.archiveOverdueLowPriority()
@@ -1332,14 +1496,6 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun toggleSubStep(step: SubStepEntity) {
         viewModelScope.launch { taskRepo.toggleSubStep(step) }
-    }
-
-    fun addSubStep(taskId: Long, content: String, sortOrder: Int) {
-        viewModelScope.launch { taskRepo.addSubStep(taskId, content, sortOrder) }
-    }
-
-    fun deleteSubStep(stepId: Long) {
-        viewModelScope.launch { taskRepo.deleteSubStep(stepId) }
     }
 
     // ==================== 设置、主题、卡片自定义与 SAF 备份 ====================
@@ -1411,17 +1567,13 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun applyCardPreset(preset: CardPreset) {
-        viewModelScope.launch {
-            settingsRepo.applyCardPreset(preset)
-            emitToast("已套用预设：${preset.title}")
-        }
-    }
-
     fun selectProviderPreset(preset: AiProviderPreset) {
         viewModelScope.launch {
             settingsRepo.selectProviderPreset(preset)
             _apiPingResult.value = null
+            _balanceStatusMessage.value = null
+            _modelProbeMessage.value = null
+            _showLowBalanceDialog.value = false
         }
     }
 
@@ -1459,6 +1611,9 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             val chosen = settingsRepo.selectAiProfile(profileId)
             _apiPingResult.value = null
+            _balanceStatusMessage.value = null
+            _modelProbeMessage.value = null
+            _showLowBalanceDialog.value = false
             if (chosen != null) {
                 emitToast("已切换至：${chosen.name}")
             }
@@ -1587,6 +1742,11 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         app.notificationHelper.previewSound(mode)
     }
 
+    /** 停止当前正在播放的提醒音效试听（退出设置页时调用） */
+    fun stopReminderSoundPreview() {
+        app.notificationHelper.stopPreview()
+    }
+
     /** 预约 5 秒后后台测试闹钟（验证锁屏/切桌面后系统级闹钟穿透能力） */
     fun scheduleTestBackgroundReminder() {
         app.reminderScheduler.scheduleTestReminderIn5Seconds()
@@ -1594,23 +1754,30 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun testApiConnection(baseUrl: String, model: String, apiKey: String) {
+        if (_isTestingApi.value) return
         viewModelScope.launch {
             _isTestingApi.value = true
             _apiPingResult.value = null
-            settingsRepo.updateApiConfig(baseUrl, model, apiKey)
-            val current = settingsRepo.getCurrentSettings()
-            _apiPingResult.value = aiClient.testConnection(current)
-            _isTestingApi.value = false
-            // 测试连通性时顺便刷新余额与可用模型
-            if (_apiPingResult.value?.success == true) {
-                checkApiBalance(manual = false)
-                probeOfficialModels(manual = false)
+            try {
+                settingsRepo.updateApiConfig(baseUrl, model, apiKey)
+                val current = settingsRepo.getCurrentSettings()
+                val ping = aiClient.testConnection(current)
+                _apiPingResult.value = ping
+                // 测试连通性时顺便刷新余额与可用模型
+                if (ping.success) {
+                    checkApiBalance(manual = false)
+                    probeOfficialModels(manual = false)
+                }
+            } finally {
+                _isTestingApi.value = false
             }
         }
     }
 
-    /** 启动后自动检查：余额低提醒 + 按频率或「新版本发布首次启动」顺便探测官网模型动态 */
+    /** 启动后自动检查：余额低提醒 + 按频率或「新版本发布首次启动」顺便探测官网模型动态（单会话仅触发一次） */
     fun runStartupAiChecks() {
+        if (startupAiChecksStarted) return
+        startupAiChecksStarted = true
         viewModelScope.launch {
             val cur = settingsRepo.getCurrentSettings()
             if (cur.apiKey.isBlank() || cur.baseUrl.isBlank()) return@launch
@@ -1631,20 +1798,23 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         if (_isCheckingBalance.value) return
         viewModelScope.launch {
             _isCheckingBalance.value = true
-            val cur = settingsRepo.getCurrentSettings()
-            val res = aiClient.fetchApiBalance(cur)
-            _balanceStatusMessage.value = res.message
-            if (res.supported && res.balance != null) {
-                settingsRepo.saveBalanceSnapshot(res.balance, res.currency, System.currentTimeMillis())
-                val updated = settingsRepo.getCurrentSettings()
-                if (updated.shouldShowLowBalanceAlert()) {
-                    _showLowBalanceDialog.value = true
+            try {
+                val cur = settingsRepo.getCurrentSettings()
+                val res = aiClient.fetchApiBalance(cur)
+                _balanceStatusMessage.value = res.message
+                if (res.supported && res.balance != null) {
+                    settingsRepo.saveBalanceSnapshot(res.balance, res.currency)
+                    val updated = settingsRepo.getCurrentSettings()
+                    if (updated.shouldShowLowBalanceAlert()) {
+                        _showLowBalanceDialog.value = true
+                    }
+                    if (manual) emitToast(res.message)
+                } else if (manual) {
+                    emitToast(res.message)
                 }
-                if (manual) emitToast(res.message)
-            } else if (manual) {
-                emitToast(res.message)
+            } finally {
+                _isCheckingBalance.value = false
             }
-            _isCheckingBalance.value = false
         }
     }
 
@@ -1653,32 +1823,35 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         if (_isProbingModels.value) return
         viewModelScope.launch {
             _isProbingModels.value = true
-            val cur = settingsRepo.getCurrentSettings()
-            val knownSet = (cur.providerPreset.suggestedModels + cur.discoveredModels).toSet()
-            aiClient.probeAvailableModels(cur).fold(
-                onSuccess = { models ->
-                    val newOnes = models.filter { it !in knownSet }
-                    settingsRepo.saveModelProbeResult(
-                        discovered = models,
-                        newModels = newOnes,
-                        probedAtMillis = System.currentTimeMillis(),
-                        versionCode = com.hemon.taskbrain.BuildConfig.VERSION_CODE
-                    )
-                    val msg = if (newOnes.isNotEmpty()) {
-                        "探测到 ${models.size} 个模型，发现 ${newOnes.size} 个新模型"
-                    } else {
-                        "已探测官网动态（共 ${models.size} 个可用模型，暂无新增）"
+            try {
+                val cur = settingsRepo.getCurrentSettings()
+                val knownSet = (cur.providerPreset.suggestedModels + cur.discoveredModels).toSet()
+                aiClient.probeAvailableModels(cur).fold(
+                    onSuccess = { models ->
+                        val newOnes = models.filter { it !in knownSet }
+                        settingsRepo.saveModelProbeResult(
+                            discovered = models,
+                            newModels = newOnes,
+                            probedAtMillis = System.currentTimeMillis(),
+                            versionCode = com.hemon.taskbrain.BuildConfig.VERSION_CODE
+                        )
+                        val msg = if (newOnes.isNotEmpty()) {
+                            "探测到 ${models.size} 个模型，发现 ${newOnes.size} 个新模型"
+                        } else {
+                            "已探测官网动态（共 ${models.size} 个可用模型，暂无新增）"
+                        }
+                        _modelProbeMessage.value = msg
+                        if (manual) emitToast(msg)
+                    },
+                    onFailure = { err ->
+                        val msg = "探测模型失败：${err.message ?: "请检查网络或 Base URL"}"
+                        _modelProbeMessage.value = msg
+                        if (manual) emitToast(msg)
                     }
-                    _modelProbeMessage.value = msg
-                    if (manual) emitToast(msg)
-                },
-                onFailure = { err ->
-                    val msg = "探测模型失败：${err.message ?: "请检查网络或 Base URL"}"
-                    _modelProbeMessage.value = msg
-                    if (manual) emitToast(msg)
-                }
-            )
-            _isProbingModels.value = false
+                )
+            } finally {
+                _isProbingModels.value = false
+            }
         }
     }
 
@@ -1692,7 +1865,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateLowBalanceThreshold(threshold: Double) {
         viewModelScope.launch {
             settingsRepo.updateLowBalanceThreshold(threshold)
-            emitToast("低余额提醒阈值已设为 ${"%.2f".format(threshold)}")
+            emitToast("低余额提醒阈值已设为 ${"%.2f".format(Locale.US, threshold)}")
         }
     }
 
@@ -1751,7 +1924,8 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                         it.readText()
                     } ?: throw IllegalStateException("无法读取备份文件")
                 }
-                taskRepo.importBackupJson(rawText)
+                val curSettings = settingsRepo.getCurrentSettings()
+                taskRepo.importBackupJson(rawText, curSettings)
             }.onSuccess { imported -> emitToast("成功恢复 $imported 条备忘并重建闹钟") }
                 .onFailure { err -> emitToast("导入失败：${err.message}") }
         }

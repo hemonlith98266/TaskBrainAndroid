@@ -36,6 +36,7 @@ abstract class TaskDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE tasks ADD COLUMN lifetimeNagCount INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE tasks ADD COLUMN isPinned INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("UPDATE tasks SET completedAtMillis = updatedAtMillis WHERE status = 'DONE'")
+                db.execSQL("UPDATE tasks SET lifetimeNagCount = nagCount WHERE nagCount > 0")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_tasks_status_remindAtMillis ON tasks(status, remindAtMillis)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_tasks_status_dueAtMillis ON tasks(status, dueAtMillis)")
                 db.execSQL("CREATE INDEX IF NOT EXISTS index_tasks_completedAtMillis ON tasks(completedAtMillis)")

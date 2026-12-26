@@ -36,6 +36,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -76,7 +77,7 @@ fun samplePrioritySpectrum(progress: Float): Pair<Color, Color> {
     return lerp(c1a, c2a, fraction) to lerp(c1b, c2b, fraction)
 }
 
-fun scoreLabel(score: Int): String = when (score.coerceIn(1, 5)) {
+private fun scoreLabel(score: Int): String = when (score.coerceIn(1, 5)) {
     5 -> "死磕"
     4 -> "重点"
     3 -> "常规"
@@ -103,6 +104,8 @@ fun PrismaticPullToScoreBadge(
     val density = LocalDensity.current
 
     val stepPx = with(density) { 28.dp.toPx() }
+    val latestScore by rememberUpdatedState(score)
+    val latestOnScoreChange by rememberUpdatedState(onScoreChange)
     var isDragging by remember { mutableStateOf(false) }
     var dragStartScore by remember { mutableIntStateOf(score) }
     var lastScore by remember { mutableIntStateOf(score) }
@@ -178,12 +181,12 @@ fun PrismaticPullToScoreBadge(
                     score == maxScore -> 0.18f
                     else -> 0f
                 }
-                if (glowAlpha > 0f) {
+                if (glowAlpha > 0f && size.maxDimension > 0f) {
                     drawRoundRect(
                         brush = Brush.radialGradient(
                             colors = listOf(colorEnd.copy(alpha = glowAlpha), Color.Transparent),
                             center = center,
-                            radius = size.maxDimension * (0.95f + normalizedProgress * 0.35f)
+                            radius = (size.maxDimension * (0.95f + normalizedProgress * 0.35f)).coerceAtLeast(1f)
                         ),
                         cornerRadius = cr
                     )
@@ -226,8 +229,8 @@ fun PrismaticPullToScoreBadge(
                 detectHorizontalDragGestures(
                     onDragStart = {
                         isDragging = true
-                        dragStartScore = score
-                        lastScore = score
+                        dragStartScore = latestScore
+                        lastScore = latestScore
                         rawDragDeltaPx = 0f
                         view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                     },
@@ -251,7 +254,7 @@ fun PrismaticPullToScoreBadge(
 
                         if (snapped != lastScore) {
                             lastScore = snapped
-                            onScoreChange(snapped)
+                            latestOnScoreChange(snapped)
 
                             if (snapped == maxScore) {
                                 scope.launch {

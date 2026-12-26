@@ -64,14 +64,21 @@ object DocumentExtractor {
 
     private const val MAX_SINGLE_DOC_CHARS = 12_000
     private const val MAX_PDF_RENDER_PAGES = 4
-    private const val PDF_RENDER_MAX_WIDTH = 1280
+    private const val PDF_RENDER_MAX_EDGE = 1600
+    private const val PDF_RENDER_MAX_PIXELS = 4_000_000L
 
     private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif")
     private val TEXT_EXTENSIONS = setOf("txt", "md", "markdown", "csv", "tsv", "json", "xml", "log", "html", "htm", "yaml", "yml", "ini", "conf")
 
-    /** 判断分享或选入的 URI 是否为图片（兼容无准确 MIME 的国产 App） */
+    /** 判断分享或选入的 URI 是否为图片（兼容微信/企微传 */* 或 application/octet-stream） */
     fun isImageUri(context: Context, uri: Uri, explicitMime: String? = null): Boolean {
-        val mime = (explicitMime ?: runCatching { context.contentResolver.getType(uri) }.getOrNull()).orEmpty().lowercase(Locale.ROOT)
+        val rawExplicit = explicitMime?.trim()?.lowercase(Locale.ROOT).orEmpty()
+        val isGeneric = rawExplicit.isBlank() || rawExplicit == "*/*" || rawExplicit == "application/octet-stream"
+        val mime = if (isGeneric) {
+            runCatching { context.contentResolver.getType(uri) }.getOrNull().orEmpty().lowercase(Locale.ROOT)
+        } else {
+            rawExplicit
+        }
         if (mime.startsWith("image/")) return true
         if (mime.isNotBlank() && mime != "application/octet-stream" && mime != "*/*") {
             return false
@@ -216,22 +223,33 @@ object DocumentExtractor {
                         bytes.size >= 4 && bytes[0] == 0x25.toByte() && bytes[1] == 0x50.toByte() &&
                             bytes[2] == 0x44.toByte() && bytes[3] == 0x46.toByte() -> {
                             val (pageUris, totalPages) = renderPdfPages(context, uri)
-                            AttachedDocument(
-                                uri = uri,
-                                displayName = displayName,
-                                extension = "pdf",
-                                renderedPageUris = pageUris,
-                                pageCount = totalPages
-                            )
+                            if (pageUris.isEmpty()) {
+                                AttachedDocument(
+                                    uri = uri,
+                                    displayName = displayName,
+                                    extension = "pdf",
+                                    warning = "无法渲染该 PDF（可能已加密或文件损坏）"
+                                )
+                            } else {
+                                AttachedDocument(
+                                    uri = uri,
+                                    displayName = displayName,
+                                    extension = "pdf",
+                                    renderedPageUris = pageUris,
+                                    pageCount = totalPages
+                                )
+                            }
                         }
                         bytes.size >= 2 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() -> {
                             val detected = detectAndParseOpenXml(bytes)
                             if (detected != null) {
+                                val trimmed = smartTruncate(detected.second, MAX_SINGLE_DOC_CHARS)
                                 AttachedDocument(
                                     uri = uri,
                                     displayName = displayName,
                                     extension = detected.first,
-                                    extractedText = smartTruncate(detected.second, MAX_SINGLE_DOC_CHARS)
+                                    extractedText = trimmed,
+                                    warning = if (trimmed.isBlank()) "该文档未检测到可提取文字" else null
                                 )
                             } else {
                                 AttachedDocument(
@@ -252,11 +270,12 @@ object DocumentExtractor {
                                     extractedText = text
                                 )
                             } else {
+                                val extHint = if (ext.isNotBlank()) "（.$ext）" else ""
                                 AttachedDocument(
                                     uri = uri,
                                     displayName = displayName,
                                     extension = ext.ifBlank { "file" },
-                                    warning = "暂不支持直接读取该文件格式（.$ext），建议转为 Word / PDF 或截图投入"
+                                    warning = "暂不支持直接读取该文件格式$extHint，建议转为 Word / PDF 或截图投入"
                                 )
                             }
                         }
@@ -354,10 +373,10 @@ object DocumentExtractor {
         return sb.toString()
     }
 
-    /** 解析 .xlsx（sharedStrings + 前 4 个工作表） */
+    /** 解析 .xlsx（sharedStrings + 按编号严格取前 4 个工作表，防 ZIP 乱序丢表） */
     private fun parseXlsx(inputStream: InputStream): String {
         var sharedStringsBytes: ByteArray? = null
-        val sheets = linkedMapOf<String, ByteArray>()
+        val sheets = linkedMapOf<Int, ByteArray>()
         ZipInputStream(inputStream).use { zis ->
             var entry = zis.nextEntry
             while (entry != null) {
@@ -368,8 +387,9 @@ object DocumentExtractor {
                             sharedStringsBytes = readCurrentZipEntry(zis, 4 * 1024 * 1024)
                         }
                         name.startsWith("xl/worksheets/sheet") && name.endsWith(".xml") -> {
-                            if (sheets.size < 4) {
-                                sheets[name] = readCurrentZipEntry(zis, 3 * 1024 * 1024)
+                            val num = name.removePrefix("xl/worksheets/sheet").removeSuffix(".xml").toIntOrNull()
+                            if (num != null && num in 1..4) {
+                                sheets[num] = readCurrentZipEntry(zis, 3 * 1024 * 1024)
                             }
                         }
                     }
@@ -381,11 +401,11 @@ object DocumentExtractor {
 
         val sharedStrings = sharedStringsBytes?.let { parseXlsxSharedStrings(it) }.orEmpty()
         val sb = StringBuilder()
-        sheets.entries.sortedBy { it.key }.forEachIndexed { idx, (_, sheetBytes) ->
+        sheets.toSortedMap().forEach { (sheetNum, sheetBytes) ->
             val sheetText = parseXlsxSheet(sheetBytes, sharedStrings)
             if (sheetText.isNotBlank()) {
                 if (sb.isNotEmpty()) sb.append("\n\n")
-                sb.append("【工作表 ${idx + 1}】\n").append(sheetText)
+                sb.append("【工作表 $sheetNum】\n").append(sheetText)
             }
         }
         return normalizeWhitespace(sb.toString())
@@ -399,6 +419,7 @@ object DocumentExtractor {
 
         var event = parser.eventType
         var inSi = false
+        var inPhonetic = false
         var inT = false
         val current = StringBuilder()
         while (event != XmlPullParser.END_DOCUMENT) {
@@ -409,17 +430,20 @@ object DocumentExtractor {
                             inSi = true
                             current.clear()
                         }
-                        "t" -> if (inSi) inT = true
+                        "rPh" -> if (inSi) inPhonetic = true
+                        "t" -> if (inSi && !inPhonetic) inT = true
                     }
                 }
                 XmlPullParser.TEXT -> {
-                    if (inSi && inT) current.append(parser.text.orEmpty())
+                    if (inSi && inT && !inPhonetic) current.append(parser.text.orEmpty())
                 }
                 XmlPullParser.END_TAG -> {
                     when (localName(parser.name)) {
                         "t" -> inT = false
+                        "rPh" -> inPhonetic = false
                         "si" -> {
                             inSi = false
+                            inPhonetic = false
                             result.add(current.toString())
                         }
                     }
@@ -496,7 +520,7 @@ object DocumentExtractor {
                 val name = entry.name.lowercase(Locale.ROOT)
                 if (!entry.isDirectory && name.startsWith("ppt/slides/slide") && name.endsWith(".xml")) {
                     val num = name.removePrefix("ppt/slides/slide").removeSuffix(".xml").toIntOrNull()
-                    if (num != null && slides.size < 30) {
+                    if (num != null && num in 1..30) {
                         slides[num] = readCurrentZipEntry(zis, 1024 * 1024)
                     }
                 }
@@ -591,10 +615,13 @@ object DocumentExtractor {
                     val renderCount = totalPages.coerceAtMost(MAX_PDF_RENDER_PAGES)
                     for (i in 0 until renderCount) {
                         renderer.openPage(i).use { page ->
-                            val scale = (PDF_RENDER_MAX_WIDTH.toFloat() / page.width.coerceAtLeast(1))
-                                .coerceIn(1f, 2.2f)
-                            val w = (page.width * scale).toInt().coerceAtLeast(1)
-                            val h = (page.height * scale).toInt().coerceAtLeast(1)
+                            val rawW = page.width.coerceAtLeast(1).toFloat()
+                            val rawH = page.height.coerceAtLeast(1).toFloat()
+                            val edgeScale = PDF_RENDER_MAX_EDGE.toFloat() / maxOf(rawW, rawH)
+                            val pixelScale = kotlin.math.sqrt(PDF_RENDER_MAX_PIXELS.toDouble() / (rawW * rawH).toDouble()).toFloat()
+                            val scale = minOf(edgeScale, pixelScale).coerceIn(0.1f, 2.2f)
+                            val w = (rawW * scale).toInt().coerceAtLeast(1)
+                            val h = (rawH * scale).toInt().coerceAtLeast(1)
                             val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
                             try {
                                 Canvas(bmp).drawColor(Color.WHITE)

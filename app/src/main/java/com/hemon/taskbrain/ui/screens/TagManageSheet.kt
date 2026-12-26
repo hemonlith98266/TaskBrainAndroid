@@ -39,7 +39,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Checklist
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Tag
@@ -74,6 +73,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import com.hemon.taskbrain.data.settings.TagCeramicPalette
 import com.hemon.taskbrain.data.settings.TagColorConfig
 import com.hemon.taskbrain.data.settings.TagColorSpectrum
@@ -173,7 +173,7 @@ fun TagManageSheet(
         }
     }
 
-    val shouldRender = visible || isClosingState.value
+    val shouldRender = visible || isClosingState.value || progress.value > 0.001f
     BackHandler(enabled = shouldRender) {
         if (!isClosingState.value) {
             if (isManageMode) isManageMode = false else requestCloseAction(null)
@@ -200,7 +200,9 @@ fun TagManageSheet(
     var panelHeightPx by remember { mutableIntStateOf(1200) }
 
     Box(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(50f),
         contentAlignment = Alignment.BottomCenter
     ) {
         Box(
@@ -681,6 +683,7 @@ fun TagSpectrumSliderBar(
         }
     }
     var trackWidthPx by remember { mutableIntStateOf(1) }
+    val latestOnPickDarkHex by rememberUpdatedState(onPickDarkHex)
     val fraction = remember(currentDarkHex) { TagColorSpectrum.fractionFromHex(currentDarkHex) }
     val previewColor = remember(currentDarkHex, tokens.isDark) {
         Color(TagColorSpectrum.adaptHexForTheme(currentDarkHex, tokens.isDark))
@@ -691,23 +694,23 @@ fun TagSpectrumSliderBar(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // 连续 256 级广色谱滑动条（支持点选与跟手拖动）
+        // 连续 256 级广色谱滑动条（支持点选与跟手拖动；使用 rememberUpdatedState 防止重组中断拖拽）
         Box(
             modifier = Modifier
                 .weight(1f)
                 .height(26.dp)
                 .onSizeChanged { trackWidthPx = it.width.coerceAtLeast(1) }
-                .pointerInput(onPickDarkHex) {
+                .pointerInput(Unit) {
                     detectTapGestures { offset ->
                         val frac = (offset.x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
-                        onPickDarkHex(TagColorSpectrum.darkHexFromFraction(frac))
+                        latestOnPickDarkHex(TagColorSpectrum.darkHexFromFraction(frac))
                     }
                 }
-                .pointerInput(onPickDarkHex) {
+                .pointerInput(Unit) {
                     detectHorizontalDragGestures { change, _ ->
                         change.consume()
                         val frac = (change.position.x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
-                        onPickDarkHex(TagColorSpectrum.darkHexFromFraction(frac))
+                        latestOnPickDarkHex(TagColorSpectrum.darkHexFromFraction(frac))
                     }
                 },
             contentAlignment = Alignment.CenterStart

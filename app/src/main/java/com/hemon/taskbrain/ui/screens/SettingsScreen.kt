@@ -15,14 +15,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -96,6 +95,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
@@ -112,10 +112,8 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.hemon.taskbrain.TaskBrainApp
 import com.hemon.taskbrain.ai.ApiPingResult
 import com.hemon.taskbrain.data.settings.AiProviderPreset
-import com.hemon.taskbrain.data.settings.CardPreset
 import com.hemon.taskbrain.data.settings.CardQuickAction
 import com.hemon.taskbrain.data.settings.ReminderSoundMode
-import com.hemon.taskbrain.data.settings.SavedAiProfile
 import com.hemon.taskbrain.data.settings.SettingsState
 import com.hemon.taskbrain.data.settings.TagCeramicPalette
 import com.hemon.taskbrain.data.settings.ThemeMode
@@ -132,11 +130,12 @@ import com.hemon.taskbrain.BuildConfig
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.ui.viewmodel.AppUpdateUiState
 import com.hemon.taskbrain.util.TimeUtils
+import java.util.Locale
 
 /**
  * 界面 4：双主题设置页
  * - 外观主题三态热切换（跟随系统 / 浅色磨砂 / 深空黑曜石）
- * - 票据卡片自定义（所见即所得实时预览卡 + 虚线槽位点选 ModalBottomSheet + 3 套懒人一键预设）
+ * - 票据卡片自定义（所见即所得实时预览卡 + 虚线槽位点选 ModalBottomSheet）
  * - AI 厂商预设与一键连通测试
  * - 死磕提醒与时区配置
  * - 安卓保活体检与 SAF 备份
@@ -154,7 +153,6 @@ fun SettingsScreen(
     onSetTodayLeftSwipeAction: (TodayLeftSwipeAction) -> Unit = {},
     onSetLeftSwipeWheelEnabled: (Boolean) -> Unit = {},
     onUpdateLeftSwipeWheelSlot: (Int, TodayLeftSwipeAction) -> Unit = { _, _ -> },
-    onApplyCardPreset: (CardPreset) -> Unit,
     onSelectPreset: (AiProviderPreset) -> Unit,
     onSaveApiConfig: (String, String, String) -> Unit,
     onSaveAiProfile: (String, String, String, String, String, Boolean, String?) -> Unit = { _, _, _, _, _, _, _ -> },
@@ -173,6 +171,7 @@ fun SettingsScreen(
     onRemoveCustomHoliday: (String) -> Unit,
     onSetReminderSoundMode: (ReminderSoundMode) -> Unit,
     onPreviewReminderSound: (ReminderSoundMode) -> Unit,
+    onStopSoundPreview: () -> Unit = {},
     onScheduleTestBackgroundReminder: () -> Unit = {},
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
@@ -200,9 +199,9 @@ fun SettingsScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val app = context.applicationContext as TaskBrainApp
 
-    var baseUrl by remember(settings.providerId, settings.baseUrl) { mutableStateOf(settings.baseUrl) }
-    var model by remember(settings.providerId, settings.model) { mutableStateOf(settings.model) }
-    var apiKey by remember(settings.apiKey) { mutableStateOf(settings.apiKey) }
+    var baseUrl by remember(settings.activeAiProfileId, settings.providerId, settings.baseUrl) { mutableStateOf(settings.baseUrl) }
+    var model by remember(settings.activeAiProfileId, settings.providerId, settings.model) { mutableStateOf(settings.model) }
+    var apiKey by remember(settings.activeAiProfileId, settings.apiKey) { mutableStateOf(settings.apiKey) }
     var showApiKey by remember { mutableStateOf(false) }
     var githubTokenInput by remember(settings.githubToken) { mutableStateOf(settings.githubToken) }
     var customNagExpanded by remember { mutableStateOf(false) }
@@ -213,7 +212,7 @@ fun SettingsScreen(
     val activeProfile = remember(settings.savedAiProfiles, settings.activeAiProfileId) {
         settings.savedAiProfiles.firstOrNull { it.id == settings.activeAiProfileId }
     }
-    var profileNameInput by remember(activeProfile?.id, settings.providerId, settings.model) {
+    var profileNameInput by remember(activeProfile?.id, settings.providerId) {
         mutableStateOf(
             activeProfile?.name ?: "${shortPresetTitle(settings.providerPreset)} · ${settings.model.ifBlank { "默认" }}"
         )
@@ -223,11 +222,27 @@ fun SettingsScreen(
     var aiProviderDropdownExpanded by remember { mutableStateOf(false) }
     var soundDropdownExpanded by remember { mutableStateOf(false) }
 
+    // 每次重新打开 AI 抽屉时以已落盘配置为准重置草稿，避免残留上次未保存编辑
+    LaunchedEffect(showAiConfigDrawer) {
+        if (showAiConfigDrawer) {
+            baseUrl = settings.baseUrl
+            model = settings.model
+            apiKey = settings.apiKey
+            profileNameInput = activeProfile?.name
+                ?: "${shortPresetTitle(settings.providerPreset)} · ${settings.model.ifBlank { "默认" }}"
+            aiProviderDropdownExpanded = false
+        }
+    }
+
     // 正在配置的槽位（2 或 3，null 表示关闭弹窗）
     var pickingSlotIndex by remember { mutableStateOf<Int?>(null) }
     var pickingTodayLeftSwipe by remember { mutableStateOf(false) }
     // 正在配置的左滑轮盘槽位（0=上弧，1=正左，2=下弧，null=关闭）
     var pickingWheelSlotIndex by remember { mutableStateOf<Int?>(null) }
+    var cachedWheelSlot by remember { mutableStateOf(0) }
+    LaunchedEffect(pickingWheelSlotIndex) {
+        pickingWheelSlotIndex?.let { cachedWheelSlot = it }
+    }
 
     var refreshTick by remember { mutableIntStateOf(0) }
     DisposableEffect(lifecycleOwner) {
@@ -235,7 +250,10 @@ fun SettingsScreen(
             if (event == Lifecycle.Event.ON_RESUME) refreshTick += 1
         }
         lifecycleOwner.lifecycle.addObserver(observer)
-        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            onStopSoundPreview()
+        }
     }
 
     var hasNotifPerm by remember { mutableStateOf(false) }
@@ -248,7 +266,9 @@ fun SettingsScreen(
         isIgnoringBattery = checkBatteryOptimizationIgnored(context)
     }
 
-    val smartLabel = remember(settings.timezone) { TimeUtils.computeSmartSnooze(settings.timezone).first }
+    val smartLabel = remember(settings.timezone, systemTimezoneId, refreshTick) {
+        TimeUtils.computeSmartSnooze(settings.timezone).first
+    }
 
     // 全局唯一极光由 MainActivity 顶层 TaskBrainCanvas 承接，设置页透明叠加不断层
     Box(modifier = Modifier.fillMaxSize()) {
@@ -757,48 +777,12 @@ fun SettingsScreen(
                                 }
                             }
                         }
-
-                        // 3 套懒人一键预设
-                        Text("常用按钮组合", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            CardPreset.entries.forEach { preset ->
-                                val isCurrent = settings.cardSlot2 == preset.slot2 && settings.cardSlot3 == preset.slot3
-                                Surface(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .bounceClick { onApplyCardPreset(preset) },
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (isCurrent) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.18f else 0.10f) else tokens.surfaceSubtle.copy(alpha = 0.65f),
-                                    border = BorderStroke(if (isCurrent) 1.dp else 0.65.dp, if (isCurrent) tokens.accentBlue else tokens.rimBorder),
-                                    tonalElevation = 0.dp
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column {
-                                            Text(
-                                                preset.title,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (isCurrent) tokens.accentBlue else tokens.textPrimary
-                                            )
-                                            Text(preset.subtitle, style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
-                                        }
-                                        if (isCurrent) {
-                                            Icon(Icons.Default.Check, null, tint = tokens.accentBlue, modifier = Modifier.size(18.dp))
-                                        }
-                                    }
-                                }
-                            }
-                        }
                 }
                 }
 
                 // ==================== 分组 3：AI 模型配置（抽拉式 + 下拉多套配置切换） ====================
                 item(key = "settings_ai") {
-                val balSummary = settings.lastKnownBalance?.let { " · 余额 ${"%.2f".format(it)}" } ?: ""
+                val balSummary = settings.lastKnownBalance?.let { " · 余额 ${"%.2f".format(Locale.US, it)}" } ?: ""
                 val newModelSummary = if (settings.pendingNewModels.isNotEmpty()) " · 发现新模型" else ""
                 val currentProfileLabel = activeProfile?.name
                     ?: "${shortPresetTitle(settings.providerPreset)} · ${settings.model.ifBlank { "未配置" }}"
@@ -1193,6 +1177,14 @@ fun SettingsScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
+                                    val applyCustomNag = {
+                                        val parsed = customNagInput.toIntOrNull()?.coerceIn(1, 720)
+                                        if (parsed != null) {
+                                            customNagInput = parsed.toString()
+                                            onUpdateNagInterval(parsed)
+                                            customNagExpanded = false
+                                        }
+                                    }
                                     ObsidianTextField(
                                         value = customNagInput,
                                         onValueChange = { raw -> customNagInput = raw.filter { it.isDigit() }.take(3) },
@@ -1201,17 +1193,11 @@ fun SettingsScreen(
                                             keyboardType = KeyboardType.Number,
                                             imeAction = ImeAction.Done
                                         ),
+                                        keyboardActions = KeyboardActions(onDone = { applyCustomNag() }),
                                         modifier = Modifier.weight(1f)
                                     )
                                     Surface(
-                                        modifier = Modifier.bounceClick {
-                                            val parsed = customNagInput.toIntOrNull()?.coerceIn(1, 720)
-                                            if (parsed != null) {
-                                                customNagInput = parsed.toString()
-                                                onUpdateNagInterval(parsed)
-                                                customNagExpanded = false
-                                            }
-                                        },
+                                        modifier = Modifier.bounceClick(onClick = applyCustomNag),
                                         shape = RoundedCornerShape(14.dp),
                                         color = tokens.accentBlue.copy(alpha = 0.18f),
                                         border = BorderStroke(0.75.dp, tokens.accentBlue.copy(alpha = 0.45f)),
@@ -1448,11 +1434,11 @@ fun SettingsScreen(
                                     Row(
                                         modifier = Modifier
                                             .bounceClick {
-                                                val nowDate = java.time.LocalDate.now()
+                                                val nowDate = TimeUtils.toLocalDate(System.currentTimeMillis(), settings.timezone)
                                                 DatePickerDialog(
                                                     context,
                                                     { _, y, m, d ->
-                                                        val iso = "%04d-%02d-%02d".format(y, m + 1, d)
+                                                        val iso = "%04d-%02d-%02d".format(Locale.US, y, m + 1, d)
                                                         onAddCustomHoliday(iso)
                                                     },
                                                     nowDate.year,
@@ -1618,8 +1604,26 @@ fun SettingsScreen(
                             subtitle = "当前版本 v${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE}) · 对接 GitHub Releases"
                         )
 
-                        // 公开仓库已免填 Token，仅保留极轻量默认收起的高级入口（不再占位置）
+                        // 公开仓库已免填 Token，仅保留极轻量默认收起的高级入口（点击可展开配置）
                         var showTokenEditor by remember { mutableStateOf(false) }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            Text(
+                                text = when {
+                                    showTokenEditor -> "收起 Token 配置 ▴"
+                                    settings.githubToken.isNotBlank() -> "高级：已配置 GitHub Token ▾"
+                                    else -> "高级：配置 GitHub Token（防限流）▾"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textMuted,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { showTokenEditor = !showTokenEditor }
+                                    .padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
                         if (showTokenEditor) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -1983,7 +1987,7 @@ fun SettingsScreen(
             containerColor = tokens.surfaceCardElevated,
             maxHeightFraction = 0.84f
         ) { _ ->
-            val slotIdx = pickingWheelSlotIndex ?: return@ObsidianInWindowBottomSheet
+            val slotIdx = pickingWheelSlotIndex ?: cachedWheelSlot
             val slotTitle = when (slotIdx) {
                 0 -> "上弧微扫"
                 1 -> "正左直滑"
@@ -2088,7 +2092,8 @@ fun SettingsScreen(
                 LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(360.dp),
+                        .weight(1f, fill = false)
+                        .heightIn(max = 360.dp),
                     verticalArrangement = Arrangement.spacedBy(7.dp)
                 ) {
                     item(key = "tz_auto") {
@@ -2191,7 +2196,10 @@ fun SettingsScreen(
                             color = tokens.textSecondary
                         )
                     }
-                    IconButton(onClick = { showAiConfigDrawer = false }) {
+                    IconButton(onClick = {
+                        aiProviderDropdownExpanded = false
+                        showAiConfigDrawer = false
+                    }) {
                         Icon(Icons.Default.Close, "关闭", tint = tokens.textSecondary, modifier = Modifier.size(20.dp))
                     }
                 }
@@ -2955,36 +2963,6 @@ private fun CardGroupHeader(icon: ImageVector, tint: Color, title: String, subti
         Column {
             Text(text = title, style = MaterialTheme.typography.titleMedium, color = tokens.textPrimary)
             Text(text = subtitle, style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
-        }
-    }
-}
-
-@Composable
-private fun ProviderPresetCard(
-    title: String,
-    subtitle: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val tokens = LocalTaskBrainTokens.current
-    Surface(
-        modifier = modifier.bounceClick(onClick = onClick),
-        shape = RoundedCornerShape(14.dp),
-        color = if (selected) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.18f else 0.12f) else tokens.surfaceSubtle.copy(alpha = 0.65f),
-        border = BorderStroke(if (selected) 1.dp else 0.65.dp, if (selected) tokens.accentBlue else tokens.rimBorder),
-        tonalElevation = 0.dp
-    ) {
-        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelMedium,
-                fontWeight = FontWeight.SemiBold,
-                color = if (selected) tokens.accentBlue else tokens.textPrimary,
-                maxLines = 1,
-                softWrap = false
-            )
-            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = tokens.textMuted, maxLines = 1, softWrap = false)
         }
     }
 }
