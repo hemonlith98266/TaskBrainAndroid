@@ -437,18 +437,14 @@ fun SettingsScreen(
 
                 // ==================== 分组 2：票据卡片自定义（默认折叠） ====================
                 item(key = "settings_card_slots") {
-                val leftSummary = if (settings.leftSwipeWheelEnabled) {
-                    "轮盘(${settings.leftSwipeWheelSlots.joinToString("/") { it.shortWheelLabel }})"
-                } else {
-                    settings.todayLeftSwipeAction.label
-                }
+                val leftSummary = if (settings.leftSwipeWheelEnabled) "3槽轮盘" else settings.todayLeftSwipeAction.label
                 CollapsibleSettingsCard(
                     icon = Icons.Default.Tune,
                     tint = tokens.accentBlue,
                     title = "任务卡片按钮与滑动手势",
-                    subtitle = "左滑：$leftSummary · 按钮：完成 / ${settings.cardSlot2.label}"
+                    subtitle = "左滑 $leftSummary · 按钮 完成 / ${settings.cardSlot2.label}"
                 ) {
-                        // 今日界面左右滑手势自定义区（严格等高对齐 + 左滑 Q 弹扇形轮盘 / 单一动作切换）
+                        // ==================== ① 左右滑手势（所见即所得弧形直配） ====================
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(16.dp),
@@ -460,18 +456,18 @@ fun SettingsScreen(
                                 modifier = Modifier.padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
+                                // 标题行 + 左滑模式唯一总开关（消除多余重复卡片）
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "卡片左右滑手势",
+                                        text = "① 左右滑手势",
                                         style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
+                                        fontWeight = FontWeight.Bold,
                                         color = tokens.textPrimary
                                     )
-                                    // 左滑模式两态胶囊：Q 弹轮盘 / 单一动作
                                     Row(
                                         modifier = Modifier
                                             .clip(RoundedCornerShape(999.dp))
@@ -479,7 +475,7 @@ fun SettingsScreen(
                                             .padding(2.dp),
                                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                        listOf(true to "Q弹轮盘", false to "单动作").forEach { (wheelMode, label) ->
+                                        listOf(true to "3槽轮盘", false to "单动作").forEach { (wheelMode, label) ->
                                             val active = settings.leftSwipeWheelEnabled == wheelMode
                                             Box(
                                                 modifier = Modifier
@@ -489,7 +485,7 @@ fun SettingsScreen(
                                                         else Color.Transparent
                                                     )
                                                     .clickable { onSetLeftSwipeWheelEnabled(wheelMode) }
-                                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                                                    .padding(horizontal = 10.dp, vertical = 4.dp)
                                             ) {
                                                 Text(
                                                     text = label,
@@ -504,73 +500,143 @@ fun SettingsScreen(
                                     }
                                 }
 
-                                // 严格等高两列卡（IntrinsicSize.Min + fillMaxHeight + 单行不换行）
+                                // 固定规则单行条：右滑永远为完成，不与左滑配置按钮抢焦点
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(IntrinsicSize.Min),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(tokens.semanticGreen.copy(alpha = if (tokens.isDark) 0.12f else 0.08f))
+                                        .padding(horizontal = 11.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    // 右滑：固定移入完成
-                                    Surface(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight(),
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = tokens.semanticGreen.copy(alpha = if (tokens.isDark) 0.16f else 0.11f),
-                                        border = BorderStroke(0.75.dp, tokens.semanticGreen.copy(alpha = 0.35f)),
-                                        tonalElevation = 0.dp
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .padding(horizontal = 11.dp, vertical = 10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                        Icon(Icons.Default.Lock, null, tint = tokens.semanticGreen, modifier = Modifier.size(12.dp))
+                                        Text(
+                                            text = "右滑固定",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.textSecondary
+                                        )
+                                    }
+                                    Text(
+                                        text = "撕票移入完成 →",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tokens.semanticGreen
+                                    )
+                                }
+
+                                if (settings.leftSwipeWheelEnabled) {
+                                    // 所见即所得竖向大拇指弧形示意：左侧模拟左滑卡片，右侧竖排 3 枚可点改槽位（与真实手势 1:1 同向）
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        // 左侧：模拟向左滑出的任务卡
+                                        Surface(
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(13.dp),
+                                            color = tokens.surfaceCard,
+                                            border = BorderStroke(0.75.dp, tokens.rimBorder),
+                                            tonalElevation = 0.dp
                                         ) {
-                                            Icon(Icons.Default.Lock, null, tint = tokens.semanticGreen, modifier = Modifier.size(13.dp))
-                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Column(
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                                            ) {
                                                 Text(
-                                                    text = "右滑 · 锁定",
+                                                    text = "← 左滑唤出轮盘",
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = tokens.textPrimary,
+                                                    maxLines = 1
+                                                )
+                                                Text(
+                                                    text = "上下轻扫选槽 · 松手投递",
                                                     style = MaterialTheme.typography.labelSmall,
                                                     color = tokens.textSecondary,
                                                     maxLines = 1,
-                                                    softWrap = false
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                                 Text(
-                                                    text = "移入完成",
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = tokens.semanticGreen,
-                                                    maxLines = 1,
-                                                    softWrap = false
+                                                    text = "拖回右侧即取消",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = tokens.textMuted,
+                                                    maxLines = 1
                                                 )
+                                            }
+                                        }
+
+                                        // 右侧：与真实手势一致的竖向弧形 3 槽（点哪个槽直接改哪个）
+                                        val dirBadges = listOf("↗", "←", "↘")
+                                        Column(
+                                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                                            horizontalAlignment = Alignment.End
+                                        ) {
+                                            settings.leftSwipeWheelSlots.take(3).forEachIndexed { idx, action ->
+                                                val arcEndPad = if (idx == 1) 0.dp else 6.dp
+                                                Surface(
+                                                    modifier = Modifier
+                                                        .padding(end = arcEndPad)
+                                                        .bounceClick { pickingWheelSlotIndex = idx },
+                                                    shape = RoundedCornerShape(999.dp),
+                                                    color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.16f else 0.10f),
+                                                    border = BorderStroke(0.9.dp, tokens.accentBlue.copy(alpha = 0.52f)),
+                                                    tonalElevation = 0.dp
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(start = 10.dp, end = 6.dp, top = 5.dp, bottom = 5.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = dirBadges[idx],
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = tokens.accentBlue.copy(alpha = 0.78f),
+                                                            maxLines = 1
+                                                        )
+                                                        Text(
+                                                            text = action.shortWheelLabel,
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = tokens.accentBlue,
+                                                            maxLines = 1,
+                                                            softWrap = false
+                                                        )
+                                                        Icon(
+                                                            imageVector = Icons.Default.ArrowDropDown,
+                                                            contentDescription = "修改该槽位",
+                                                            tint = tokens.accentBlue.copy(alpha = 0.85f),
+                                                            modifier = Modifier.size(15.dp)
+                                                        )
+                                                    }
+                                                }
                                             }
                                         }
                                     }
 
-                                    // 左滑：轮盘总览或单动作自定义
+                                    Text(
+                                        text = "点击右侧任意槽位即可替换 · 「全部」页直滑默认排到今天",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.textMuted
+                                    )
+                                } else {
+                                    // 单动作模式：唯一清晰的左滑选择行
                                     Surface(
                                         modifier = Modifier
-                                            .weight(1f)
-                                            .fillMaxHeight()
-                                            .bounceClick {
-                                                if (settings.leftSwipeWheelEnabled) {
-                                                    pickingWheelSlotIndex = 1
-                                                } else {
-                                                    pickingTodayLeftSwipe = true
-                                                }
-                                            },
+                                            .fillMaxWidth()
+                                            .bounceClick { pickingTodayLeftSwipe = true },
                                         shape = RoundedCornerShape(12.dp),
-                                        color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.16f else 0.10f),
+                                        color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.14f else 0.09f),
                                         border = BorderStroke(0.9.dp, tokens.accentBlue.copy(alpha = 0.45f)),
                                         tonalElevation = 0.dp
                                     ) {
                                         Row(
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .padding(horizontal = 11.dp, vertical = 10.dp),
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
@@ -579,76 +645,48 @@ fun SettingsScreen(
                                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                                             ) {
                                                 Text(
-                                                    text = if (settings.leftSwipeWheelEnabled) "左滑 · 扇形轮盘" else "左滑 · 点此修改",
+                                                    text = "← 左滑触发动作（点此更换）",
                                                     style = MaterialTheme.typography.labelSmall,
-                                                    color = tokens.textSecondary,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    overflow = TextOverflow.Ellipsis
+                                                    color = tokens.textSecondary
                                                 )
                                                 Text(
-                                                    text = if (settings.leftSwipeWheelEnabled) "3 槽拇指投递" else settings.todayLeftSwipeAction.label,
+                                                    text = settings.todayLeftSwipeAction.label,
                                                     style = MaterialTheme.typography.labelMedium,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = tokens.accentBlue,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    overflow = TextOverflow.Ellipsis
+                                                    color = tokens.accentBlue
                                                 )
                                             }
-                                            Icon(Icons.Default.ArrowDropDown, null, tint = tokens.accentBlue, modifier = Modifier.size(18.dp))
-                                        }
-                                    }
-                                }
-
-                                // 轮盘模式下的 3 个可自定义槽位（上弧 / 正左 / 下弧）
-                                if (settings.leftSwipeWheelEnabled) {
-                                    val slotTitles = listOf("上弧微扫", "正左直滑", "下弧微扫")
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(7.dp)
-                                    ) {
-                                        settings.leftSwipeWheelSlots.take(3).forEachIndexed { idx, action ->
-                                            Surface(
-                                                modifier = Modifier
-                                                    .weight(1f)
-                                                    .bounceClick { pickingWheelSlotIndex = idx },
-                                                shape = RoundedCornerShape(11.dp),
-                                                color = tokens.surfaceCard,
-                                                border = BorderStroke(0.75.dp, tokens.accentBlue.copy(alpha = 0.35f)),
-                                                tonalElevation = 0.dp
-                                            ) {
-                                                Column(
-                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
-                                                    horizontalAlignment = Alignment.CenterHorizontally,
-                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
-                                                ) {
-                                                    Text(
-                                                        text = slotTitles[idx],
-                                                        style = MaterialTheme.typography.labelSmall,
-                                                        color = tokens.textMuted,
-                                                        maxLines = 1,
-                                                        softWrap = false
-                                                    )
-                                                    Text(
-                                                        text = action.shortWheelLabel,
-                                                        style = MaterialTheme.typography.labelMedium,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = tokens.accentBlue,
-                                                        maxLines = 1,
-                                                        softWrap = false
-                                                    )
-                                                }
-                                            }
+                                            Icon(Icons.Default.ArrowDropDown, null, tint = tokens.accentBlue, modifier = Modifier.size(20.dp))
                                         }
                                     }
                                     Text(
-                                        text = "右拇指左滑卡片即弹出弧形 3 槽，上下轻扫投递松手生效，拉回右侧取消。",
+                                        text = "「今日」页按上方设定执行 · 「全部」页左滑固定排到今天",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = tokens.textMuted
                                     )
                                 }
                             }
+                        }
+
+                        // ==================== ② 展开卡片后的快捷按钮 ====================
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "② 展开卡片后的快捷按钮",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.textPrimary
+                            )
+                            Text(
+                                text = "点虚线按钮可替换",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textMuted
+                            )
                         }
 
                         // 所见即所得实时预览票据卡
