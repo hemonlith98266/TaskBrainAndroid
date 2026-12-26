@@ -281,6 +281,9 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     private val _modelProbeMessage = MutableStateFlow<String?>(null)
     val modelProbeMessage: StateFlow<String?> = _modelProbeMessage.asStateFlow()
 
+    private val _draftFetchedModels = MutableStateFlow<List<String>>(emptyList())
+    val draftFetchedModels: StateFlow<List<String>> = _draftFetchedModels.asStateFlow()
+
     private val _showLowBalanceDialog = MutableStateFlow(false)
     val showLowBalanceDialog: StateFlow<Boolean> = _showLowBalanceDialog.asStateFlow()
 
@@ -1793,33 +1796,62 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    /** 探测官网 / 账号可用模型动态（对比已知模型找出新增项供用户选择） */
-    fun probeOfficialModels(manual: Boolean = false) {
+    fun clearDraftFetchedModels() {
+        _draftFetchedModels.value = emptyList()
+        _modelProbeMessage.value = null
+    }
+
+    /** 拉取当前草稿或已保存配置对应的可用模型列表（OpenAI 兼容 GET /models） */
+    fun probeOfficialModels(
+        manual: Boolean = false,
+        draftBaseUrl: String? = null,
+        draftApiKey: String? = null
+    ) {
         if (_isProbingModels.value) return
         viewModelScope.launch {
             _isProbingModels.value = true
             try {
                 val cur = settingsRepo.getCurrentSettings()
+                val targetBaseUrl = (draftBaseUrl ?: cur.baseUrl).trim()
+                val targetApiKey = (draftApiKey ?: cur.apiKey).trim()
+                if (targetBaseUrl.isBlank()) {
+                    val msg = "请先填写 Base URL"
+                    _modelProbeMessage.value = msg
+                    if (manual) emitToast(msg)
+                    return@launch
+                }
+                if (targetApiKey.isBlank()) {
+                    val msg = "请先填写 API Key 再拉取可用模型"
+                    _modelProbeMessage.value = msg
+                    if (manual) emitToast(msg)
+                    return@launch
+                }
+                val probeSettings = cur.copy(baseUrl = targetBaseUrl, apiKey = targetApiKey)
+                val isSameAsSaved = targetBaseUrl == cur.baseUrl.trim() && targetApiKey == cur.apiKey.trim()
                 val knownSet = (cur.providerPreset.suggestedModels + cur.discoveredModels).toSet()
-                aiClient.probeAvailableModels(cur).fold(
+                aiClient.probeAvailableModels(probeSettings).fold(
                     onSuccess = { models ->
-                        val newOnes = models.filter { it !in knownSet }
-                        settingsRepo.saveModelProbeResult(
-                            discovered = models,
-                            newModels = newOnes,
-                            probedAtMillis = System.currentTimeMillis(),
-                            versionCode = com.hemon.taskbrain.BuildConfig.VERSION_CODE
-                        )
-                        val msg = if (newOnes.isNotEmpty()) {
-                            "探测到 ${models.size} 个模型，发现 ${newOnes.size} 个新模型"
-                        } else {
-                            "已探测官网动态（共 ${models.size} 个可用模型，暂无新增）"
+                        _draftFetchedModels.value = models
+                        val newOnes = if (isSameAsSaved) models.filter { it !in knownSet } else emptyList()
+                        if (isSameAsSaved) {
+                            settingsRepo.saveModelProbeResult(
+                                discovered = models,
+                                newModels = newOnes,
+                                probedAtMillis = System.currentTimeMillis(),
+                                versionCode = com.hemon.taskbrain.BuildConfig.VERSION_CODE
+                            )
+                        }
+                        val msg = when {
+                            models.isEmpty() -> "接口未返回可用模型，请手动输入模型名称"
+                            manual -> "已拉取 ${models.size} 个可用模型，可点选或手动修改"
+                            newOnes.isNotEmpty() -> "探测到 ${models.size} 个模型，发现 ${newOnes.size} 个新模型"
+                            else -> "已探测官网动态（共 ${models.size} 个可用模型，暂无新增）"
                         }
                         _modelProbeMessage.value = msg
                         if (manual) emitToast(msg)
                     },
                     onFailure = { err ->
-                        val msg = "探测模型失败：${err.message ?: "请检查网络或 Base URL"}"
+                        val msg = "拉取模型失败：${err.message ?: "请检查 API Key 或 Base URL"}"
                         _modelProbeMessage.value = msg
                         if (manual) emitToast(msg)
                     }

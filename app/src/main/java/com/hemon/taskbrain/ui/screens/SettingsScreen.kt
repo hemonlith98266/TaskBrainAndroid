@@ -179,10 +179,12 @@ fun SettingsScreen(
     balanceStatusMessage: String? = null,
     isProbingModels: Boolean = false,
     modelProbeMessage: String? = null,
+    draftFetchedModels: List<String> = emptyList(),
     onCheckApiBalance: () -> Unit = {},
     onUpdateLowBalanceAlertEnabled: (Boolean) -> Unit = {},
     onUpdateLowBalanceThreshold: (Double) -> Unit = {},
-    onProbeOfficialModels: () -> Unit = {},
+    onProbeOfficialModels: (String, String) -> Unit = { _, _ -> },
+    onClearDraftFetchedModels: () -> Unit = {},
     onUpdateModelProbeIntervalHours: (Int) -> Unit = {},
     onApplyDiscoveredModel: (String) -> Unit = {},
     onDismissPendingNewModels: () -> Unit = {}
@@ -196,7 +198,6 @@ fun SettingsScreen(
     var baseUrl by remember(settings.activeAiProfileId, settings.providerId, settings.baseUrl) { mutableStateOf(settings.baseUrl) }
     var model by remember(settings.activeAiProfileId, settings.providerId, settings.model) { mutableStateOf(settings.model) }
     var apiKey by remember(settings.activeAiProfileId, settings.apiKey) { mutableStateOf(settings.apiKey) }
-    var showApiKey by remember { mutableStateOf(false) }
     var githubTokenInput by remember(settings.githubToken) { mutableStateOf(settings.githubToken) }
     var customNagExpanded by remember { mutableStateOf(false) }
     var customNagInput by remember(settings.nagIntervalMinutes) { mutableStateOf(settings.nagIntervalMinutes.toString()) }
@@ -213,10 +214,10 @@ fun SettingsScreen(
     var isCreatingNewProfile by remember { mutableStateOf(false) }
     var showAdvancedAiOptions by remember { mutableStateOf(false) }
 
-    // 每次重新打开 AI 抽屉或切换已保存方案时，以已落盘配置为准同步草稿并重置密钥明文状态
+    // 每次重新打开 AI 抽屉或切换已保存方案时，以已落盘配置为准同步草稿
     LaunchedEffect(showAiConfigDrawer, settings.activeAiProfileId) {
         if (!showAiConfigDrawer) {
-            showApiKey = false
+            onClearDraftFetchedModels()
         } else if (!isCreatingNewProfile) {
             draftProviderId = settings.providerId
             baseUrl = settings.baseUrl
@@ -1999,9 +2000,9 @@ fun SettingsScreen(
             val draftPreset = remember(draftProviderId) { AiProviderPreset.fromId(draftProviderId) }
             val showBaseUrlPrimary = draftPreset == AiProviderPreset.CUSTOM ||
                 (baseUrl.isNotBlank() && baseUrl.trim() != draftPreset.baseUrl)
-            val allModelOptions = remember(draftPreset, draftProviderId, settings.providerId, settings.discoveredModels) {
+            val allModelOptions = remember(draftPreset, draftProviderId, settings.providerId, settings.discoveredModels, draftFetchedModels) {
                 val discovered = if (draftProviderId == settings.providerId) settings.discoveredModels else emptyList()
-                (discovered + draftPreset.suggestedModels).distinct()
+                (draftFetchedModels + discovered + draftPreset.suggestedModels).distinct()
             }
             var modelMenuExpanded by remember { mutableStateOf(false) }
 
@@ -2035,6 +2036,7 @@ fun SettingsScreen(
                                     isCreatingNewProfile = true
                                     profileNameInput = ""
                                     apiKey = ""
+                                    onClearDraftFetchedModels()
                                     if (draftPreset != AiProviderPreset.CUSTOM) {
                                         baseUrl = draftPreset.baseUrl
                                         model = draftPreset.defaultModel
@@ -2115,6 +2117,7 @@ fun SettingsScreen(
                                     val prevAutoName = "${shortPresetTitle(prevPreset)} · $prevModel"
                                     val prevShortAuto = "${prevPreset.displayName.substringBefore(" /")} · $prevModel"
                                     draftProviderId = preset.id
+                                    onClearDraftFetchedModels()
                                     if (preset != AiProviderPreset.CUSTOM) {
                                         baseUrl = preset.baseUrl
                                         model = preset.defaultModel
@@ -2164,64 +2167,162 @@ fun SettingsScreen(
                     )
                 }
 
-                // 模型名称 + 推荐/已探测模型下拉
-                Box(modifier = Modifier.fillMaxWidth()) {
-                    ObsidianTextField(
-                        value = model,
-                        onValueChange = { model = it },
-                        label = "模型名称",
-                        keyboardOptions = KeyboardOptions(
-                            keyboardType = KeyboardType.Ascii,
-                            autoCorrectEnabled = false,
-                            imeAction = ImeAction.Next
-                        ),
-                        trailingIcon = {
-                            if (allModelOptions.isNotEmpty()) {
-                                IconButton(onClick = { modelMenuExpanded = true }) {
-                                    Icon(
-                                        imageVector = Icons.Default.ArrowDropDown,
-                                        contentDescription = "选择模型",
-                                        tint = tokens.textSecondary
-                                    )
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    DropdownMenu(
-                        expanded = modelMenuExpanded,
-                        onDismissRequest = { modelMenuExpanded = false }
-                    ) {
-                        allModelOptions.forEach { option ->
-                            val isNew = option in settings.pendingNewModels
-                            DropdownMenuItem(
-                                text = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Text(option, style = MaterialTheme.typography.bodySmall)
-                                        if (isNew) {
-                                            Text(
-                                                "NEW",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = tokens.accentBlue,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        }
+                // API Key（普通文本输入，不启用密码模式，完整保留输入法剪贴板与快捷功能）
+                ObsidianTextField(
+                    value = apiKey,
+                    onValueChange = { apiKey = it },
+                    label = "API Key",
+                    visualTransformation = VisualTransformation.None,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Text,
+                        autoCorrectEnabled = false,
+                        imeAction = ImeAction.Next
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                // 模型名称（支持手动输入/修改 + 一键拉取当前 API 可用模型列表 + 下拉/点选）
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Box(modifier = Modifier.weight(1f)) {
+                        ObsidianTextField(
+                            value = model,
+                            onValueChange = { model = it },
+                            label = "模型名称（可点选或手动修改）",
+                            keyboardOptions = KeyboardOptions(
+                                keyboardType = KeyboardType.Text,
+                                autoCorrectEnabled = false,
+                                imeAction = ImeAction.Done
+                            ),
+                            trailingIcon = {
+                                if (allModelOptions.isNotEmpty()) {
+                                    IconButton(onClick = { modelMenuExpanded = true }) {
+                                        Icon(
+                                            imageVector = Icons.Default.ArrowDropDown,
+                                            contentDescription = "选择模型",
+                                            tint = tokens.textSecondary
+                                        )
                                     }
-                                },
-                                onClick = {
-                                    model = option
-                                    modelMenuExpanded = false
                                 }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        DropdownMenu(
+                            expanded = modelMenuExpanded,
+                            onDismissRequest = { modelMenuExpanded = false }
+                        ) {
+                            allModelOptions.forEach { option ->
+                                val isNew = option in settings.pendingNewModels
+                                DropdownMenuItem(
+                                    text = {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            Text(option, style = MaterialTheme.typography.bodySmall)
+                                            if (isNew) {
+                                                Text(
+                                                    "NEW",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = tokens.accentBlue,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                        }
+                                    },
+                                    onClick = {
+                                        model = option
+                                        modelMenuExpanded = false
+                                    }
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        modifier = Modifier.bounceClick(enabled = !isProbingModels) {
+                            onProbeOfficialModels(baseUrl, apiKey)
+                        },
+                        shape = RoundedCornerShape(14.dp),
+                        color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.18f else 0.12f),
+                        border = BorderStroke(0.75.dp, tokens.accentBlue.copy(alpha = 0.45f)),
+                        tonalElevation = 0.dp
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            if (isProbingModels) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(13.dp),
+                                    strokeWidth = 1.8.dp,
+                                    color = tokens.accentBlue
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.Refresh,
+                                    contentDescription = "拉取模型",
+                                    tint = tokens.accentBlue,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            Text(
+                                text = if (isProbingModels) "拉取中" else "拉取模型",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.accentBlue,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
                 }
 
-                // 仅在真正发现官网新模型时才露出一行紧凑提示
-                if (draftProviderId == settings.providerId && settings.pendingNewModels.isNotEmpty()) {
+                // 拉取到可用模型后直接展示可点选列表，点选后仍可在上方输入框手动微调
+                if (draftFetchedModels.isNotEmpty()) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(draftFetchedModels, key = { it }) { fetchedModel ->
+                            val selected = model.trim() == fetchedModel
+                            Surface(
+                                modifier = Modifier.bounceClick { model = fetchedModel },
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (selected) {
+                                    tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.24f else 0.14f)
+                                } else tokens.surfaceSubtle,
+                                border = BorderStroke(
+                                    if (selected) 0.9.dp else 0.6.dp,
+                                    if (selected) tokens.accentBlue else tokens.rimBorder
+                                ),
+                                tonalElevation = 0.dp
+                            ) {
+                                Text(
+                                    text = fetchedModel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) tokens.accentBlue else tokens.textPrimary,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (!modelProbeMessage.isNullOrBlank()) {
+                    Text(
+                        text = modelProbeMessage,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.textSecondary
+                    )
+                }
+
+                // 仅在真正发现官网新模型且当前未手动拉取草稿列表时展示紧凑提示
+                if (draftFetchedModels.isEmpty() && draftProviderId == settings.providerId && settings.pendingNewModels.isNotEmpty()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -2263,28 +2364,6 @@ fun SettingsScreen(
                         )
                     }
                 }
-
-                ObsidianTextField(
-                    value = apiKey,
-                    onValueChange = { apiKey = it },
-                    label = "API Key",
-                    visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Password,
-                        autoCorrectEnabled = false,
-                        imeAction = ImeAction.Done
-                    ),
-                    trailingIcon = {
-                        IconButton(onClick = { showApiKey = !showApiKey }) {
-                            Icon(
-                                if (showApiKey) Icons.Default.VisibilityOff else Icons.Default.Visibility,
-                                "显示/隐藏 Key",
-                                tint = tokens.textSecondary
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
 
                 // 精简双按钮：测试连接 + 保存并生效（消除 4 按钮心智负担）
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
@@ -2547,45 +2626,13 @@ fun SettingsScreen(
                             }
                         }
 
-                        // 官网模型探测
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "官网模型探测",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = tokens.textPrimary
-                                )
-                                modelProbeMessage?.let {
-                                    Text(it, style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
-                                }
-                            }
-                            Surface(
-                                modifier = Modifier.bounceClick(enabled = !isProbingModels, onClick = onProbeOfficialModels),
-                                shape = RoundedCornerShape(999.dp),
-                                color = tokens.surfaceCardElevated,
-                                border = BorderStroke(0.6.dp, tokens.rimBorderStrong),
-                                tonalElevation = 0.dp
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    if (isProbingModels) {
-                                        CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.6.dp, color = tokens.accentBlue)
-                                    } else {
-                                        Icon(Icons.Default.AutoAwesome, null, tint = tokens.accentBlue, modifier = Modifier.size(13.dp))
-                                    }
-                                    Text("探测", style = MaterialTheme.typography.labelSmall, color = tokens.accentBlue, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
-                        }
-
+                        // 自动检查官网新模型频率
+                        Text(
+                            text = "后台自动检查新模型",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tokens.textPrimary
+                        )
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             items(listOf(0 to "关闭", 12 to "12h", 24 to "每天", 72 to "3天", 168 to "每周")) { (hours, label) ->
                                 val active = settings.modelProbeIntervalHours == hours

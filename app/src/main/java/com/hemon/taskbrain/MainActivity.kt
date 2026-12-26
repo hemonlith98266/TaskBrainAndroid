@@ -580,6 +580,7 @@ class MainActivity : ComponentActivity() {
         val balanceStatusMessage by viewModel.balanceStatusMessage.collectAsState()
         val isProbingModels by viewModel.isProbingModels.collectAsState()
         val modelProbeMessage by viewModel.modelProbeMessage.collectAsState()
+        val draftFetchedModels by viewModel.draftFetchedModels.collectAsState()
 
         SettingsScreen(
             settings = settings,
@@ -621,10 +622,18 @@ class MainActivity : ComponentActivity() {
             balanceStatusMessage = balanceStatusMessage,
             isProbingModels = isProbingModels,
             modelProbeMessage = modelProbeMessage,
+            draftFetchedModels = draftFetchedModels,
             onCheckApiBalance = { viewModel.checkApiBalance(manual = true) },
             onUpdateLowBalanceAlertEnabled = viewModel::updateLowBalanceAlertEnabled,
             onUpdateLowBalanceThreshold = viewModel::updateLowBalanceThreshold,
-            onProbeOfficialModels = { viewModel.probeOfficialModels(manual = true) },
+            onProbeOfficialModels = { baseUrl, apiKey ->
+                viewModel.probeOfficialModels(
+                    manual = true,
+                    draftBaseUrl = baseUrl,
+                    draftApiKey = apiKey
+                )
+            },
+            onClearDraftFetchedModels = viewModel::clearDraftFetchedModels,
             onUpdateModelProbeIntervalHours = viewModel::updateModelProbeIntervalHours,
             onApplyDiscoveredModel = viewModel::applyDiscoveredModel,
             onDismissPendingNewModels = viewModel::dismissPendingNewModels
