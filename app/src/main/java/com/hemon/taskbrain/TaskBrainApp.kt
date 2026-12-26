@@ -7,17 +7,11 @@ import com.hemon.taskbrain.data.repository.TaskRepository
 import com.hemon.taskbrain.data.settings.SettingsRepository
 import com.hemon.taskbrain.reminder.NotificationHelper
 import com.hemon.taskbrain.reminder.ReminderScheduler
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.launch
 
 /**
  * TaskBrain 应用程序入口，集中持有本地单机依赖图
  */
 class TaskBrainApp : Application() {
-
-    private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     lateinit var database: TaskDatabase
         private set
@@ -51,13 +45,7 @@ class TaskBrainApp : Application() {
         )
         aiClient = AiClient()
 
-        // 启动时仅同步注册静默反馈渠道，再异步按用户实际音效注册提醒渠道，避免反复重建未使用的默认音效渠道
-        notificationHelper.ensureInfoChannel()
-        appScope.launch {
-            runCatching {
-                val saved = settingsRepository.getCurrentSettings()
-                notificationHelper.ensureChannels(saved.reminderSoundMode)
-            }
-        }
+        // 启动时同步注册唯一高优提醒渠道并清理历史分铃声冗余渠道
+        notificationHelper.ensureChannels()
     }
 }

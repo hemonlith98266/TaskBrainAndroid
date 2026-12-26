@@ -8,52 +8,30 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.media.AudioAttributes
-import android.media.MediaPlayer
-import android.media.Ringtone
 import android.media.RingtoneManager
-import android.net.Uri
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.os.PowerManager
-import android.os.VibrationEffect
-import android.os.Vibrator
-import android.os.VibratorManager
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.hemon.taskbrain.MainActivity
 import com.hemon.taskbrain.R
 import com.hemon.taskbrain.data.local.TaskEntity
-import com.hemon.taskbrain.data.settings.ReminderSoundMode
 import com.hemon.taskbrain.util.TimeUtils
 
 /**
- * 三通知渠道与死磕提醒通知构建器
- * - channel_urgent（权重 >= 90）：强震动波形 + 系统闹钟铃声
- * - channel_normal（权重 < 90）：常规高优横幅 + 默认提示音
- * - channel_info（IMPORTANCE_LOW）：无声无震动，仅用于周期任务完成后的 4 秒撤销反馈
+ * 统一单渠道任务提醒通知构建器
+ * - 全应用仅维护唯一高优先级提醒通道 `channel_task_reminder`（系统默认提示音 + 震动 + 锁屏可见），
+ *   彻底避免多铃声派生 20+ 冗余渠道，也防止国产 ROM 把普通提醒静默折叠进「更多资讯内容」
+ * - 首次初始化自动清除所有历史分铃声/旧版通知渠道
  */
 class NotificationHelper(private val context: Context) {
 
-    private var previewPlayer: MediaPlayer? = null
-    private var previewRingtone: Ringtone? = null
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private val autoStopPreviewRunnable = Runnable { stopPreview() }
-
     @Volatile
-    private var legacyChannelsCleaned = false
+    private var channelsInitialized = false
 
     companion object {
-        private const val LEGACY_CHANNEL_URGENT = "channel_urgent"
-        private const val LEGACY_CHANNEL_NORMAL = "channel_normal"
-        private const val LEGACY_CHANNEL_URGENT_DD = "channel_urgent_dingdong"
-        private const val LEGACY_CHANNEL_NORMAL_DD = "channel_normal_dingdong"
-
-        const val CHANNEL_INFO = "channel_info"
-
-        fun urgentChannelId(mode: ReminderSoundMode): String = "channel_urgent_${mode.id}"
-        fun normalChannelId(mode: ReminderSoundMode): String = "channel_normal_${mode.id}"
+        const val CHANNEL_REMINDER = "channel_task_reminder"
 
         const val EXTRA_TASK_ID = "extra_task_id"
         const val EXTRA_ACTION_TYPE = "extra_action_type"
@@ -67,173 +45,44 @@ class NotificationHelper(private val context: Context) {
         const val ACTION_UNDO_DONE = "com.hemon.taskbrain.ACTION_UNDO_DONE"
     }
 
-    /** 仅注册无声操作反馈渠道（不触发任何默认音效渠道创建） */
-    fun ensureInfoChannel() {
-        val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
-        val infoChannel = NotificationChannel(
-            CHANNEL_INFO,
-            context.getString(R.string.channel_info_name),
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description = context.getString(R.string.channel_info_desc)
-            enableVibration(false)
-            setSound(null, null)
-        }
-        manager.createNotificationChannel(infoChannel)
-    }
-
-    /** 初始化指定音效模式对应的通知渠道（Android 8+ 按音效独立建渠道确保切换立即生效） */
-    fun ensureChannels(soundMode: ReminderSoundMode = ReminderSoundMode.MARIMBA) {
+    /** 注册唯一高优先级提醒渠道，并一次性清理全部历史旧版/分铃声渠道 */
+    fun ensureChannels() {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
-        // 旧版渠道清理每进程仅执行一次，避免每次通知都发 4 次无效 IPC
-        if (!legacyChannelsCleaned) {
-            legacyChannelsCleaned = true
-            manager.deleteNotificationChannel(LEGACY_CHANNEL_URGENT)
-            manager.deleteNotificationChannel(LEGACY_CHANNEL_NORMAL)
-            manager.deleteNotificationChannel(LEGACY_CHANNEL_URGENT_DD)
-            manager.deleteNotificationChannel(LEGACY_CHANNEL_NORMAL_DD)
+        if (!channelsInitialized) {
+            channelsInitialized = true
+            runCatching {
+                manager.notificationChannels.forEach { existing ->
+                    if (existing.id != CHANNEL_REMINDER) {
+                        manager.deleteNotificationChannel(existing.id)
+                    }
+                }
+            }
         }
 
-        val urgentSound = soundUriFor(soundMode, isUrgent = true)
-        val urgentAudioAttrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_ALARM)
+        val defaultSound = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
+        val audioAttrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
             .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
             .build()
 
-        val urgentChannel = NotificationChannel(
-            urgentChannelId(soundMode),
-            "${context.getString(R.string.channel_urgent_name)}（${soundMode.label}）",
+        val reminderChannel = NotificationChannel(
+            CHANNEL_REMINDER,
+            context.getString(R.string.channel_reminder_name),
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = context.getString(R.string.channel_urgent_desc)
+            description = context.getString(R.string.channel_reminder_desc)
             enableVibration(true)
-            vibrationPattern = longArrayOf(0L, 450L, 180L, 450L, 180L, 600L)
-            if (urgentSound != null) {
-                setSound(urgentSound, urgentAudioAttrs)
-            } else {
-                setSound(null, null)
+            vibrationPattern = longArrayOf(0L, 320L, 160L, 320L)
+            enableLights(true)
+            if (defaultSound != null) {
+                setSound(defaultSound, audioAttrs)
             }
             lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
             setBypassDnd(true)
         }
 
-        val normalSound = soundUriFor(soundMode, isUrgent = false)
-        val normalAudioAttrs = AudioAttributes.Builder()
-            .setUsage(AudioAttributes.USAGE_NOTIFICATION)
-            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-            .build()
-
-        val normalChannel = NotificationChannel(
-            normalChannelId(soundMode),
-            "${context.getString(R.string.channel_normal_name)}（${soundMode.label}）",
-            NotificationManager.IMPORTANCE_HIGH
-        ).apply {
-            description = context.getString(R.string.channel_normal_desc)
-            enableVibration(true)
-            vibrationPattern = longArrayOf(0L, 280L, 140L, 280L)
-            if (normalSound != null) {
-                setSound(normalSound, normalAudioAttrs)
-            } else {
-                setSound(null, null)
-            }
-            lockscreenVisibility = NotificationCompat.VISIBILITY_PUBLIC
-        }
-
-        manager.createNotificationChannel(urgentChannel)
-        manager.createNotificationChannel(normalChannel)
-        ensureInfoChannel()
-    }
-
-    /** 设置页试听当前选中的提醒音效（强引用防 GC + AssetFileDescriptor 直读 + 媒体通道确保清晰发声） */
-    fun previewSound(mode: ReminderSoundMode) {
-        stopPreview()
-        if (mode == ReminderSoundMode.VIBRATE_ONLY) {
-            runCatching {
-                val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    (context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager).defaultVibrator
-                } else {
-                    @Suppress("DEPRECATION")
-                    context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
-                }
-                vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0L, 220L, 110L, 220L), -1))
-            }
-            return
-        }
-
-        if (mode == ReminderSoundMode.SYSTEM) {
-            runCatching {
-                val uri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-                    ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                    ?: return
-                val ringtone = RingtoneManager.getRingtone(context, uri) ?: return
-                ringtone.audioAttributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_MEDIA)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-                previewRingtone = ringtone
-                ringtone.play()
-                // 防止部分 ROM 上系统闹钟铃声循环播放不止，4 秒后自动停止试听
-                mainHandler.postDelayed(autoStopPreviewRunnable, 4_000L)
-            }
-            return
-        }
-
-        val rawResId = when (mode) {
-            ReminderSoundMode.MARIMBA -> R.raw.dingdong_normal
-            ReminderSoundMode.CHIME -> R.raw.tone_chime
-            ReminderSoundMode.DROP -> R.raw.tone_drop
-            ReminderSoundMode.HARP -> R.raw.tone_harp
-            ReminderSoundMode.GLASS -> R.raw.tone_glass
-            ReminderSoundMode.PIANO -> R.raw.tone_piano
-            ReminderSoundMode.PULSE -> R.raw.tone_pulse
-            ReminderSoundMode.BAMBOO -> R.raw.tone_bamboo
-            ReminderSoundMode.TRIPLE_DING -> R.raw.tone_triple_ding
-            else -> return
-        }
-
-        runCatching {
-            val afd = context.resources.openRawResourceFd(rawResId) ?: return
-            val mp = MediaPlayer()
-            try {
-                mp.setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                )
-                mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
-                afd.close()
-                mp.setOnCompletionListener { player ->
-                    if (previewPlayer === player) previewPlayer = null
-                    runCatching { player.release() }
-                }
-                mp.setOnErrorListener { player, _, _ ->
-                    if (previewPlayer === player) previewPlayer = null
-                    runCatching { player.release() }
-                    true
-                }
-                mp.prepare()
-                previewPlayer = mp
-                mp.start()
-            } catch (t: Throwable) {
-                runCatching { afd.close() }
-                runCatching { mp.release() }
-            }
-        }
-    }
-
-    fun stopPreview() {
-        mainHandler.removeCallbacks(autoStopPreviewRunnable)
-        previewPlayer?.let { p ->
-            runCatching { if (p.isPlaying) p.stop() }
-            runCatching { p.release() }
-        }
-        previewPlayer = null
-        previewRingtone?.let { r ->
-            runCatching { if (r.isPlaying) r.stop() }
-        }
-        previewRingtone = null
+        manager.createNotificationChannel(reminderChannel)
     }
 
     /** 提醒到达时唤醒熄屏点亮屏幕（4 秒后自动释放，不额外耗电） */
@@ -253,26 +102,6 @@ class NotificationHelper(private val context: Context) {
         }
     }
 
-    private fun soundUriFor(mode: ReminderSoundMode, isUrgent: Boolean): Uri? {
-        return when (mode) {
-            ReminderSoundMode.MARIMBA -> Uri.parse(
-                "android.resource://${context.packageName}/${if (isUrgent) R.raw.dingdong_urgent else R.raw.dingdong_normal}"
-            )
-            ReminderSoundMode.CHIME -> Uri.parse("android.resource://${context.packageName}/${R.raw.tone_chime}")
-            ReminderSoundMode.DROP -> Uri.parse("android.resource://${context.packageName}/${R.raw.tone_drop}")
-            ReminderSoundMode.HARP -> Uri.parse("android.resource://${context.packageName}/${R.raw.tone_harp}")
-            ReminderSoundMode.GLASS -> Uri.parse("android.resource://${context.packageName}/${R.raw.tone_glass}")
-            ReminderSoundMode.PIANO -> Uri.parse("android.resource://${context.packageName}/${R.raw.tone_piano}")
-            ReminderSoundMode.PULSE -> Uri.parse("android.resource://${context.packageName}/${R.raw.tone_pulse}")
-            ReminderSoundMode.BAMBOO -> Uri.parse("android.resource://${context.packageName}/${R.raw.tone_bamboo}")
-            ReminderSoundMode.TRIPLE_DING -> Uri.parse("android.resource://${context.packageName}/${R.raw.tone_triple_ding}")
-            ReminderSoundMode.SYSTEM -> RingtoneManager.getDefaultUri(
-                if (isUrgent) RingtoneManager.TYPE_ALARM else RingtoneManager.TYPE_NOTIFICATION
-            ) ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-            ReminderSoundMode.VIBRATE_ONLY -> null
-        }
-    }
-
     fun hasNotificationPermission(): Boolean {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ContextCompat.checkSelfPermission(
@@ -284,23 +113,16 @@ class NotificationHelper(private val context: Context) {
         }
     }
 
-    /** 弹出任务提醒通知，支持多音效/纯震动模式与来提醒自动亮屏；返回是否成功投递 */
+    /** 弹出任务提醒通知（统一高优主渠道 + 息屏亮屏）；返回是否成功投递 */
     fun showTaskNotification(
         task: TaskEntity,
         timezone: String,
-        isTempFocusCheckIn: Boolean = false,
-        soundMode: ReminderSoundMode = ReminderSoundMode.MARIMBA
+        isTempFocusCheckIn: Boolean = false
     ): Boolean {
         if (!hasNotificationPermission()) return false
-        ensureChannels(soundMode)
+        ensureChannels()
         wakeScreenForReminder()
 
-        val isUrgentPriority = task.weight >= 90 || isTempFocusCheckIn
-        val channelId = if (isUrgentPriority) {
-            urgentChannelId(soundMode)
-        } else {
-            normalChannelId(soundMode)
-        }
         val prefix = when {
             isTempFocusCheckIn -> "此刻 · "
             task.nagCount > 0 -> "⚠️第${task.nagCount}次催办 "
@@ -349,20 +171,14 @@ class NotificationHelper(private val context: Context) {
         val snooze1hPi = buildActionPendingIntent(task.id, ACTION_SNOOZE_1H, 2)
         val morningPi = buildActionPendingIntent(task.id, ACTION_SNOOZE_MORNING, 3)
 
-        val notification = NotificationCompat.Builder(context, channelId)
+        val notification = NotificationCompat.Builder(context, CHANNEL_REMINDER)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(0xFF4F7CFF.toInt())
             .setContentTitle(contentTitle)
             .setContentText(firstLine)
             .setStyle(NotificationCompat.BigTextStyle().bigText(bodyText))
-            .setPriority(
-                if (isUrgentPriority) NotificationCompat.PRIORITY_MAX
-                else NotificationCompat.PRIORITY_HIGH
-            )
-            .setCategory(
-                if (isUrgentPriority) NotificationCompat.CATEGORY_ALARM
-                else NotificationCompat.CATEGORY_REMINDER
-            )
+            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setAutoCancel(false)
             .setContentIntent(openPendingIntent)
@@ -378,7 +194,7 @@ class NotificationHelper(private val context: Context) {
     }
 
     /**
-     * 周期任务通知栏点击「已完成」后，通过无声 channel_info 展示 4 秒反馈通知并附「撤销」按钮
+     * 周期任务通知栏点击「已完成」后，在主渠道以静默模式展示 4 秒反馈并附「撤销」按钮（不再额外创建次级渠道）
      */
     fun showRecurringDoneFeedback(
         completedTaskId: Long,
@@ -387,12 +203,12 @@ class NotificationHelper(private val context: Context) {
         timezone: String
     ) {
         if (!hasNotificationPermission()) return
-        ensureInfoChannel()
+        ensureChannels()
 
         val nextText = TimeUtils.formatFriendly(nextRemindMillis, timezone)
         val undoPi = buildActionPendingIntent(completedTaskId, ACTION_UNDO_DONE, 4)
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_INFO)
+        val notification = NotificationCompat.Builder(context, CHANNEL_REMINDER)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(0xFF4F7CFF.toInt())
             .setContentTitle("已完成 · $taskTitle")
@@ -409,10 +225,10 @@ class NotificationHelper(private val context: Context) {
         }
     }
 
-    /** 弹出 5 秒后台提醒自测通知（用于验证锁屏/后台亮屏、横幅与提示音通道畅通） */
-    fun showTestReminderNotification(soundMode: ReminderSoundMode = ReminderSoundMode.MARIMBA) {
+    /** 弹出 5 秒后台提醒自测通知（用于验证锁屏/后台亮屏、横幅与提醒通道畅通） */
+    fun showTestReminderNotification() {
         if (!hasNotificationPermission()) return
-        ensureChannels(soundMode)
+        ensureChannels()
         wakeScreenForReminder()
 
         val openIntent = Intent(context, MainActivity::class.java).apply {
@@ -425,11 +241,11 @@ class NotificationHelper(private val context: Context) {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val notification = NotificationCompat.Builder(context, urgentChannelId(soundMode))
+        val notification = NotificationCompat.Builder(context, CHANNEL_REMINDER)
             .setSmallIcon(R.drawable.ic_notification)
             .setColor(0xFF4F7CFF.toInt())
             .setContentTitle("后台提醒通道正常")
-            .setContentText("系统闹钟已准点穿透后台冻结（当前音效：${soundMode.label}）")
+            .setContentText("系统闹钟已准点穿透后台冻结并送达通知")
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_ALARM)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -453,14 +269,15 @@ class NotificationHelper(private val context: Context) {
             putExtra(EXTRA_TASK_ID, taskId)
             putExtra(EXTRA_ACTION_TYPE, action)
         }
-        val reqCode = ((taskId.toInt() and 0x0FFFFFFF) * 10) + slot
+        val requestCode = (((taskId % 100_000L).toInt() * 10) + slot).coerceAtLeast(1)
         return PendingIntent.getBroadcast(
             context,
-            reqCode,
+            requestCode,
             intent,
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
     }
 
-    private fun notificationIdFor(taskId: Long): Int = (taskId % Int.MAX_VALUE).toInt().coerceAtLeast(1)
+    private fun notificationIdFor(taskId: Long): Int =
+        (taskId % Int.MAX_VALUE).toInt().coerceAtLeast(1)
 }

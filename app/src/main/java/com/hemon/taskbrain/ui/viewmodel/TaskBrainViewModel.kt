@@ -18,9 +18,7 @@ import com.hemon.taskbrain.data.local.SubStepEntity
 import com.hemon.taskbrain.data.local.TaskEntity
 import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
-import com.hemon.taskbrain.data.settings.AiProviderPreset
 import com.hemon.taskbrain.data.settings.CardQuickAction
-import com.hemon.taskbrain.data.settings.ReminderSoundMode
 import com.hemon.taskbrain.data.settings.SettingsState
 import com.hemon.taskbrain.data.settings.TagCeramicPalette
 import com.hemon.taskbrain.data.settings.ThemeMode
@@ -1567,23 +1565,6 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    fun selectProviderPreset(preset: AiProviderPreset) {
-        viewModelScope.launch {
-            settingsRepo.selectProviderPreset(preset)
-            _apiPingResult.value = null
-            _balanceStatusMessage.value = null
-            _modelProbeMessage.value = null
-            _showLowBalanceDialog.value = false
-        }
-    }
-
-    fun saveApiConfig(baseUrl: String, model: String, apiKey: String) {
-        viewModelScope.launch {
-            settingsRepo.updateApiConfig(baseUrl, model, apiKey)
-            emitToast("API 配置已保存到手机本地")
-        }
-    }
-
     fun saveAiProfile(
         name: String,
         providerId: String,
@@ -1603,7 +1584,14 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                 disableThinking = disableThinking,
                 overwriteProfileId = overwriteProfileId
             )
-            emitToast(if (overwriteProfileId != null) "已更新配置方案：${saved.name}" else "已另存配置方案：${saved.name}")
+            _apiPingResult.value = null
+            _balanceStatusMessage.value = null
+            _modelProbeMessage.value = null
+            _showLowBalanceDialog.value = false
+            emitToast(if (overwriteProfileId != null) "已保存：${saved.name}" else "已保存新方案：${saved.name}")
+            if (saved.apiKey.isNotBlank() && saved.baseUrl.isNotBlank()) {
+                checkApiBalance(manual = false)
+            }
         }
     }
 
@@ -1727,26 +1715,6 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    /** 切换提醒音效模式并同步创建渠道 + 试听反馈 */
-    fun setReminderSoundMode(mode: ReminderSoundMode) {
-        viewModelScope.launch {
-            settingsRepo.setReminderSoundMode(mode)
-            app.notificationHelper.ensureChannels(mode)
-            app.notificationHelper.previewSound(mode)
-            emitToast("提醒音效已切换为：${mode.label}")
-        }
-    }
-
-    /** 试听当前提醒音效 */
-    fun previewReminderSound(mode: ReminderSoundMode) {
-        app.notificationHelper.previewSound(mode)
-    }
-
-    /** 停止当前正在播放的提醒音效试听（退出设置页时调用） */
-    fun stopReminderSoundPreview() {
-        app.notificationHelper.stopPreview()
-    }
-
     /** 预约 5 秒后后台测试闹钟（验证锁屏/切桌面后系统级闹钟穿透能力） */
     fun scheduleTestBackgroundReminder() {
         app.reminderScheduler.scheduleTestReminderIn5Seconds()
@@ -1759,12 +1727,19 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
             _isTestingApi.value = true
             _apiPingResult.value = null
             try {
-                settingsRepo.updateApiConfig(baseUrl, model, apiKey)
                 val current = settingsRepo.getCurrentSettings()
-                val ping = aiClient.testConnection(current)
+                val probeSettings = current.copy(
+                    baseUrl = baseUrl.trim(),
+                    model = model.trim(),
+                    apiKey = apiKey.trim()
+                )
+                val ping = aiClient.testConnection(probeSettings)
                 _apiPingResult.value = ping
-                // 测试连通性时顺便刷新余额与可用模型
-                if (ping.success) {
+                // 仅当测试的是当前已落盘配置时顺便刷新余额与可用模型，避免测试草稿污染当前方案
+                if (ping.success &&
+                    probeSettings.baseUrl == current.baseUrl &&
+                    probeSettings.apiKey == current.apiKey
+                ) {
                     checkApiBalance(manual = false)
                     probeOfficialModels(manual = false)
                 }
@@ -1892,7 +1867,20 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     fun applyDiscoveredModel(modelId: String) {
         viewModelScope.launch {
             val cur = settingsRepo.getCurrentSettings()
-            settingsRepo.updateApiConfig(cur.baseUrl, modelId, cur.apiKey)
+            val active = cur.savedAiProfiles.firstOrNull { it.id == cur.activeAiProfileId }
+            if (active != null) {
+                settingsRepo.saveAiProfile(
+                    name = active.name,
+                    providerId = cur.providerId,
+                    baseUrl = cur.baseUrl,
+                    model = modelId,
+                    apiKey = cur.apiKey,
+                    disableThinking = cur.disableThinking,
+                    overwriteProfileId = active.id
+                )
+            } else {
+                settingsRepo.updateApiConfig(cur.baseUrl, modelId, cur.apiKey)
+            }
             settingsRepo.clearPendingNewModels()
             emitToast("已切换模型为 $modelId")
         }

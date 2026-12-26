@@ -41,7 +41,7 @@ class ReminderReceiver : BroadcastReceiver() {
             try {
                 val settings = app.settingsRepository.getCurrentSettings()
                 if (isTestReminder) {
-                    app.notificationHelper.showTestReminderNotification(settings.reminderSoundMode)
+                    app.notificationHelper.showTestReminderNotification()
                     return@launch
                 }
 
@@ -57,8 +57,7 @@ class ReminderReceiver : BroadcastReceiver() {
                         app.notificationHelper.showTaskNotification(
                             task = task,
                             timezone = settings.timezone,
-                            isTempFocusCheckIn = true,
-                            soundMode = settings.reminderSoundMode
+                            isTempFocusCheckIn = true
                         )
                     }
                     val cleared = app.settingsRepository.getCurrentSettings()
@@ -94,8 +93,7 @@ class ReminderReceiver : BroadcastReceiver() {
                 val shown = app.notificationHelper.showTaskNotification(
                     task = task,
                     timezone = settings.timezone,
-                    isTempFocusCheckIn = false,
-                    soundMode = settings.reminderSoundMode
+                    isTempFocusCheckIn = false
                 )
                 if (!shown) {
                     // 无通知权限或系统拒绝发通知时，不再空转递增催办计数与反复拉起后台闹钟

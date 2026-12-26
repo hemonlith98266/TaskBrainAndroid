@@ -2,6 +2,7 @@ package com.hemon.taskbrain.ui.screens
 
 import android.app.DatePickerDialog
 import android.app.TimePickerDialog
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -48,14 +49,12 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Palette
-import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -113,7 +112,6 @@ import com.hemon.taskbrain.TaskBrainApp
 import com.hemon.taskbrain.ai.ApiPingResult
 import com.hemon.taskbrain.data.settings.AiProviderPreset
 import com.hemon.taskbrain.data.settings.CardQuickAction
-import com.hemon.taskbrain.data.settings.ReminderSoundMode
 import com.hemon.taskbrain.data.settings.SettingsState
 import com.hemon.taskbrain.data.settings.TagCeramicPalette
 import com.hemon.taskbrain.data.settings.ThemeMode
@@ -153,8 +151,6 @@ fun SettingsScreen(
     onSetTodayLeftSwipeAction: (TodayLeftSwipeAction) -> Unit = {},
     onSetLeftSwipeWheelEnabled: (Boolean) -> Unit = {},
     onUpdateLeftSwipeWheelSlot: (Int, TodayLeftSwipeAction) -> Unit = { _, _ -> },
-    onSelectPreset: (AiProviderPreset) -> Unit,
-    onSaveApiConfig: (String, String, String) -> Unit,
     onSaveAiProfile: (String, String, String, String, String, Boolean, String?) -> Unit = { _, _, _, _, _, _, _ -> },
     onSelectAiProfile: (String) -> Unit = {},
     onDeleteAiProfile: (String) -> Unit = {},
@@ -169,9 +165,6 @@ fun SettingsScreen(
     onUpdateWeekendQuietHoursWindow: (Int, Int) -> Unit,
     onAddCustomHoliday: (String) -> Unit,
     onRemoveCustomHoliday: (String) -> Unit,
-    onSetReminderSoundMode: (ReminderSoundMode) -> Unit,
-    onPreviewReminderSound: (ReminderSoundMode) -> Unit,
-    onStopSoundPreview: () -> Unit = {},
     onScheduleTestBackgroundReminder: () -> Unit = {},
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
@@ -199,6 +192,7 @@ fun SettingsScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val app = context.applicationContext as TaskBrainApp
 
+    var draftProviderId by remember(settings.activeAiProfileId, settings.providerId) { mutableStateOf(settings.providerId) }
     var baseUrl by remember(settings.activeAiProfileId, settings.providerId, settings.baseUrl) { mutableStateOf(settings.baseUrl) }
     var model by remember(settings.activeAiProfileId, settings.providerId, settings.model) { mutableStateOf(settings.model) }
     var apiKey by remember(settings.activeAiProfileId, settings.apiKey) { mutableStateOf(settings.apiKey) }
@@ -212,25 +206,21 @@ fun SettingsScreen(
     val activeProfile = remember(settings.savedAiProfiles, settings.activeAiProfileId) {
         settings.savedAiProfiles.firstOrNull { it.id == settings.activeAiProfileId }
     }
-    var profileNameInput by remember(activeProfile?.id, settings.providerId) {
-        mutableStateOf(
-            activeProfile?.name ?: "${shortPresetTitle(settings.providerPreset)} · ${settings.model.ifBlank { "默认" }}"
-        )
+    var profileNameInput by remember(activeProfile?.id) {
+        mutableStateOf(activeProfile?.name.orEmpty())
     }
     var showAiConfigDrawer by remember { mutableStateOf(false) }
-    var aiProfileDropdownExpanded by remember { mutableStateOf(false) }
-    var aiProviderDropdownExpanded by remember { mutableStateOf(false) }
-    var soundDropdownExpanded by remember { mutableStateOf(false) }
+    var isCreatingNewProfile by remember { mutableStateOf(false) }
+    var showAdvancedAiOptions by remember { mutableStateOf(false) }
 
-    // 每次重新打开 AI 抽屉时以已落盘配置为准重置草稿，避免残留上次未保存编辑
-    LaunchedEffect(showAiConfigDrawer) {
-        if (showAiConfigDrawer) {
+    // 每次重新打开 AI 抽屉或切换已保存方案时，以已落盘配置为准同步草稿
+    LaunchedEffect(showAiConfigDrawer, settings.activeAiProfileId) {
+        if (showAiConfigDrawer && !isCreatingNewProfile) {
+            draftProviderId = settings.providerId
             baseUrl = settings.baseUrl
             model = settings.model
             apiKey = settings.apiKey
-            profileNameInput = activeProfile?.name
-                ?: "${shortPresetTitle(settings.providerPreset)} · ${settings.model.ifBlank { "默认" }}"
-            aiProviderDropdownExpanded = false
+            profileNameInput = activeProfile?.name.orEmpty()
         }
     }
 
@@ -252,19 +242,12 @@ fun SettingsScreen(
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
-            onStopSoundPreview()
         }
     }
 
-    var hasNotifPerm by remember { mutableStateOf(false) }
-    var hasExactAlarmPerm by remember { mutableStateOf(false) }
-    var isIgnoringBattery by remember { mutableStateOf(false) }
-
-    LaunchedEffect(refreshTick) {
-        hasNotifPerm = app.notificationHelper.hasNotificationPermission()
-        hasExactAlarmPerm = app.reminderScheduler.canScheduleExactAlarms()
-        isIgnoringBattery = checkBatteryOptimizationIgnored(context)
-    }
+    val hasNotifPerm = remember(refreshTick) { app.notificationHelper.hasNotificationPermission() }
+    val hasExactAlarmPerm = remember(refreshTick) { app.reminderScheduler.canScheduleExactAlarms() }
+    val isIgnoringBattery = remember(refreshTick) { checkBatteryOptimizationIgnored(context) }
 
     val smartLabel = remember(settings.timezone, systemTimezoneId, refreshTick) {
         TimeUtils.computeSmartSnooze(settings.timezone).first
@@ -780,169 +763,95 @@ fun SettingsScreen(
                 }
                 }
 
-                // ==================== 分组 3：AI 模型配置（抽拉式 + 下拉多套配置切换） ====================
+                // ==================== 分组 3：AI 模型配置（极简外显 + 按需抽屉） ====================
                 item(key = "settings_ai") {
+                val hasKey = settings.apiKey.isNotBlank()
                 val balSummary = settings.lastKnownBalance?.let { " · 余额 ${"%.2f".format(Locale.US, it)}" } ?: ""
-                val newModelSummary = if (settings.pendingNewModels.isNotEmpty()) " · 发现新模型" else ""
+                val newModelSummary = if (settings.pendingNewModels.isNotEmpty()) " · 有新模型" else ""
                 val currentProfileLabel = activeProfile?.name
                     ?: "${shortPresetTitle(settings.providerPreset)} · ${settings.model.ifBlank { "未配置" }}"
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        CardGroupHeader(
-                            icon = Icons.Default.AutoAwesome,
-                            tint = tokens.accentBlue,
-                            title = "AI 模型配置",
-                            subtitle = "$currentProfileLabel$balSummary$newModelSummary"
-                        )
-
-                        // 下拉切换已保存的多套 AI 配置方案
-                        Surface(
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .bounceClick {
-                                    if (settings.savedAiProfiles.isNotEmpty()) {
-                                        aiProfileDropdownExpanded = !aiProfileDropdownExpanded
-                                    } else {
-                                        showAiConfigDrawer = true
-                                    }
+                                    isCreatingNewProfile = false
+                                    showAdvancedAiOptions = false
+                                    showAiConfigDrawer = true
                                 },
-                            shape = RoundedCornerShape(14.dp),
-                            color = tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.65f else 0.88f),
-                            border = BorderStroke(
-                                0.8.dp,
-                                if (aiProfileDropdownExpanded) tokens.accentBlue.copy(alpha = 0.55f) else tokens.rimBorderStrong
-                            ),
-                            tonalElevation = 0.dp
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Row(
-                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp),
+                                modifier = Modifier.weight(1f),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                ObsidianIconSquircle(
+                                    icon = Icons.Default.AutoAwesome,
+                                    tint = tokens.accentBlue,
+                                    size = 36.dp,
+                                    iconSize = 19.dp
+                                )
+                                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Text(
-                                        text = if (settings.savedAiProfiles.isEmpty()) "尚未保存配置方案（点击下方抽拉面板新建）" else currentProfileLabel,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = tokens.textPrimary,
-                                        maxLines = 1
+                                        text = "AI 模型配置",
+                                        style = MaterialTheme.typography.titleMedium,
+                                        color = tokens.textPrimary
                                     )
                                     Text(
-                                        text = if (settings.savedAiProfiles.isEmpty()) {
-                                            "可保存多套 API 方案，随时下拉一键切换"
-                                        } else {
-                                            "已保存 ${settings.savedAiProfiles.size} 套方案 · 点击下拉切换"
-                                        },
+                                        text = if (!hasKey) "未配置 API Key" else "$currentProfileLabel$balSummary$newModelSummary",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = tokens.textSecondary
+                                        color = if (!hasKey) tokens.semanticWarning else tokens.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                Icon(
-                                    imageVector = if (aiProfileDropdownExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                    contentDescription = "展开配置列表",
-                                    tint = tokens.accentBlue,
-                                    modifier = Modifier.size(20.dp)
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(999.dp),
+                                color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.18f else 0.11f),
+                                border = BorderStroke(0.75.dp, tokens.accentBlue.copy(alpha = 0.42f)),
+                                tonalElevation = 0.dp
+                            ) {
+                                Text(
+                                    text = if (!hasKey) "去配置" else "配置",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.accentBlue,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
                                 )
                             }
                         }
 
-                        // 原地平滑下拉列表：一键秒切多套已保存配置或删除
-                        AnimatedVisibility(
-                            visible = aiProfileDropdownExpanded && settings.savedAiProfiles.isNotEmpty(),
-                            enter = expandVertically(tween(200)) + fadeIn(tween(180)),
-                            exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
-                                settings.savedAiProfiles.forEach { profile ->
+                        // 仅在保存了多套方案（>=2）时才展示简洁的横向一键切换条
+                        if (settings.savedAiProfiles.size >= 2) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                                items(settings.savedAiProfiles, key = { it.id }) { profile ->
                                     val selected = profile.id == settings.activeAiProfileId
-                                    val presetTitle = shortPresetTitle(AiProviderPreset.fromId(profile.providerId))
                                     Surface(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .bounceClick {
-                                                onSelectAiProfile(profile.id)
-                                                aiProfileDropdownExpanded = false
-                                            },
-                                        shape = RoundedCornerShape(13.dp),
-                                        color = if (selected) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.20f else 0.12f) else tokens.surfaceCard,
+                                        modifier = Modifier.bounceClick { onSelectAiProfile(profile.id) },
+                                        shape = RoundedCornerShape(999.dp),
+                                        color = if (selected) {
+                                            tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.22f else 0.13f)
+                                        } else tokens.surfaceSubtle,
                                         border = BorderStroke(
-                                            if (selected) 1.dp else 0.65.dp,
+                                            0.75.dp,
                                             if (selected) tokens.accentBlue else tokens.rimBorder
                                         ),
                                         tonalElevation = 0.dp
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(start = 13.dp, end = 6.dp, top = 9.dp, bottom = 9.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                                Text(
-                                                    text = profile.name,
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                                                    color = if (selected) tokens.accentBlue else tokens.textPrimary,
-                                                    maxLines = 1
-                                                )
-                                                Text(
-                                                    text = "$presetTitle · ${profile.model.ifBlank { "默认模型" }}",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = tokens.textSecondary,
-                                                    maxLines = 1
-                                                )
-                                            }
-                                            if (selected) {
-                                                Icon(Icons.Default.Check, null, tint = tokens.accentBlue, modifier = Modifier.size(17.dp))
-                                            }
-                                            IconButton(
-                                                onClick = { onDeleteAiProfile(profile.id) },
-                                                modifier = Modifier.size(32.dp)
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.DeleteOutline,
-                                                    contentDescription = "删除配置方案",
-                                                    tint = tokens.textMuted,
-                                                    modifier = Modifier.size(16.dp)
-                                                )
-                                            }
-                                        }
+                                        Text(
+                                            text = profile.name,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) tokens.accentBlue else tokens.textSecondary,
+                                            maxLines = 1,
+                                            softWrap = false,
+                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
+                                        )
                                     }
-                                }
-                            }
-                        }
-
-                        // 底部双入口：拉出编辑抽屉 / 新建一套配置
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            Surface(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .bounceClick {
-                                        aiProfileDropdownExpanded = false
-                                        showAiConfigDrawer = true
-                                    },
-                                shape = RoundedCornerShape(999.dp),
-                                color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.20f else 0.12f),
-                                border = BorderStroke(0.8.dp, tokens.accentBlue.copy(alpha = 0.45f)),
-                                tonalElevation = 0.dp
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(vertical = 10.dp, horizontal = 12.dp),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Icon(Icons.Default.Tune, null, tint = tokens.accentBlue, modifier = Modifier.size(15.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(
-                                        text = "抽拉配置 / 多方案管理",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = tokens.accentBlue,
-                                        maxLines = 1,
-                                        softWrap = false
-                                    )
                                 }
                             }
                         }
@@ -955,133 +864,9 @@ fun SettingsScreen(
                 CollapsibleSettingsCard(
                     icon = Icons.Default.NotificationsActive,
                     tint = tokens.semanticWarning,
-                    title = "提醒与音效",
-                    subtitle = "${settings.reminderSoundMode.label} · 复催 ${settings.nagIntervalMinutes}m · 专注 ${settings.tempFocusDefaultMinutes}m"
+                    title = "提醒偏好",
+                    subtitle = "系统统一提示音 · 复催 ${settings.nagIntervalMinutes}m · 专注 ${settings.tempFocusDefaultMinutes}m"
                 ) {
-                        // 1. 提醒音效下拉选择器（支持展开试听与一键切换）
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("提醒音效（共 ${ReminderSoundMode.entries.size} 款）", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
-                            Row(
-                                modifier = Modifier
-                                    .bounceClick { onPreviewReminderSound(settings.reminderSoundMode) }
-                                    .clip(RoundedCornerShape(999.dp))
-                                    .background(tokens.accentBlue.copy(alpha = 0.14f))
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(Icons.Default.VolumeUp, null, tint = tokens.accentBlue, modifier = Modifier.size(13.dp))
-                                Text("试听当前", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = tokens.accentBlue)
-                            }
-                        }
-
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .bounceClick { soundDropdownExpanded = !soundDropdownExpanded },
-                            shape = RoundedCornerShape(14.dp),
-                            color = tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.65f else 0.88f),
-                            border = BorderStroke(
-                                0.8.dp,
-                                if (soundDropdownExpanded) tokens.accentBlue.copy(alpha = 0.55f) else tokens.rimBorderStrong
-                            ),
-                            tonalElevation = 0.dp
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = settings.reminderSoundMode.label,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = tokens.textPrimary
-                                    )
-                                    Text(
-                                        text = settings.reminderSoundMode.subtitle,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = tokens.textSecondary
-                                    )
-                                }
-                                Icon(
-                                    imageVector = if (soundDropdownExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                    contentDescription = "展开音效列表",
-                                    tint = tokens.accentBlue,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
-
-                        AnimatedVisibility(
-                            visible = soundDropdownExpanded,
-                            enter = expandVertically(tween(200)) + fadeIn(tween(180)),
-                            exit = shrinkVertically(tween(180)) + fadeOut(tween(140))
-                        ) {
-                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                ReminderSoundMode.entries.forEach { mode ->
-                                    val selected = settings.reminderSoundMode == mode
-                                    Surface(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .bounceClick {
-                                                onSetReminderSoundMode(mode)
-                                            },
-                                        shape = RoundedCornerShape(13.dp),
-                                        color = if (selected) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.20f else 0.12f) else tokens.surfaceCard,
-                                        border = BorderStroke(
-                                            if (selected) 1.dp else 0.65.dp,
-                                            if (selected) tokens.accentBlue else tokens.rimBorder
-                                        ),
-                                        tonalElevation = 0.dp
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(start = 13.dp, end = 8.dp, top = 9.dp, bottom = 9.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                                Text(
-                                                    text = mode.label,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                                                    color = if (selected) tokens.accentBlue else tokens.textPrimary
-                                                )
-                                                Text(
-                                                    text = mode.subtitle,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = tokens.textSecondary
-                                                )
-                                            }
-                                            if (selected) {
-                                                Icon(Icons.Default.Check, null, tint = tokens.accentBlue, modifier = Modifier.size(16.dp))
-                                            }
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(30.dp)
-                                                    .clip(CircleShape)
-                                                    .background(tokens.surfaceSubtle.copy(alpha = 0.8f))
-                                                    .bounceClick { onPreviewReminderSound(mode) },
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.VolumeUp,
-                                                    contentDescription = "试听 ${mode.label}",
-                                                    tint = if (selected) tokens.accentBlue else tokens.textSecondary,
-                                                    modifier = Modifier.size(15.dp)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
                         Text("未完成任务的重复提醒间隔", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
                         val isCustomNagActive = settings.nagIntervalMinutes !in listOf(15, 30, 60)
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
@@ -1494,24 +1279,62 @@ fun SettingsScreen(
                 }
                 }
 
-                // ==================== 分组 5：后台提醒权限检查（默认折叠） ====================
+                // ==================== 分组 5：后台提醒权限检查（权限不全时自动展开） ====================
                 item(key = "settings_permissions") {
                 val permOkCount = listOf(hasNotifPerm, hasExactAlarmPerm, isIgnoringBattery).count { it }
+                val oemBrand = remember { "${Build.MANUFACTURER} ${Build.BRAND}".lowercase(Locale.US) }
+                val isHonorOrHuawei = "honor" in oemBrand || "huawei" in oemBrand
+                val isXiaomi = "xiaomi" in oemBrand || "redmi" in oemBrand || "poco" in oemBrand
                 CollapsibleSettingsCard(
                     icon = Icons.Default.Shield,
                     tint = if (permOkCount == 3) tokens.semanticGreen else tokens.semanticWarning,
                     title = "后台提醒权限检查",
-                    subtitle = if (permOkCount == 3) "全部已开启 (3/3) · 锁屏准时响铃" else "已开启 $permOkCount/3 项 · 点此展开修复"
+                    subtitle = if (permOkCount == 3) "基础权限已全开 (3/3) · 含后台启动防杀引导" else "基础权限 $permOkCount/3 · 点此展开修复",
+                    initiallyExpanded = permOkCount < 3
                 ) {
-                        HealthCheckRow("通知权限（Android 13+）", "允许显示锁屏提醒与快捷操作按钮", hasNotifPerm) {
+                        HealthCheckRow("通知权限（含横幅与锁屏）", "统一走「叮咚任务提醒」单通道，确保横幅已开", hasNotifPerm) {
                             openNotificationSettings(context)
                         }
-                        HealthCheckRow("精准闹钟权限（Android 12+）", "确保到点准时唤醒提醒", hasExactAlarmPerm) {
+                        HealthCheckRow("精准闹钟权限（Android 12+）", "确保息屏与后台到点准时唤醒", hasExactAlarmPerm) {
                             openExactAlarmSettings(context)
                         }
-                        HealthCheckRow("关闭省电限制", "防止系统息屏后在后台清理应用", isIgnoringBattery) {
+                        HealthCheckRow("忽略系统电池优化", "将「叮咚记」设为「不允许优化」防休眠拦截", isIgnoringBattery) {
                             openBatteryOptimizationSettings(context)
                         }
+                        OemActionRow(
+                            title = if (isHonorOrHuawei) "应用启动管理 → 改为手动管理（必开）" else "后台自启动与后台活动（国产机必开）",
+                            subtitle = if (isHonorOrHuawei) {
+                                "关闭「自动管理」，全勾自启动 / 关联启动 / 后台活动"
+                            } else {
+                                "未放行后台活动时，划掉软件后系统会拦截闹钟唤醒"
+                            },
+                            actionText = "去设置"
+                        ) {
+                            openAutoStartSettings(context)
+                        }
+                        OemActionRow(
+                            title = if (isXiaomi) "应用省电策略 → 选「无限制」" else "应用信息与耗电详情",
+                            subtitle = if (isXiaomi) {
+                                "小米澎湃OS需单独将省电策略设为「无限制」"
+                            } else {
+                                "可在此核对耗电详情、启动管理与通知横幅设置"
+                            },
+                            actionText = "打开"
+                        ) {
+                            openOemPowerStrategySettings(context, isXiaomi)
+                        }
+                        Text(
+                            text = when {
+                                isHonorOrHuawei ->
+                                    "荣耀 MagicOS 防漏提醒 3 步：① 设置 → 应用 → 应用启动管理 → 关掉「自动管理」并全勾 3 项 ② 电池优化设为「不允许」③ 多任务卡片下拉加锁。"
+                                isXiaomi ->
+                                    "小米澎湃OS 防漏提醒 3 步：① 开启「自启动」② 省电策略选「无限制」③ 多任务界面长按卡片加锁。"
+                                else ->
+                                    "若不打开软件不提醒，请在系统设置中允许本应用自启动、后台活动与忽略电池优化，并在多任务界面加锁。"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary
+                        )
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -1529,7 +1352,7 @@ fun SettingsScreen(
                                 Icon(Icons.Default.NotificationsActive, null, tint = tokens.accentBlue, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
-                                    text = "5 秒后测试后台提醒（点完可立刻锁屏验证）",
+                                    text = "5 秒后测试后台提醒（点完可立刻划掉或锁屏验证）",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = tokens.accentBlue
@@ -2160,16 +1983,26 @@ fun SettingsScreen(
             }
         }
 
-        // AI 模型配置抽拉式底部抽屉（厂商下拉 + 模型下拉 + 多套配置方案保存/更新/切换）
+        // AI 模型配置抽屉：首屏仅呈现核心 4 项（服务商 / 模型 / Key / 测试与保存），低频项折叠进「更多选项」
         ObsidianInWindowBottomSheet(
             visible = showAiConfigDrawer,
             onDismiss = {
-                aiProviderDropdownExpanded = false
+                isCreatingNewProfile = false
+                showAdvancedAiOptions = false
                 showAiConfigDrawer = false
             },
             containerColor = tokens.surfaceCardElevated,
-            maxHeightFraction = 0.90f
+            maxHeightFraction = 0.88f
         ) { _ ->
+            val draftPreset = remember(draftProviderId) { AiProviderPreset.fromId(draftProviderId) }
+            val showBaseUrlPrimary = draftPreset == AiProviderPreset.CUSTOM ||
+                (baseUrl.isNotBlank() && baseUrl.trim() != draftPreset.baseUrl)
+            val allModelOptions = remember(draftPreset, draftProviderId, settings.providerId, settings.discoveredModels) {
+                val discovered = if (draftProviderId == settings.providerId) settings.discoveredModels else emptyList()
+                (discovered + draftPreset.suggestedModels).distinct()
+            }
+            var modelMenuExpanded by remember { mutableStateOf(false) }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2178,39 +2011,73 @@ fun SettingsScreen(
                     .padding(horizontal = 18.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                // 极简顶栏：标题 + 按需「+ 新建」+ 关闭
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column {
-                        Text(
-                            text = "AI 模型配置与多方案",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = tokens.textPrimary
-                        )
-                        Text(
-                            text = "可保存最多 12 套配置（纯本机存储），随时下拉切换",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = tokens.textSecondary
-                        )
-                    }
-                    IconButton(onClick = {
-                        aiProviderDropdownExpanded = false
-                        showAiConfigDrawer = false
-                    }) {
-                        Icon(Icons.Default.Close, "关闭", tint = tokens.textSecondary, modifier = Modifier.size(20.dp))
+                    Text(
+                        text = if (isCreatingNewProfile) "新建 AI 方案" else "AI 模型配置",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.textPrimary
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (!isCreatingNewProfile && settings.savedAiProfiles.isNotEmpty()) {
+                            Surface(
+                                modifier = Modifier.bounceClick {
+                                    isCreatingNewProfile = true
+                                    profileNameInput = ""
+                                    apiKey = ""
+                                    if (draftPreset != AiProviderPreset.CUSTOM) {
+                                        baseUrl = draftPreset.baseUrl
+                                        model = draftPreset.defaultModel
+                                    }
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                color = tokens.surfaceSubtle,
+                                border = BorderStroke(0.65.dp, tokens.rimBorderStrong),
+                                tonalElevation = 0.dp
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                ) {
+                                    Icon(Icons.Default.Add, null, tint = tokens.accentBlue, modifier = Modifier.size(14.dp))
+                                    Text(
+                                        text = "新建",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tokens.accentBlue
+                                    )
+                                }
+                            }
+                        }
+                        IconButton(onClick = {
+                            isCreatingNewProfile = false
+                            showAdvancedAiOptions = false
+                            showAiConfigDrawer = false
+                        }) {
+                            Icon(Icons.Default.Close, "关闭", tint = tokens.textSecondary, modifier = Modifier.size(20.dp))
+                        }
                     }
                 }
 
-                // 已保存方案横向快切条（抽屉内同样可一键切换或新建）
-                if (settings.savedAiProfiles.isNotEmpty()) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                // 仅存在 >= 2 套已保存方案时才展示顶部方案快切条，避免单方案重复显示
+                if (settings.savedAiProfiles.size >= 2) {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                         items(settings.savedAiProfiles, key = { it.id }) { profile ->
-                            val selected = profile.id == settings.activeAiProfileId
+                            val selected = !isCreatingNewProfile && profile.id == settings.activeAiProfileId
                             Surface(
-                                modifier = Modifier.bounceClick { onSelectAiProfile(profile.id) },
+                                modifier = Modifier.bounceClick {
+                                    isCreatingNewProfile = false
+                                    onSelectAiProfile(profile.id)
+                                },
                                 shape = RoundedCornerShape(999.dp),
                                 color = if (selected) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.24f else 0.14f) else tokens.surfaceSubtle,
                                 border = BorderStroke(0.8.dp, if (selected) tokens.accentBlue else tokens.rimBorder),
@@ -2223,135 +2090,83 @@ fun SettingsScreen(
                                     color = if (selected) tokens.accentBlue else tokens.textPrimary,
                                     maxLines = 1,
                                     softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
                                 )
                             }
                         }
                     }
                 }
 
-                // 方案名称
-                ObsidianTextField(
-                    value = profileNameInput,
-                    onValueChange = { profileNameInput = it },
-                    label = "配置方案名称（如：DeepSeek 日常 / 智谱识图）",
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                // AI 厂商下拉选择器
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("服务商预设（下拉选择）", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .bounceClick { aiProviderDropdownExpanded = !aiProviderDropdownExpanded },
-                        shape = RoundedCornerShape(14.dp),
-                        color = tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.72f else 0.90f),
-                        border = BorderStroke(
-                            0.8.dp,
-                            if (aiProviderDropdownExpanded) tokens.accentBlue.copy(alpha = 0.55f) else tokens.rimBorderStrong
-                        ),
-                        tonalElevation = 0.dp
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = shortPresetTitle(settings.providerPreset),
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = tokens.textPrimary
-                                )
-                                Text(
-                                    text = settings.providerPreset.defaultModel.ifBlank { "自由填写 OpenAI 兼容接口" },
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = tokens.textSecondary
-                                )
-                            }
-                            Icon(
-                                imageVector = if (aiProviderDropdownExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                contentDescription = "展开厂商列表",
-                                tint = tokens.accentBlue,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-
-                    AnimatedVisibility(
-                        visible = aiProviderDropdownExpanded,
-                        enter = expandVertically(tween(180)) + fadeIn(tween(150)),
-                        exit = shrinkVertically(tween(160)) + fadeOut(tween(120))
-                    ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            AiProviderPreset.entries.forEach { preset ->
-                                val selected = settings.providerId == preset.id
-                                Surface(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .bounceClick {
-                                            onSelectPreset(preset)
-                                            aiProviderDropdownExpanded = false
-                                        },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = if (selected) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.20f else 0.12f) else tokens.surfaceCard,
-                                    border = BorderStroke(if (selected) 1.dp else 0.65.dp, if (selected) tokens.accentBlue else tokens.rimBorder),
-                                    tonalElevation = 0.dp
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = preset.displayName,
-                                                style = MaterialTheme.typography.bodySmall,
-                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                                                color = if (selected) tokens.accentBlue else tokens.textPrimary
-                                            )
-                                            Text(
-                                                text = preset.defaultModel.ifBlank { "自定义 Base URL 与模型名" },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = tokens.textSecondary
-                                            )
-                                        }
-                                        if (selected) {
-                                            Icon(Icons.Default.Check, null, tint = tokens.accentBlue, modifier = Modifier.size(16.dp))
-                                        }
+                // 服务商一行 4 选 1 紧凑分段（零手风琴、零冗余副文案）
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AiProviderPreset.entries.forEach { preset ->
+                        val selected = draftProviderId == preset.id
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .bounceClick {
+                                    val prevPreset = AiProviderPreset.fromId(draftProviderId)
+                                    val prevAutoName = "${shortPresetTitle(prevPreset)} · ${model.ifBlank { "默认" }}"
+                                    draftProviderId = preset.id
+                                    if (preset != AiProviderPreset.CUSTOM) {
+                                        baseUrl = preset.baseUrl
+                                        model = preset.defaultModel
                                     }
-                                }
+                                    // 若方案名称是旧自动命名则清空，保存时自动按新厂商与模型命名
+                                    val prevShortAuto = "${prevPreset.displayName.substringBefore(" /")} · ${model.ifBlank { "默认" }}"
+                                    if (profileNameInput == prevAutoName || profileNameInput == prevShortAuto) {
+                                        profileNameInput = ""
+                                    }
+                                },
+                            shape = RoundedCornerShape(12.dp),
+                            color = if (selected) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.22f else 0.13f) else tokens.surfaceSubtle,
+                            border = BorderStroke(
+                                if (selected) 1.dp else 0.65.dp,
+                                if (selected) tokens.accentBlue else tokens.rimBorder
+                            ),
+                            tonalElevation = 0.dp
+                        ) {
+                            Box(
+                                modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = compactPresetLabel(preset),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) tokens.accentBlue else tokens.textSecondary,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                     }
                 }
 
-                Text(settings.providerPreset.modelHint, style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
-
-                ObsidianTextField(
-                    value = baseUrl,
-                    onValueChange = { baseUrl = it },
-                    label = "Base URL",
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Uri,
-                        autoCorrectEnabled = false,
-                        imeAction = ImeAction.Next
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                // 模型名称输入框 + 预设/官网探测模型下拉选择
-                var modelMenuExpanded by remember { mutableStateOf(false) }
-                val allModelOptions = remember(settings.providerPreset, settings.discoveredModels) {
-                    (settings.discoveredModels + settings.providerPreset.suggestedModels).distinct()
+                // 仅自定义厂商或手动改过中转站地址时，才在首屏直接展示 Base URL
+                if (showBaseUrlPrimary) {
+                    ObsidianTextField(
+                        value = baseUrl,
+                        onValueChange = { baseUrl = it },
+                        label = "Base URL",
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Uri,
+                            autoCorrectEnabled = false,
+                            imeAction = ImeAction.Next
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
+
+                // 模型名称 + 推荐/已探测模型下拉
                 Box(modifier = Modifier.fillMaxWidth()) {
                     ObsidianTextField(
                         value = model,
                         onValueChange = { model = it },
-                        label = "模型名称 / 推理接入点 ID",
+                        label = "模型名称",
                         keyboardOptions = KeyboardOptions(
                             keyboardType = KeyboardType.Ascii,
                             autoCorrectEnabled = false,
@@ -2402,69 +2217,54 @@ fun SettingsScreen(
                     }
                 }
 
-                // 发现官网新模型提示条
-                if (settings.pendingNewModels.isNotEmpty()) {
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.16f else 0.10f),
-                        border = BorderStroke(0.6.dp, tokens.accentBlue.copy(alpha = 0.36f)),
-                        modifier = Modifier.fillMaxWidth()
+                // 仅在真正发现官网新模型时才露出一行紧凑提示
+                if (draftProviderId == settings.providerId && settings.pendingNewModels.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        LazyRow(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text(
-                                    text = "发现 ${settings.pendingNewModels.size} 个官网新模型",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = tokens.accentBlue
-                                )
-                                Text(
-                                    text = "忽略",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = tokens.textSecondary,
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(999.dp))
-                                        .bounceClick(onClick = onDismissPendingNewModels)
-                                        .padding(horizontal = 8.dp, vertical = 4.dp)
-                                )
-                            }
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(settings.pendingNewModels) { newModel ->
-                                    Surface(
-                                        modifier = Modifier.bounceClick {
-                                            model = newModel
-                                            onApplyDiscoveredModel(newModel)
-                                        },
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = tokens.surfaceCardElevated,
-                                        border = BorderStroke(0.6.dp, tokens.accentBlue.copy(alpha = 0.45f)),
-                                        tonalElevation = 0.dp
-                                    ) {
-                                        Text(
-                                            text = "选用 $newModel",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = tokens.accentBlue,
-                                            fontWeight = FontWeight.SemiBold,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                        )
-                                    }
+                            items(settings.pendingNewModels) { newModel ->
+                                Surface(
+                                    modifier = Modifier.bounceClick {
+                                        model = newModel
+                                        onApplyDiscoveredModel(newModel)
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.16f else 0.10f),
+                                    border = BorderStroke(0.6.dp, tokens.accentBlue.copy(alpha = 0.40f)),
+                                    tonalElevation = 0.dp
+                                ) {
+                                    Text(
+                                        text = "新模型：$newModel",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.accentBlue,
+                                        fontWeight = FontWeight.SemiBold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                    )
                                 }
                             }
                         }
+                        Text(
+                            text = "忽略",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.textSecondary,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .bounceClick(onClick = onDismissPendingNewModels)
+                                .padding(horizontal = 6.dp, vertical = 4.dp)
+                        )
                     }
                 }
 
                 ObsidianTextField(
                     value = apiKey,
                     onValueChange = { apiKey = it },
-                    label = "API Key（仅存本机）",
+                    label = "API Key",
                     visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Password,
@@ -2483,116 +2283,66 @@ fun SettingsScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                // 多套方案保存行：更新当前方案 / 另存为新方案
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    if (activeProfile != null) {
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .bounceClick {
-                                    onSaveAiProfile(
-                                        profileNameInput,
-                                        settings.providerId,
-                                        baseUrl,
-                                        model,
-                                        apiKey,
-                                        settings.disableThinking,
-                                        activeProfile.id
-                                    )
-                                },
-                            shape = RoundedCornerShape(999.dp),
-                            color = tokens.surfaceSubtle,
-                            border = BorderStroke(0.75.dp, tokens.rimBorderStrong),
-                            tonalElevation = 0.dp
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(vertical = 11.dp, horizontal = 8.dp),
-                                horizontalArrangement = Arrangement.Center,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Default.Save, null, tint = tokens.textPrimary, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(5.dp))
-                                Text("更新此方案", style = MaterialTheme.typography.labelMedium, color = tokens.textPrimary, maxLines = 1, softWrap = false)
-                            }
-                        }
-                    }
-
+                // 精简双按钮：测试连接 + 保存并生效（消除 4 按钮心智负担）
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     Surface(
                         modifier = Modifier
                             .weight(1f)
-                            .bounceClick {
-                                onSaveAiProfile(
-                                    profileNameInput,
-                                    settings.providerId,
-                                    baseUrl,
-                                    model,
-                                    apiKey,
-                                    settings.disableThinking,
-                                    null
-                                )
+                            .bounceClick(enabled = !isTestingApi) {
+                                onTestApiConnection(baseUrl, model, apiKey)
                             },
-                        shape = RoundedCornerShape(999.dp),
-                        color = tokens.semanticGreen.copy(alpha = if (tokens.isDark) 0.18f else 0.12f),
-                        border = BorderStroke(0.75.dp, tokens.semanticGreen.copy(alpha = 0.45f)),
-                        tonalElevation = 0.dp
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(vertical = 11.dp, horizontal = 8.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.Add, null, tint = tokens.semanticGreen, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text(
-                                text = if (activeProfile != null) "另存为新方案" else "保存为方案",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = tokens.semanticGreen,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        }
-                    }
-                }
-
-                // 仅生效当前参数 / 测试连通性
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .bounceClick { onSaveApiConfig(baseUrl, model, apiKey) },
                         shape = RoundedCornerShape(999.dp),
                         color = tokens.surfaceSubtle,
                         border = BorderStroke(0.75.dp, tokens.rimBorderStrong),
                         tonalElevation = 0.dp
                     ) {
                         Row(
-                            modifier = Modifier.padding(vertical = 11.dp, horizontal = 8.dp),
+                            modifier = Modifier.padding(vertical = 11.dp, horizontal = 10.dp),
                             horizontalArrangement = Arrangement.Center,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.Check, null, tint = tokens.textPrimary, modifier = Modifier.size(15.dp))
+                            if (isTestingApi) {
+                                CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = tokens.accentBlue)
+                            } else {
+                                Icon(Icons.Default.NetworkCheck, null, tint = tokens.textPrimary, modifier = Modifier.size(15.dp))
+                            }
                             Spacer(modifier = Modifier.width(5.dp))
-                            Text("仅应用当前", style = MaterialTheme.typography.labelMedium, color = tokens.textPrimary, maxLines = 1, softWrap = false)
+                            Text(
+                                text = if (isTestingApi) "测试中..." else "测试连接",
+                                style = MaterialTheme.typography.labelMedium,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.textPrimary,
+                                maxLines = 1,
+                                softWrap = false
+                            )
                         }
                     }
 
                     Button(
-                        onClick = { onTestApiConnection(baseUrl, model, apiKey) },
-                        enabled = !isTestingApi,
+                        onClick = {
+                            val targetId = if (isCreatingNewProfile) null else activeProfile?.id
+                            onSaveAiProfile(
+                                profileNameInput,
+                                draftProviderId,
+                                baseUrl,
+                                model,
+                                apiKey,
+                                settings.disableThinking,
+                                targetId
+                            )
+                            isCreatingNewProfile = false
+                            showAdvancedAiOptions = false
+                            showAiConfigDrawer = false
+                        },
                         shape = RoundedCornerShape(999.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = tokens.accentBlue, contentColor = tokens.onAccent),
-                        contentPadding = PaddingValues(vertical = 11.dp, horizontal = 8.dp),
+                        contentPadding = PaddingValues(vertical = 11.dp, horizontal = 10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
-                        if (isTestingApi) {
-                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = tokens.onAccent)
-                        } else {
-                            Icon(Icons.Default.NetworkCheck, null, modifier = Modifier.size(15.dp))
-                        }
+                        Icon(Icons.Default.Check, null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(5.dp))
                         Text(
-                            text = if (isTestingApi) "测试中..." else "测试连通性",
+                            text = if (isCreatingNewProfile) "保存新方案" else "保存",
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -2604,7 +2354,7 @@ fun SettingsScreen(
                 apiPingResult?.let { res ->
                     val tint = if (res.success) tokens.semanticGreen else tokens.semanticUrgent
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(12.dp),
                         color = tint.copy(alpha = 0.14f),
                         border = BorderStroke(0.6.dp, tint.copy(alpha = 0.35f)),
                         modifier = Modifier.fillMaxWidth()
@@ -2614,22 +2364,107 @@ fun SettingsScreen(
                             color = tint,
                             style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                             fontWeight = FontWeight.Medium,
-                            modifier = Modifier.padding(12.dp)
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
                         )
                     }
                 }
 
-                // API 余额查询与低余额提醒阈值
+                // 唯一高频核心开关
+                ObsidianSwitchRow(
+                    title = "单条识别自动保存",
+                    subtitle = "多条或需修改已有备忘时仍会先确认",
+                    checked = settings.autoSaveAfterAi,
+                    onCheckedChange = onSetAutoSaveAfterAi
+                )
+
+                // 低频高级项统一折叠：方案名、中转站 URL、深度思考、余额与模型探测
+                val advancedSummary = remember(settings.lastKnownBalance, settings.lastKnownBalanceCurrency, settings.disableThinking) {
+                    buildList {
+                        settings.lastKnownBalance?.let { add("余额 ${"%.2f".format(Locale.US, it)}") }
+                        if (settings.disableThinking) add("关思考")
+                    }.joinToString(" · ").ifEmpty { "中转地址、余额、探测" }
+                }
                 Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.50f else 0.72f),
-                    border = BorderStroke(0.6.dp, tokens.rimBorder),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bounceClick { showAdvancedAiOptions = !showAdvancedAiOptions },
+                    shape = RoundedCornerShape(13.dp),
+                    color = tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.50f else 0.75f),
+                    border = BorderStroke(0.65.dp, tokens.rimBorder),
+                    tonalElevation = 0.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "更多选项",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.SemiBold,
+                            color = tokens.textPrimary
+                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = advancedSummary,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary
+                            )
+                            Icon(
+                                imageVector = if (showAdvancedAiOptions) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                contentDescription = "展开更多选项",
+                                tint = tokens.textSecondary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+                }
+
+                AnimatedVisibility(
+                    visible = showAdvancedAiOptions,
+                    enter = expandVertically(tween(180)) + fadeIn(tween(140)),
+                    exit = shrinkVertically(tween(150)) + fadeOut(tween(110))
                 ) {
                     Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.42f else 0.65f))
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(11.dp)
                     ) {
+                        ObsidianTextField(
+                            value = profileNameInput,
+                            onValueChange = { profileNameInput = it },
+                            label = "方案名称（留空自动命名）",
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        if (!showBaseUrlPrimary) {
+                            ObsidianTextField(
+                                value = baseUrl,
+                                onValueChange = { baseUrl = it },
+                                label = "Base URL（如需中转站可修改）",
+                                keyboardOptions = KeyboardOptions(
+                                    keyboardType = KeyboardType.Uri,
+                                    autoCorrectEnabled = false,
+                                    imeAction = ImeAction.Next
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        ObsidianSwitchRow(
+                            title = "关闭深度思考",
+                            subtitle = "优先快速响应，不支持的模型自动忽略",
+                            checked = settings.disableThinking,
+                            onCheckedChange = onSetDisableThinking
+                        )
+
+                        // API 余额与低余额阈值
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -2638,10 +2473,10 @@ fun SettingsScreen(
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = settings.lastKnownBalance?.let {
-                                        "API 余额：${"%.2f".format(it)} ${settings.lastKnownBalanceCurrency}"
+                                        "API 余额：${"%.2f".format(Locale.US, it)} ${settings.lastKnownBalanceCurrency}"
                                     } ?: "API 余额：暂未查询",
                                     style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = if (settings.lastKnownBalance != null && settings.lastKnownBalance < settings.lowBalanceThreshold) {
                                         tokens.semanticUrgent
                                     } else tokens.textPrimary
@@ -2658,7 +2493,7 @@ fun SettingsScreen(
                                 tonalElevation = 0.dp
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
@@ -2673,8 +2508,8 @@ fun SettingsScreen(
                         }
 
                         ObsidianSwitchRow(
-                            title = "低余额打开提醒",
-                            subtitle = "低于 ${"%.2f".format(settings.lowBalanceThreshold)} ${settings.lastKnownBalanceCurrency} 时弹窗提醒",
+                            title = "低余额提醒",
+                            subtitle = "低于 ${"%.2f".format(Locale.US, settings.lowBalanceThreshold)} ${settings.lastKnownBalanceCurrency} 时提醒",
                             checked = settings.lowBalanceAlertEnabled,
                             onCheckedChange = onUpdateLowBalanceAlertEnabled
                         )
@@ -2701,20 +2536,8 @@ fun SettingsScreen(
                                 }
                             }
                         }
-                    }
-                }
 
-                // 官网模型动态探测与频率设置
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.50f else 0.72f),
-                    border = BorderStroke(0.6.dp, tokens.rimBorder),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(
-                        modifier = Modifier.padding(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                        // 官网模型探测
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
@@ -2722,16 +2545,14 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "官网模型动态探测",
+                                    text = "官网模型探测",
                                     style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = tokens.textPrimary
                                 )
-                                Text(
-                                    text = modelProbeMessage ?: "每次新版本发布启动时也会自动顺便探测一次",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = tokens.textSecondary
-                                )
+                                modelProbeMessage?.let {
+                                    Text(it, style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                }
                             }
                             Surface(
                                 modifier = Modifier.bounceClick(enabled = !isProbingModels, onClick = onProbeOfficialModels),
@@ -2741,7 +2562,7 @@ fun SettingsScreen(
                                 tonalElevation = 0.dp
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
@@ -2750,7 +2571,7 @@ fun SettingsScreen(
                                     } else {
                                         Icon(Icons.Default.AutoAwesome, null, tint = tokens.accentBlue, modifier = Modifier.size(13.dp))
                                     }
-                                    Text("立即探测", style = MaterialTheme.typography.labelSmall, color = tokens.accentBlue, fontWeight = FontWeight.SemiBold)
+                                    Text("探测", style = MaterialTheme.typography.labelSmall, color = tokens.accentBlue, fontWeight = FontWeight.SemiBold)
                                 }
                             }
                         }
@@ -2775,23 +2596,77 @@ fun SettingsScreen(
                                 }
                             }
                         }
+
+                        // 当前方案另存 / 删除（低频操作，不打扰主表单）
+                        if (!isCreatingNewProfile && activeProfile != null) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .bounceClick {
+                                            onSaveAiProfile(
+                                                profileNameInput,
+                                                draftProviderId,
+                                                baseUrl,
+                                                model,
+                                                apiKey,
+                                                settings.disableThinking,
+                                                null
+                                            )
+                                        },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = tokens.surfaceCardElevated,
+                                    border = BorderStroke(0.65.dp, tokens.rimBorderStrong),
+                                    tonalElevation = 0.dp
+                                ) {
+                                    Box(
+                                        modifier = Modifier.padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(
+                                            text = "另存为新方案",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.textPrimary,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
+                                Surface(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .bounceClick {
+                                            onDeleteAiProfile(activeProfile.id)
+                                            showAdvancedAiOptions = false
+                                        },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = tokens.semanticUrgent.copy(alpha = if (tokens.isDark) 0.16f else 0.10f),
+                                    border = BorderStroke(0.65.dp, tokens.semanticUrgent.copy(alpha = 0.35f)),
+                                    tonalElevation = 0.dp
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(Icons.Default.DeleteOutline, null, tint = tokens.semanticUrgent, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "删除此方案",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.semanticUrgent,
+                                            fontWeight = FontWeight.Medium
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
 
-                ObsidianSwitchRow(
-                    title = "关闭深度思考（响应更快）",
-                    subtitle = "优先快速返回结果，若当前模型不支持会自动兼容",
-                    checked = settings.disableThinking,
-                    onCheckedChange = onSetDisableThinking
-                )
-                ObsidianSwitchRow(
-                    title = "单条备忘自动保存",
-                    subtitle = "识别出多条或需修改已有备忘时，仍会先弹出确认",
-                    checked = settings.autoSaveAfterAi,
-                    onCheckedChange = onSetAutoSaveAfterAi
-                )
-
-                Spacer(modifier = Modifier.height(16.dp))
+                Spacer(modifier = Modifier.height(14.dp))
             }
         }
     }
@@ -2901,6 +2776,13 @@ private fun shortPresetTitle(preset: AiProviderPreset): String = when (preset) {
     AiProviderPreset.VOLCENGINE -> "火山方舟 / 豆包"
     AiProviderPreset.DEEPSEEK -> "DeepSeek"
     AiProviderPreset.CUSTOM -> "自定义 OpenAI"
+}
+
+private fun compactPresetLabel(preset: AiProviderPreset): String = when (preset) {
+    AiProviderPreset.ZHIPU -> "智谱"
+    AiProviderPreset.VOLCENGINE -> "豆包"
+    AiProviderPreset.DEEPSEEK -> "DeepSeek"
+    AiProviderPreset.CUSTOM -> "自定义"
 }
 
 @Composable
@@ -3072,5 +2954,121 @@ private fun openBatteryOptimizationSettings(context: Context) {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         runCatching { context.startActivity(fallback) }
+    }
+}
+
+@Composable
+private fun OemActionRow(title: String, subtitle: String, actionText: String, onAction: () -> Unit) {
+    val tokens = LocalTaskBrainTokens.current
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .size(22.dp)
+                .clip(CircleShape)
+                .background(tokens.accentBlue.copy(alpha = 0.16f)),
+            contentAlignment = Alignment.Center
+        ) {
+            Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(tokens.accentBlue))
+        }
+        Spacer(modifier = Modifier.width(10.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium, color = tokens.textPrimary, fontWeight = FontWeight.Medium)
+            Text(subtitle, style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+        }
+        Spacer(modifier = Modifier.width(8.dp))
+        Surface(
+            modifier = Modifier.bounceClick(onClick = onAction),
+            shape = RoundedCornerShape(999.dp),
+            color = tokens.accentBlue.copy(alpha = 0.14f),
+            border = BorderStroke(0.6.dp, tokens.accentBlue.copy(alpha = 0.35f)),
+            tonalElevation = 0.dp
+        ) {
+            Text(
+                text = actionText,
+                color = tokens.accentBlue,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+            )
+        }
+    }
+}
+
+private fun openAutoStartSettings(context: Context) {
+    val candidates = listOf(
+        // 荣耀 MagicOS 应用启动管理（若新版拦截 START_MODULE_UI，自动安全降级至应用详情页）
+        Intent().setComponent(
+            ComponentName(
+                "com.hihonor.systemmanager",
+                "com.hihonor.systemmanager.startupmgr.ui.StartupNormalAppListActivity"
+            )
+        ),
+        Intent().setComponent(
+            ComponentName(
+                "com.hihonor.systemmanager",
+                "com.hihonor.systemmanager.appcontrol.activity.StartupAppControlActivity"
+            )
+        ),
+        // 华为 EMUI / HarmonyOS 应用启动管理
+        Intent().setComponent(
+            ComponentName(
+                "com.huawei.systemmanager",
+                "com.huawei.systemmanager.startupmgr.ui.StartupNormalAppListActivity"
+            )
+        ),
+        // 小米 / 红米 / POCO（HyperOS & MIUI 自启动管理）
+        Intent().setComponent(
+            ComponentName(
+                "com.miui.securitycenter",
+                "com.miui.permcenter.autostart.AutoStartManagementActivity"
+            )
+        ),
+        // OPPO / 一加 / 真我
+        Intent().setComponent(
+            ComponentName(
+                "com.coloros.safecenter",
+                "com.coloros.safecenter.permission.startup.StartupAppListActivity"
+            )
+        ),
+        // vivo / iQOO
+        Intent().setComponent(
+            ComponentName(
+                "com.iqoo.secure",
+                "com.iqoo.secure.ui.phoneoptimize.AddWhiteListActivity"
+            )
+        ),
+        // 兜底：系统应用详情页（荣耀 MagicOS 在此点「耗电详情 → 应用启动管理」即可）
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.parse("package:${context.packageName}")
+        }
+    )
+    for (intent in candidates) {
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { context.startActivity(intent) }.isSuccess) return
+    }
+}
+
+private fun openOemPowerStrategySettings(context: Context, isXiaomi: Boolean) {
+    if (isXiaomi) {
+        val miuiPower = Intent().apply {
+            component = ComponentName(
+                "com.miui.powerkeeper",
+                "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"
+            )
+            putExtra("package_name", context.packageName)
+            putExtra("package_label", context.getString(com.hemon.taskbrain.R.string.app_name))
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (runCatching { context.startActivity(miuiPower) }.isSuccess) return
+    }
+
+    val appDetails = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+        data = Uri.parse("package:${context.packageName}")
+        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    runCatching { context.startActivity(appDetails) }.onFailure {
+        openBatteryOptimizationSettings(context)
     }
 }

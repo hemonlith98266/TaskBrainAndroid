@@ -34,32 +34,6 @@ private val Context.settingsDataStore: DataStore<Preferences> by preferencesData
 )
 
 /**
- * 提醒音效模式（9 款高辨识度内置提示音 + 系统默认 + 仅震动）
- */
-enum class ReminderSoundMode(
-    val id: String,
-    val label: String,
-    val subtitle: String
-) {
-    MARIMBA("marimba", "气泡木琴", "默认 · 温润双音叮咚"),
-    CHIME("chime", "晶莹风铃", "清越铃音余韵"),
-    DROP("drop", "清脆水滴", "短促灵动水波声"),
-    HARP("harp", "晶莹竖琴", "上行五声大调拨弦"),
-    GLASS("glass", "清脆玻璃铃", "通透高频晶振叮咚"),
-    PIANO("piano", "柔和钢琴", "温暖办公电钢双音"),
-    PULSE("pulse", "科技脉冲", "干脆利落双脉冲"),
-    BAMBOO("bamboo", "晨露竹韵", "空灵木质竹管双敲"),
-    TRIPLE_DING("triple_ding", "清脆三连叮", "高优死磕防漏听三连音"),
-    SYSTEM("system", "系统默认", "跟随手机系统提示音"),
-    VIBRATE_ONLY("vibrate", "仅震动", "静音场合纯触感提醒");
-
-    companion object {
-        fun fromId(id: String?): ReminderSoundMode =
-            entries.firstOrNull { it.id == id } ?: MARIMBA
-    }
-}
-
-/**
  * 本地保存的多套 AI 模型配置方案（纯本机 DataStore 持久化）
  */
 @Immutable
@@ -161,15 +135,13 @@ enum class AiProviderPreset(
     val displayName: String,
     val baseUrl: String,
     val defaultModel: String,
-    val modelHint: String,
     val suggestedModels: List<String>
 ) {
     ZHIPU(
         id = "zhipu",
-        displayName = "智谱 AI（免费起步推荐）",
+        displayName = "智谱 AI",
         baseUrl = "https://open.bigmodel.cn/api/paas/v4",
         defaultModel = "glm-4.6v-flash",
-        modelHint = "推荐 glm-4.6v-flash，支持下拉选择或探测官网最新模型",
         suggestedModels = listOf("glm-4.6v-flash", "glm-4.6v-flashx", "glm-4.5-flash", "glm-4-flash")
     ),
     VOLCENGINE(
@@ -177,7 +149,6 @@ enum class AiProviderPreset(
         displayName = "火山方舟 / 豆包",
         baseUrl = "https://ark.cn-beijing.volces.com/api/v3",
         defaultModel = "doubao-seed-1.6-flash",
-        modelHint = "支持下拉选择预设模型或手动填写自定义推理接入点 ID (ep-...)",
         suggestedModels = listOf("doubao-seed-1.6-flash", "doubao-seed-1.6", "doubao-1.5-pro-32k", "doubao-1.5-vision-pro-32k")
     ),
     DEEPSEEK(
@@ -185,7 +156,6 @@ enum class AiProviderPreset(
         displayName = "DeepSeek",
         baseUrl = "https://api.deepseek.com",
         defaultModel = "deepseek-chat",
-        modelHint = "支持下拉选择或探测官网动态，支持自动查询官方余额",
         suggestedModels = listOf("deepseek-chat", "deepseek-reasoner")
     ),
     CUSTOM(
@@ -193,7 +163,6 @@ enum class AiProviderPreset(
         displayName = "自定义 OpenAI 兼容",
         baseUrl = "",
         defaultModel = "",
-        modelHint = "自由填写兼容 /chat/completions 协议的 Base URL 与模型名",
         suggestedModels = emptyList()
     );
 
@@ -400,7 +369,6 @@ data class SettingsState(
     val weekendQuietStartMinutes: Int = 0,
     val weekendQuietEndMinutes: Int = 10 * 60,
     val customHolidays: List<String> = emptyList(),
-    val reminderSoundMode: ReminderSoundMode = ReminderSoundMode.MARIMBA,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val cardSlot2: CardQuickAction = CardQuickAction.SNOOZE_30M,
     val cardSlot3: CardQuickAction = CardQuickAction.SMART_SNOOZE,
@@ -523,7 +491,6 @@ class SettingsRepository(private val context: Context) {
         val WEEKEND_QUIET_START_MINUTES = intPreferencesKey("weekend_quiet_start_minutes")
         val WEEKEND_QUIET_END_MINUTES = intPreferencesKey("weekend_quiet_end_minutes")
         val CUSTOM_HOLIDAYS = stringPreferencesKey("custom_holidays")
-        val REMINDER_SOUND_MODE = stringPreferencesKey("reminder_sound_mode")
         val THEME_MODE = stringPreferencesKey("theme_mode")
         val CARD_SLOT_2 = stringPreferencesKey("card_slot_2")
         val CARD_SLOT_3 = stringPreferencesKey("card_slot_3")
@@ -577,7 +544,6 @@ class SettingsRepository(private val context: Context) {
                 ?.distinct()
                 ?.sorted()
                 ?: emptyList(),
-            reminderSoundMode = ReminderSoundMode.fromId(prefs[Keys.REMINDER_SOUND_MODE]),
             themeMode = ThemeMode.fromId(prefs[Keys.THEME_MODE]),
             cardSlot2 = CardQuickAction.fromId(prefs[Keys.CARD_SLOT_2], CardQuickAction.SNOOZE_30M),
             cardSlot3 = CardQuickAction.fromId(prefs[Keys.CARD_SLOT_3], CardQuickAction.SMART_SNOOZE),
@@ -771,19 +737,6 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun getCurrentSettings(): SettingsState = settingsFlow.first()
 
-    suspend fun selectProviderPreset(preset: AiProviderPreset) {
-        context.settingsDataStore.edit { prefs ->
-            val nextUrl = if (preset != AiProviderPreset.CUSTOM) preset.baseUrl else (prefs[Keys.BASE_URL] ?: "")
-            clearProviderDerivedCacheIfChanged(prefs, preset.id, nextUrl)
-            prefs.remove(Keys.ACTIVE_AI_PROFILE_ID)
-            prefs[Keys.PROVIDER_ID] = preset.id
-            if (preset != AiProviderPreset.CUSTOM) {
-                prefs[Keys.BASE_URL] = preset.baseUrl
-                prefs[Keys.MODEL] = preset.defaultModel
-            }
-        }
-    }
-
     suspend fun updateApiConfig(baseUrl: String, model: String, apiKey: String) {
         context.settingsDataStore.edit { prefs ->
             val curProvider = prefs[Keys.PROVIDER_ID] ?: AiProviderPreset.ZHIPU.id
@@ -861,11 +814,6 @@ class SettingsRepository(private val context: Context) {
                 .orEmpty()
             prefs[Keys.CUSTOM_HOLIDAYS] = current.filterNot { it == isoDate.trim() }.joinToString(",")
         }
-    }
-
-    /** 切换提醒音效模式（支持多种提示音与仅震动静音） */
-    suspend fun setReminderSoundMode(mode: ReminderSoundMode) {
-        context.settingsDataStore.edit { it[Keys.REMINDER_SOUND_MODE] = mode.id }
     }
 
     /** 保存私有仓库在线更新用的只读 GitHub Token（仅存本机） */
