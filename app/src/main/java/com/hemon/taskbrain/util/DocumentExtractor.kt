@@ -70,7 +70,7 @@ object DocumentExtractor {
     private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp", "gif", "bmp", "heic", "heif")
     private val TEXT_EXTENSIONS = setOf("txt", "md", "markdown", "csv", "tsv", "json", "xml", "log", "html", "htm", "yaml", "yml", "ini", "conf")
 
-    /** 判断分享或选入的 URI 是否为图片（兼容微信/企微传 */* 或 application/octet-stream） */
+    // 判断分享或选入的 URI 是否为图片（兼容微信/企微传 */* 或 application/octet-stream）
     fun isImageUri(context: Context, uri: Uri, explicitMime: String? = null): Boolean {
         val rawExplicit = explicitMime?.trim()?.lowercase(Locale.ROOT).orEmpty()
         val isGeneric = rawExplicit.isBlank() || rawExplicit == "*/*" || rawExplicit == "application/octet-stream"

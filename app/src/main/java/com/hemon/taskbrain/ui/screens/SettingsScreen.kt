@@ -213,9 +213,11 @@ fun SettingsScreen(
     var isCreatingNewProfile by remember { mutableStateOf(false) }
     var showAdvancedAiOptions by remember { mutableStateOf(false) }
 
-    // 每次重新打开 AI 抽屉或切换已保存方案时，以已落盘配置为准同步草稿
+    // 每次重新打开 AI 抽屉或切换已保存方案时，以已落盘配置为准同步草稿并重置密钥明文状态
     LaunchedEffect(showAiConfigDrawer, settings.activeAiProfileId) {
-        if (showAiConfigDrawer && !isCreatingNewProfile) {
+        if (!showAiConfigDrawer) {
+            showApiKey = false
+        } else if (!isCreatingNewProfile) {
             draftProviderId = settings.providerId
             baseUrl = settings.baseUrl
             model = settings.model
@@ -2109,14 +2111,15 @@ fun SettingsScreen(
                                 .weight(1f)
                                 .bounceClick {
                                     val prevPreset = AiProviderPreset.fromId(draftProviderId)
-                                    val prevAutoName = "${shortPresetTitle(prevPreset)} · ${model.ifBlank { "默认" }}"
+                                    val prevModel = model.ifBlank { "默认" }
+                                    val prevAutoName = "${shortPresetTitle(prevPreset)} · $prevModel"
+                                    val prevShortAuto = "${prevPreset.displayName.substringBefore(" /")} · $prevModel"
                                     draftProviderId = preset.id
                                     if (preset != AiProviderPreset.CUSTOM) {
                                         baseUrl = preset.baseUrl
                                         model = preset.defaultModel
                                     }
                                     // 若方案名称是旧自动命名则清空，保存时自动按新厂商与模型命名
-                                    val prevShortAuto = "${prevPreset.displayName.substringBefore(" /")} · ${model.ifBlank { "默认" }}"
                                     if (profileNameInput == prevAutoName || profileNameInput == prevShortAuto) {
                                         profileNameInput = ""
                                     }
@@ -2377,12 +2380,15 @@ fun SettingsScreen(
                     onCheckedChange = onSetAutoSaveAfterAi
                 )
 
-                // 低频高级项统一折叠：方案名、中转站 URL、深度思考、余额与模型探测
-                val advancedSummary = remember(settings.lastKnownBalance, settings.lastKnownBalanceCurrency, settings.disableThinking) {
+                // 低频高级项统一折叠：仅在有实际状态时才显示精简摘要
+                val supportsBalance = draftPreset == AiProviderPreset.DEEPSEEK || draftPreset == AiProviderPreset.CUSTOM
+                val advancedSummary = remember(supportsBalance, settings.lastKnownBalance, settings.disableThinking) {
                     buildList {
-                        settings.lastKnownBalance?.let { add("余额 ${"%.2f".format(Locale.US, it)}") }
+                        if (supportsBalance) {
+                            settings.lastKnownBalance?.let { add("余额 ${"%.2f".format(Locale.US, it)}") }
+                        }
                         if (settings.disableThinking) add("关思考")
-                    }.joinToString(" · ").ifEmpty { "中转地址、余额、探测" }
+                    }.joinToString(" · ")
                 }
                 Surface(
                     modifier = Modifier
@@ -2408,11 +2414,13 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            Text(
-                                text = advancedSummary,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = tokens.textSecondary
-                            )
+                            if (advancedSummary.isNotEmpty()) {
+                                Text(
+                                    text = advancedSummary,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textSecondary
+                                )
+                            }
                             Icon(
                                 imageVector = if (showAdvancedAiOptions) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
                                 contentDescription = "展开更多选项",
@@ -2464,74 +2472,76 @@ fun SettingsScreen(
                             onCheckedChange = onSetDisableThinking
                         )
 
-                        // API 余额与低余额阈值
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = settings.lastKnownBalance?.let {
-                                        "API 余额：${"%.2f".format(Locale.US, it)} ${settings.lastKnownBalanceCurrency}"
-                                    } ?: "API 余额：暂未查询",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = if (settings.lastKnownBalance != null && settings.lastKnownBalance < settings.lowBalanceThreshold) {
-                                        tokens.semanticUrgent
-                                    } else tokens.textPrimary
-                                )
-                                balanceStatusMessage?.let {
-                                    Text(it, style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
-                                }
-                            }
-                            Surface(
-                                modifier = Modifier.bounceClick(enabled = !isCheckingBalance, onClick = onCheckApiBalance),
-                                shape = RoundedCornerShape(999.dp),
-                                color = tokens.surfaceCardElevated,
-                                border = BorderStroke(0.6.dp, tokens.rimBorderStrong),
-                                tonalElevation = 0.dp
+                        // 仅支持余额接口的服务商（DeepSeek / 自定义中转）且已保存 Key 时才展示余额项
+                        if (supportsBalance && !isCreatingNewProfile && settings.apiKey.isNotBlank()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    if (isCheckingBalance) {
-                                        CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.6.dp, color = tokens.accentBlue)
-                                    } else {
-                                        Icon(Icons.Default.Refresh, null, tint = tokens.accentBlue, modifier = Modifier.size(13.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = settings.lastKnownBalance?.let {
+                                            "API 余额：${"%.2f".format(Locale.US, it)} ${settings.lastKnownBalanceCurrency}"
+                                        } ?: "API 余额：未查询",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (settings.lastKnownBalance != null && settings.lastKnownBalance < settings.lowBalanceThreshold) {
+                                            tokens.semanticUrgent
+                                        } else tokens.textPrimary
+                                    )
+                                    balanceStatusMessage?.let {
+                                        Text(it, style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
                                     }
-                                    Text("查余额", style = MaterialTheme.typography.labelSmall, color = tokens.accentBlue, fontWeight = FontWeight.SemiBold)
+                                }
+                                Surface(
+                                    modifier = Modifier.bounceClick(enabled = !isCheckingBalance, onClick = onCheckApiBalance),
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = tokens.surfaceCardElevated,
+                                    border = BorderStroke(0.6.dp, tokens.rimBorderStrong),
+                                    tonalElevation = 0.dp
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        if (isCheckingBalance) {
+                                            CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.6.dp, color = tokens.accentBlue)
+                                        } else {
+                                            Icon(Icons.Default.Refresh, null, tint = tokens.accentBlue, modifier = Modifier.size(13.dp))
+                                        }
+                                        Text("查余额", style = MaterialTheme.typography.labelSmall, color = tokens.accentBlue, fontWeight = FontWeight.SemiBold)
+                                    }
                                 }
                             }
-                        }
 
-                        ObsidianSwitchRow(
-                            title = "低余额提醒",
-                            subtitle = "低于 ${"%.2f".format(Locale.US, settings.lowBalanceThreshold)} ${settings.lastKnownBalanceCurrency} 时提醒",
-                            checked = settings.lowBalanceAlertEnabled,
-                            onCheckedChange = onUpdateLowBalanceAlertEnabled
-                        )
+                            ObsidianSwitchRow(
+                                title = "低余额提醒",
+                                subtitle = "低于 ${"%.2f".format(Locale.US, settings.lowBalanceThreshold)} ${settings.lastKnownBalanceCurrency} 时提醒",
+                                checked = settings.lowBalanceAlertEnabled,
+                                onCheckedChange = onUpdateLowBalanceAlertEnabled
+                            )
 
-                        if (settings.lowBalanceAlertEnabled) {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(listOf(0.5, 1.0, 2.0, 5.0, 10.0)) { th ->
-                                    val active = kotlin.math.abs(settings.lowBalanceThreshold - th) < 0.01
-                                    Surface(
-                                        modifier = Modifier.bounceClick { onUpdateLowBalanceThreshold(th) },
-                                        shape = RoundedCornerShape(999.dp),
-                                        color = if (active) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.24f else 0.14f) else tokens.surfaceCardElevated,
-                                        border = BorderStroke(0.65.dp, if (active) tokens.accentBlue else tokens.rimBorder),
-                                        tonalElevation = 0.dp
-                                    ) {
-                                        Text(
-                                            text = "<${if (th % 1.0 == 0.0) th.toInt() else th}",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                                            fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (active) tokens.accentBlue else tokens.textSecondary,
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                        )
+                            if (settings.lowBalanceAlertEnabled) {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(listOf(0.5, 1.0, 2.0, 5.0, 10.0)) { th ->
+                                        val active = kotlin.math.abs(settings.lowBalanceThreshold - th) < 0.01
+                                        Surface(
+                                            modifier = Modifier.bounceClick { onUpdateLowBalanceThreshold(th) },
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = if (active) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.24f else 0.14f) else tokens.surfaceCardElevated,
+                                            border = BorderStroke(0.65.dp, if (active) tokens.accentBlue else tokens.rimBorder),
+                                            tonalElevation = 0.dp
+                                        ) {
+                                            Text(
+                                                text = "<${if (th % 1.0 == 0.0) th.toInt() else th}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (active) tokens.accentBlue else tokens.textSecondary,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
