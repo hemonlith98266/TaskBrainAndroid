@@ -66,6 +66,7 @@ import kotlinx.coroutines.delay
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -77,6 +78,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
@@ -118,6 +120,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
@@ -126,9 +129,13 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.WbSunny
+import androidx.compose.material.icons.filled.Weekend
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.ChevronLeft
@@ -186,8 +193,10 @@ import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -209,6 +218,7 @@ import com.hemon.taskbrain.data.local.SubStepEntity
 import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
 import com.hemon.taskbrain.data.settings.CardQuickAction
+import com.hemon.taskbrain.data.settings.TagColorSpectrum
 import com.hemon.taskbrain.data.settings.TodayLeftSwipeAction
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.ui.theme.TaskBrainTokens
@@ -228,6 +238,7 @@ import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlin.math.cos
 import kotlin.math.sin
 
@@ -1712,8 +1723,12 @@ fun MetallicSpotlightTaskCard(
     onChangeTempFocusMinutes: (Int) -> Unit,
     onClearTempFocus: () -> Unit,
     enableRightSwipe: Boolean = true,
+    enableLeftSwipe: Boolean = enableRightSwipe,
     todayLeftSwipeAction: TodayLeftSwipeAction = TodayLeftSwipeAction.DISABLED,
+    leftSwipeWheelEnabled: Boolean = true,
+    leftSwipeWheelSlots: List<TodayLeftSwipeAction> = TodayLeftSwipeAction.DEFAULT_WHEEL_SLOTS,
     onTodayLeftSwipe: (() -> Unit)? = null,
+    onTodayLeftSwipeAction: ((TodayLeftSwipeAction) -> Unit)? = null,
     onLongClick: (() -> Unit)? = null,
     tagColorConfigs: Map<String, TagColorConfig> = emptyMap(),
     modifier: Modifier = Modifier
@@ -1762,28 +1777,47 @@ fun MetallicSpotlightTaskCard(
     val scope = rememberCoroutineScope()
     val swipeOffsetX = remember(task.id) { Animatable(0f) }
     val swipeThresholdPx = with(density) { 96.dp.toPx() }
+    val wheelEngagePx = with(density) { 42.dp.toPx() }
+    val wheelMaxPullPx = with(density) { 112.dp.toPx() }
+    val wheelVerticalStepPx = with(density) { 22.dp.toPx() }
     var isSwipingDone by remember(task.id) { mutableStateOf(false) }
     var triggeredThresholdHaptic by remember(task.id) { mutableStateOf(false) }
-    var rawDragX by remember(task.id) { mutableFloatStateOf(0f) }
+    var activeWheelSlot by remember(task.id) { mutableIntStateOf(-1) }
+    val wheelSlots = remember(leftSwipeWheelSlots) {
+        if (leftSwipeWheelSlots.size == 3) leftSwipeWheelSlots else TodayLeftSwipeAction.DEFAULT_WHEEL_SLOTS
+    }
     val latestOnDone by rememberUpdatedState(onDone)
     val latestOnTodayLeftSwipe by rememberUpdatedState(onTodayLeftSwipe)
-    val canLeftSwipe = enableRightSwipe && todayLeftSwipeAction != TodayLeftSwipeAction.DISABLED && onTodayLeftSwipe != null
-    val leftSwipeAccent = when (todayLeftSwipeAction) {
-        TodayLeftSwipeAction.DELETE -> tokens.semanticUrgent
-        TodayLeftSwipeAction.TEMP_FOCUS, TodayLeftSwipeAction.PIN_TODAY -> tokens.semanticWarning
-        else -> tokens.accentBlue
-    }
-    val leftSwipeIcon = when (todayLeftSwipeAction) {
-        TodayLeftSwipeAction.DELETE -> Icons.Default.DeleteOutline
-        TodayLeftSwipeAction.TEMP_FOCUS -> Icons.Default.Bolt
-        TodayLeftSwipeAction.PIN_TODAY -> Icons.Default.PushPin
-        else -> Icons.Rounded.ChevronRight
-    }
+    val latestOnTodayLeftSwipeAction by rememberUpdatedState(onTodayLeftSwipeAction)
+    val latestWheelSlots by rememberUpdatedState(wheelSlots)
+    val useWheel = leftSwipeWheelEnabled && onTodayLeftSwipeAction != null
+    val canLeftSwipe = enableLeftSwipe && (useWheel || (todayLeftSwipeAction != TodayLeftSwipeAction.DISABLED && (onTodayLeftSwipe != null || onTodayLeftSwipeAction != null)))
+    val leftSwipeAccent = leftSwipeActionAccent(todayLeftSwipeAction, tokens)
+    val leftSwipeIcon = leftSwipeActionIcon(todayLeftSwipeAction)
+
+    val wheelTiltDeg by animateFloatAsState(
+        targetValue = when (activeWheelSlot) {
+            0 -> -2.4f
+            2 -> 2.4f
+            else -> 0f
+        },
+        animationSpec = spring(dampingRatio = 0.56f, stiffness = 460f),
+        label = "spotWheelTilt"
+    )
+    val wheelShiftY by animateFloatAsState(
+        targetValue = when (activeWheelSlot) {
+            0 -> with(density) { -6.dp.toPx() }
+            2 -> with(density) { 6.dp.toPx() }
+            else -> 0f
+        },
+        animationSpec = spring(dampingRatio = 0.58f, stiffness = 460f),
+        label = "spotWheelShiftY"
+    )
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .zIndex(if (isFocused) 2f else 0f)
+            .zIndex(if (activeWheelSlot >= 0 || swipeOffsetX.value < -12f) 14f else if (isFocused) 2f else 0f)
     ) {
         if (swipeOffsetX.value > 12f) {
             Row(
@@ -1808,23 +1842,35 @@ fun MetallicSpotlightTaskCard(
                 )
             }
         } else if (canLeftSwipe && swipeOffsetX.value < -12f) {
-            val leftRatio = (-swipeOffsetX.value / swipeThresholdPx).coerceIn(0.14f, 0.30f)
-            Row(
-                modifier = Modifier
-                    .matchParentSize()
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(leftSwipeAccent.copy(alpha = leftRatio))
-                    .padding(end = 22.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
-            ) {
-                Text(
-                    text = if (-swipeOffsetX.value >= swipeThresholdPx) todayLeftSwipeAction.releaseHint else todayLeftSwipeAction.swipeHint,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = leftSwipeAccent
+            if (useWheel) {
+                val bloomProgress = ((-swipeOffsetX.value - 12f) / (wheelMaxPullPx * 0.72f)).coerceIn(0f, 1f)
+                LeftSwipeThumbWheelOverlay(
+                    slots = wheelSlots,
+                    activeSlotIndex = activeWheelSlot,
+                    progress = bloomProgress,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 4.dp)
                 )
-                Icon(leftSwipeIcon, null, tint = leftSwipeAccent, modifier = Modifier.size(18.dp))
+            } else {
+                val leftRatio = (-swipeOffsetX.value / swipeThresholdPx).coerceIn(0.14f, 0.30f)
+                Row(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clip(RoundedCornerShape(22.dp))
+                        .background(leftSwipeAccent.copy(alpha = leftRatio))
+                        .padding(end = 22.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
+                ) {
+                    Text(
+                        text = if (-swipeOffsetX.value >= swipeThresholdPx) todayLeftSwipeAction.releaseHint else todayLeftSwipeAction.swipeHint,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = leftSwipeAccent
+                    )
+                    Icon(leftSwipeIcon, null, tint = leftSwipeAccent, modifier = Modifier.size(18.dp))
+                }
             }
         }
 
@@ -1833,20 +1879,103 @@ fun MetallicSpotlightTaskCard(
                 .fillMaxWidth()
                 .graphicsLayer {
                     translationX = swipeOffsetX.value
-                    rotationZ = (swipeOffsetX.value / 130f).coerceIn(-3.2f, 3.2f)
+                    translationY = wheelShiftY
+                    rotationZ = if (useWheel && swipeOffsetX.value < 0f) {
+                        wheelTiltDeg + (swipeOffsetX.value / 190f).coerceIn(-1.2f, 0f)
+                    } else {
+                        (swipeOffsetX.value / 130f).coerceIn(-3.2f, 3.2f)
+                    }
                     alpha = focusAlpha
                 }
                 .then(
-                    if (enableRightSwipe) {
-                        Modifier.pointerInput(task.id, isSwipingDone, canLeftSwipe, todayLeftSwipeAction) {
-                            detectHorizontalDragGestures(
-                                onDragStart = {
-                                    rawDragX = 0f
-                                    triggeredThresholdHaptic = false
-                                },
-                                onDragEnd = {
-                                    val current = swipeOffsetX.value
-                                    if (!isSwipingDone && current >= swipeThresholdPx) {
+                    if (enableRightSwipe || canLeftSwipe) {
+                        Modifier.pointerInput(task.id, isSwipingDone, enableRightSwipe, canLeftSwipe, useWheel, todayLeftSwipeAction) {
+                            val deadZonePx = with(density) { 10.dp.toPx() }
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                if (isSwipingDone) return@awaitEachGesture
+                                var dragX = 0f
+                                var dragY = 0f
+                                var allowGesture = false
+                                val slop = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                                    val canDir = (over > 0f && enableRightSwipe) || (over < 0f && canLeftSwipe)
+                                    if (canDir) {
+                                        change.consume()
+                                        dragX = over
+                                        allowGesture = true
+                                    }
+                                }
+                                if (slop == null || !allowGesture) return@awaitEachGesture
+
+                                triggeredThresholdHaptic = false
+                                activeWheelSlot = -1
+                                scope.launch { swipeOffsetX.stop() }
+
+                                var cancelled = false
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val ch = event.changes.firstOrNull { it.id == down.id }
+                                    if (ch == null) {
+                                        cancelled = true
+                                        break
+                                    }
+                                    if (!ch.pressed) break
+                                    val delta = ch.positionChange()
+                                    ch.consume()
+                                    dragX = when {
+                                        !enableRightSwipe -> (dragX + delta.x).coerceAtMost(0f)
+                                        !canLeftSwipe -> (dragX + delta.x).coerceAtLeast(0f)
+                                        else -> dragX + delta.x
+                                    }
+                                    dragY += delta.y
+
+                                    val absRaw = abs(dragX)
+                                    if (absRaw > deadZonePx) {
+                                        if (dragX < 0f && useWheel) {
+                                            val pull = absRaw - deadZonePx
+                                            val visualLeft = if (pull <= wheelMaxPullPx) {
+                                                pull * 0.90f
+                                            } else {
+                                                wheelMaxPullPx * 0.90f + TaskBrainMotion.rubberband(pull - wheelMaxPullPx, wheelMaxPullPx * 0.55f)
+                                            }
+                                            scope.launch { swipeOffsetX.snapTo(-visualLeft) }
+                                            if (visualLeft >= wheelEngagePx) {
+                                                val targetSlot = when {
+                                                    dragY < -wheelVerticalStepPx -> 0
+                                                    dragY > wheelVerticalStepPx -> 2
+                                                    else -> 1
+                                                }
+                                                if (targetSlot != activeWheelSlot) {
+                                                    activeWheelSlot = targetSlot
+                                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                }
+                                            } else if (visualLeft < wheelEngagePx * 0.72f && activeWheelSlot != -1) {
+                                                activeWheelSlot = -1
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            }
+                                        } else {
+                                            if (activeWheelSlot != -1) activeWheelSlot = -1
+                                            val sign = if (dragX >= 0f) 1f else -1f
+                                            val next = sign * ((absRaw - deadZonePx) * 0.9f).coerceIn(0f, swipeThresholdPx * 1.45f)
+                                            scope.launch { swipeOffsetX.snapTo(next) }
+                                            if (abs(next) >= swipeThresholdPx && !triggeredThresholdHaptic) {
+                                                triggeredThresholdHaptic = true
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            } else if (abs(next) < swipeThresholdPx * 0.85f && triggeredThresholdHaptic) {
+                                                triggeredThresholdHaptic = false
+                                            }
+                                        }
+                                    } else {
+                                        if (activeWheelSlot != -1) activeWheelSlot = -1
+                                        if (swipeOffsetX.value != 0f) scope.launch { swipeOffsetX.snapTo(0f) }
+                                    }
+                                }
+
+                                val chosenSlot = activeWheelSlot
+                                activeWheelSlot = -1
+                                val current = swipeOffsetX.value
+                                if (!cancelled && !isSwipingDone) {
+                                    if (enableRightSwipe && current >= swipeThresholdPx) {
                                         isSwipingDone = true
                                         val fb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                             HapticFeedbackConstants.CONFIRM
@@ -1858,7 +1987,27 @@ fun MetallicSpotlightTaskCard(
                                             swipeOffsetX.animateTo(560f, tween(200))
                                             latestOnDone()
                                         }
-                                    } else if (!isSwipingDone && canLeftSwipe && current <= -swipeThresholdPx) {
+                                    } else if (canLeftSwipe && useWheel && chosenSlot in 0..2) {
+                                        val chosenAction = latestWheelSlots[chosenSlot]
+                                        val fb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                                            HapticFeedbackConstants.CONFIRM
+                                        } else {
+                                            HapticFeedbackConstants.LONG_PRESS
+                                        }
+                                        view.performHapticFeedback(fb)
+                                        if (chosenAction.removesFromToday) {
+                                            isSwipingDone = true
+                                            scope.launch {
+                                                swipeOffsetX.animateTo(-560f, tween(200))
+                                                latestOnTodayLeftSwipeAction?.invoke(chosenAction)
+                                            }
+                                        } else {
+                                            latestOnTodayLeftSwipeAction?.invoke(chosenAction)
+                                            scope.launch {
+                                                swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.62f, stiffness = 440f))
+                                            }
+                                        }
+                                    } else if (canLeftSwipe && !useWheel && current <= -swipeThresholdPx) {
                                         val fb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                             HapticFeedbackConstants.CONFIRM
                                         } else {
@@ -1869,55 +2018,27 @@ fun MetallicSpotlightTaskCard(
                                             isSwipingDone = true
                                             scope.launch {
                                                 swipeOffsetX.animateTo(-560f, tween(200))
-                                                latestOnTodayLeftSwipe?.invoke()
+                                                latestOnTodayLeftSwipeAction?.invoke(todayLeftSwipeAction)
+                                                    ?: latestOnTodayLeftSwipe?.invoke()
                                             }
                                         } else {
-                                            latestOnTodayLeftSwipe?.invoke()
+                                            latestOnTodayLeftSwipeAction?.invoke(todayLeftSwipeAction)
+                                                ?: latestOnTodayLeftSwipe?.invoke()
                                             scope.launch {
-                                                swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.78f, stiffness = 480f))
+                                                swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.66f, stiffness = 460f))
                                             }
                                         }
                                     } else {
                                         scope.launch {
-                                            swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = 500f))
+                                            swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.64f, stiffness = 460f))
                                         }
                                     }
-                                    rawDragX = 0f
-                                },
-                                onDragCancel = {
-                                    rawDragX = 0f
+                                } else {
                                     scope.launch {
-                                        swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.75f, stiffness = 500f))
-                                    }
-                                },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    if (!isSwipingDone) {
-                                        val nextRaw = if (canLeftSwipe) {
-                                            rawDragX + dragAmount
-                                        } else {
-                                            (rawDragX + dragAmount).coerceAtLeast(0f)
-                                        }
-                                        if (canLeftSwipe || nextRaw > 0f || rawDragX > 0f) {
-                                            change.consume()
-                                        }
-                                        rawDragX = nextRaw
-                                        val absRaw = kotlin.math.abs(rawDragX)
-                                        if (absRaw > 20f) {
-                                            val sign = if (rawDragX >= 0f) 1f else -1f
-                                            val next = sign * ((absRaw - 20f) * 0.9f).coerceIn(0f, swipeThresholdPx * 1.45f)
-                                            scope.launch { swipeOffsetX.snapTo(next) }
-                                            if (kotlin.math.abs(next) >= swipeThresholdPx && !triggeredThresholdHaptic) {
-                                                triggeredThresholdHaptic = true
-                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                            } else if (kotlin.math.abs(next) < swipeThresholdPx * 0.85f && triggeredThresholdHaptic) {
-                                                triggeredThresholdHaptic = false
-                                            }
-                                        } else if (swipeOffsetX.value != 0f) {
-                                            scope.launch { swipeOffsetX.snapTo(0f) }
-                                        }
+                                        swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.70f, stiffness = 480f))
                                     }
                                 }
-                            )
+                            }
                         }
                     } else Modifier
                 )
@@ -2386,6 +2507,136 @@ private fun InlineSubStepCheckRow(
  * - 右侧 30.5% 低饱和深沉着色副券 + **纯粹高对比质感白大数字（浅色黑曜墨色）** + 微小语义色点
  * - 列表级互斥景深聚焦：轻点纸票内部丝滑延展紧凑细节（完整标题、下一步、可勾选子步骤/备注、3槽位与详情），不割裂外挂、不大幅挤占其他任务！
  */
+private fun leftSwipeActionAccent(action: TodayLeftSwipeAction, tokens: TaskBrainTokens): Color = when (action) {
+    TodayLeftSwipeAction.DELETE -> tokens.semanticUrgent
+    TodayLeftSwipeAction.TONIGHT_20 -> tokens.semanticIndigo
+    TodayLeftSwipeAction.TOMORROW_930 -> tokens.accentBlue
+    TodayLeftSwipeAction.SNOOZE_1H, TodayLeftSwipeAction.SNOOZE_2H, TodayLeftSwipeAction.SMART_SNOOZE -> tokens.semanticGreen
+    TodayLeftSwipeAction.WEEKEND, TodayLeftSwipeAction.TEMP_FOCUS, TodayLeftSwipeAction.PIN_TODAY, TodayLeftSwipeAction.ARCHIVE -> tokens.semanticWarning
+    TodayLeftSwipeAction.DISABLED -> tokens.textMuted
+}
+
+private fun leftSwipeActionIcon(action: TodayLeftSwipeAction): ImageVector = when (action) {
+    TodayLeftSwipeAction.TOMORROW_930 -> Icons.Default.WbSunny
+    TodayLeftSwipeAction.TONIGHT_20 -> Icons.Default.NightsStay
+    TodayLeftSwipeAction.SNOOZE_1H, TodayLeftSwipeAction.SNOOZE_2H, TodayLeftSwipeAction.SMART_SNOOZE -> Icons.Default.Schedule
+    TodayLeftSwipeAction.WEEKEND -> Icons.Default.Weekend
+    TodayLeftSwipeAction.TEMP_FOCUS -> Icons.Default.Bolt
+    TodayLeftSwipeAction.PIN_TODAY -> Icons.Default.PushPin
+    TodayLeftSwipeAction.ARCHIVE -> Icons.Default.Archive
+    TodayLeftSwipeAction.DELETE -> Icons.Default.DeleteOutline
+    TodayLeftSwipeAction.DISABLED -> Icons.Rounded.ChevronRight
+}
+
+/**
+ * 右手大拇指友好型 Q 弹扇形投递轮盘（左滑卡片后在右侧弧形绽放 3 枚磁吸槽位）：
+ * - 上弧 / 正左 / 下弧呈自然大拇指扫掠弧线 `(` 排布，总扫动行程仅需左拉 ~45dp + 上下 ±22dp
+ * - 选中槽位 Q 弹放大并带微弱磁吸拉近，配合卡片微倾角模拟「把签投进对应槽位」的手感
+ */
+@Composable
+private fun LeftSwipeThumbWheelOverlay(
+    slots: List<TodayLeftSwipeAction>,
+    activeSlotIndex: Int,
+    progress: Float,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalTaskBrainTokens.current
+    val density = LocalDensity.current
+    val pillShape = remember { RoundedCornerShape(999.dp) }
+    val clampedProgress = progress.coerceIn(0f, 1f)
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+        horizontalAlignment = Alignment.End
+    ) {
+        slots.take(3).forEachIndexed { idx, action ->
+            val selected = activeSlotIndex == idx
+            val accent = leftSwipeActionAccent(action, tokens)
+            val icon = leftSwipeActionIcon(action)
+
+            // 中槽先绽放、上下两槽微滞后交错弹入
+            val staggerOffset = if (idx == 1) 0f else 0.14f
+            val slotReveal = ((clampedProgress - staggerOffset) / (1f - staggerOffset)).coerceIn(0f, 1f)
+
+            val slotScale by animateFloatAsState(
+                targetValue = when {
+                    selected -> 1.13f
+                    activeSlotIndex >= 0 -> 0.88f
+                    else -> 0.94f
+                },
+                animationSpec = spring(dampingRatio = 0.52f, stiffness = 500f),
+                label = "wheelSlotScale_$idx"
+            )
+            // 右手大拇指自然弧线 `(`：上下两槽微左偏形成包覆弧度，选中时再微向左磁吸靠近卡片
+            val baseArcOffsetDp = if (idx == 1) 0.dp else (-7).dp
+            val activePullDp = if (selected) (-5).dp else 0.dp
+            val slotShiftX by animateDpAsState(
+                targetValue = baseArcOffsetDp + activePullDp,
+                animationSpec = spring(dampingRatio = 0.56f, stiffness = 480f),
+                label = "wheelSlotShiftX_$idx"
+            )
+
+            Surface(
+                modifier = Modifier
+                    .graphicsLayer {
+                        val pop = (0.55f + 0.45f * slotReveal) * slotScale
+                        scaleX = pop
+                        scaleY = pop
+                        alpha = (slotReveal * if (selected) 1f else if (activeSlotIndex >= 0) 0.72f else 0.88f).coerceIn(0f, 1f)
+                        translationX = with(density) { slotShiftX.toPx() } + (1f - slotReveal) * with(density) { 18.dp.toPx() }
+                    },
+                shape = pillShape,
+                color = if (selected) {
+                    if (tokens.isDark) Color(0xEB151C2B) else tokens.surfaceCardElevated
+                } else {
+                    if (tokens.isDark) Color(0xCC0D111A) else tokens.surfaceCard.copy(alpha = 0.94f)
+                },
+                border = BorderStroke(
+                    width = if (selected) 1.3.dp else 0.75.dp,
+                    color = if (selected) accent else accent.copy(alpha = if (tokens.isDark) 0.36f else 0.30f)
+                ),
+                shadowElevation = if (selected) 8.dp else 3.dp,
+                tonalElevation = 0.dp
+            ) {
+                Row(
+                    modifier = Modifier
+                        .background(
+                            if (selected) accent.copy(alpha = if (tokens.isDark) 0.28f else 0.16f)
+                            else accent.copy(alpha = if (tokens.isDark) 0.08f else 0.05f)
+                        )
+                        .padding(horizontal = 9.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = action.label,
+                        tint = if (selected) accent else accent.copy(alpha = 0.84f),
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Text(
+                        text = action.shortWheelLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                        color = if (selected) {
+                            if (tokens.isDark) Color.White else accent
+                        } else tokens.textPrimary.copy(alpha = 0.86f),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 方案 B：可自定义双槽位实体票据卡（锯齿邮票/登机牌风格）
+ * - 默认单行极简，点击聚焦展开执行动作；双击直达详情
+ * - 右滑撕票完成；左滑支持 Q 弹右手大拇指 3 槽扇形投递轮盘或单一快捷动作
+ * - 支持按权重渐进内收的倒金字塔排版（展开聚焦时 Q 弹回弹至 100% 满宽）
+ */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun CustomizableTaskTicketCard(
@@ -2407,8 +2658,13 @@ fun CustomizableTaskTicketCard(
     isTempFocus: Boolean = false,
     onKeycapDoubleTap: (() -> Unit)? = null,
     enableRightSwipe: Boolean = true,
+    enableLeftSwipe: Boolean = enableRightSwipe,
     todayLeftSwipeAction: TodayLeftSwipeAction = TodayLeftSwipeAction.DISABLED,
+    leftSwipeWheelEnabled: Boolean = true,
+    leftSwipeWheelSlots: List<TodayLeftSwipeAction> = TodayLeftSwipeAction.DEFAULT_WHEEL_SLOTS,
     onTodayLeftSwipe: (() -> Unit)? = null,
+    onTodayLeftSwipeAction: ((TodayLeftSwipeAction) -> Unit)? = null,
+    weightPyramidEnabled: Boolean = false,
     tagColorConfigs: Map<String, TagColorConfig> = emptyMap(),
     nagIntervalMinutes: Int = 30,
     quietHoursConfig: com.hemon.taskbrain.util.QuietHoursConfig = com.hemon.taskbrain.util.QuietHoursConfig(),
@@ -2426,8 +2682,25 @@ fun CustomizableTaskTicketCard(
     val isDone = task.status == TaskStatus.DONE
     val isOverdue = isTodo && task.remindAtMillis < System.currentTimeMillis()
 
+    // 倒金字塔权重排版：高权重满宽标准卡，低权重克制内收与紧凑密度；聚焦展开时平滑回弹至 100% 满宽
+    val pyramidWeightFactor = ((task.weight.coerceIn(45, 90) - 45f) / 45f)
+    val applyPyramid = weightPyramidEnabled && isTodo && !isFocused && !isTempFocus
+    val pyramidSideInset by animateDpAsState(
+        targetValue = if (applyPyramid) ((1f - pyramidWeightFactor) * 12f).dp else 0.dp,
+        animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f),
+        label = "pyramidSideInset"
+    )
+    val pyramidVerticalPad by animateDpAsState(
+        targetValue = if (applyPyramid) (9.5f + pyramidWeightFactor * 3.5f).dp else 13.dp,
+        animationSpec = spring(dampingRatio = 0.78f, stiffness = 480f),
+        label = "pyramidVerticalPad"
+    )
+    val pyramidTitleSp = if (applyPyramid) (14.5f + pyramidWeightFactor * 1.5f).sp else 16.sp
+    val pyramidCompactKeycap = applyPyramid && task.weight < 75
+    val pyramidAlphaTarget = if (applyPyramid) (0.88f + pyramidWeightFactor * 0.12f) else 1f
+
     val focusAlpha by animateFloatAsState(
-        targetValue = if (isDimmed) 0.58f else 1f,
+        targetValue = if (isDimmed) 0.58f else pyramidAlphaTarget,
         animationSpec = tween(durationMillis = 150),
         label = "ticketFocusAlpha"
     )
@@ -2437,23 +2710,42 @@ fun CustomizableTaskTicketCard(
     val swipeOffsetX = remember(task.id, task.status) { Animatable(0f) }
     val tearAlpha = remember(task.id, task.status) { Animatable(1f) }
     val tearThresholdPx = with(density) { 88.dp.toPx() }
+    val wheelEngagePx = with(density) { 42.dp.toPx() }
+    val wheelMaxPullPx = with(density) { 112.dp.toPx() }
+    val wheelVerticalStepPx = with(density) { 22.dp.toPx() }
     var triggeredThresholdHaptic by remember(task.id, task.status) { mutableStateOf(false) }
-    var rawDragX by remember(task.id, task.status) { mutableFloatStateOf(0f) }
+    var activeWheelSlot by remember(task.id, task.status) { mutableIntStateOf(-1) }
+    val wheelSlots = remember(leftSwipeWheelSlots) {
+        if (leftSwipeWheelSlots.size == 3) leftSwipeWheelSlots else TodayLeftSwipeAction.DEFAULT_WHEEL_SLOTS
+    }
     val latestOnReopen by rememberUpdatedState(onReopen)
     val latestOnDelete by rememberUpdatedState(onDelete)
     val latestOnTodayLeftSwipe by rememberUpdatedState(onTodayLeftSwipe)
-    val canTodoLeftSwipe = isTodo && enableRightSwipe && todayLeftSwipeAction != TodayLeftSwipeAction.DISABLED && onTodayLeftSwipe != null
-    val todoLeftAccent = when (todayLeftSwipeAction) {
-        TodayLeftSwipeAction.DELETE -> tokens.semanticUrgent
-        TodayLeftSwipeAction.TEMP_FOCUS, TodayLeftSwipeAction.PIN_TODAY -> tokens.semanticWarning
-        else -> tokens.accentBlue
-    }
-    val todoLeftIcon = when (todayLeftSwipeAction) {
-        TodayLeftSwipeAction.DELETE -> Icons.Default.DeleteOutline
-        TodayLeftSwipeAction.TEMP_FOCUS -> Icons.Default.Bolt
-        TodayLeftSwipeAction.PIN_TODAY -> Icons.Default.PushPin
-        else -> Icons.Rounded.ChevronRight
-    }
+    val latestOnTodayLeftSwipeAction by rememberUpdatedState(onTodayLeftSwipeAction)
+    val latestWheelSlots by rememberUpdatedState(wheelSlots)
+    val useWheel = leftSwipeWheelEnabled && onTodayLeftSwipeAction != null
+    val canTodoLeftSwipe = isTodo && enableLeftSwipe && (useWheel || (todayLeftSwipeAction != TodayLeftSwipeAction.DISABLED && (onTodayLeftSwipe != null || onTodayLeftSwipeAction != null)))
+    val todoLeftAccent = leftSwipeActionAccent(todayLeftSwipeAction, tokens)
+    val todoLeftIcon = leftSwipeActionIcon(todayLeftSwipeAction)
+
+    val wheelTiltDeg by animateFloatAsState(
+        targetValue = when (activeWheelSlot) {
+            0 -> -2.6f
+            2 -> 2.6f
+            else -> 0f
+        },
+        animationSpec = spring(dampingRatio = 0.56f, stiffness = 460f),
+        label = "ticketWheelTilt"
+    )
+    val wheelShiftY by animateFloatAsState(
+        targetValue = when (activeWheelSlot) {
+            0 -> with(density) { -6.dp.toPx() }
+            2 -> with(density) { 6.dp.toPx() }
+            else -> 0f
+        },
+        animationSpec = spring(dampingRatio = 0.58f, stiffness = 460f),
+        label = "ticketWheelShiftY"
+    )
 
     val smartLabel = remember(timezone) { TimeUtils.computeSmartSnooze(timezone).first }
 
@@ -2510,20 +2802,25 @@ fun CustomizableTaskTicketCard(
         }
     }
 
-    fun triggerTodoLeftSwipe() {
-        if (isCompleting || !canTodoLeftSwipe) return
+    fun triggerTodoLeftSwipe(chosenAction: TodayLeftSwipeAction) {
+        if (isCompleting || !canTodoLeftSwipe || chosenAction == TodayLeftSwipeAction.DISABLED) return
         triggerConfirmHaptic()
-        if (todayLeftSwipeAction.removesFromToday) {
+        val shouldFlyOut = chosenAction == TodayLeftSwipeAction.DELETE ||
+            chosenAction == TodayLeftSwipeAction.ARCHIVE ||
+            (enableRightSwipe && chosenAction.removesFromToday)
+        if (shouldFlyOut) {
             isCompleting = true
             scope.launch {
                 launch { swipeOffsetX.animateTo(-560f, tween(220)) }
                 tearAlpha.animateTo(0f, tween(200))
-                latestOnTodayLeftSwipe?.invoke()
+                latestOnTodayLeftSwipeAction?.invoke(chosenAction)
+                    ?: latestOnTodayLeftSwipe?.invoke()
             }
         } else {
-            latestOnTodayLeftSwipe?.invoke()
+            latestOnTodayLeftSwipeAction?.invoke(chosenAction)
+                ?: latestOnTodayLeftSwipe?.invoke()
             scope.launch {
-                swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.82f, stiffness = 460f))
+                swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.62f, stiffness = 440f))
             }
         }
     }
@@ -2531,9 +2828,10 @@ fun CustomizableTaskTicketCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .zIndex(if (isFocused) 2f else 0f)
+            .padding(horizontal = pyramidSideInset)
+            .zIndex(if (activeWheelSlot >= 0 || swipeOffsetX.value < -12f) 14f else if (isFocused) 2f else 0f)
     ) {
-        if (isTodo && swipeOffsetX.value > 12f) {
+        if (isTodo && enableRightSwipe && swipeOffsetX.value > 12f) {
             Row(
                 modifier = Modifier
                     .matchParentSize()
@@ -2552,23 +2850,35 @@ fun CustomizableTaskTicketCard(
                 )
             }
         } else if (canTodoLeftSwipe && swipeOffsetX.value < -12f) {
-            val leftRatio = (-swipeOffsetX.value / tearThresholdPx).coerceIn(0.10f, 0.26f)
-            Row(
-                modifier = Modifier
-                    .matchParentSize()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(todoLeftAccent.copy(alpha = leftRatio))
-                    .padding(end = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
-            ) {
-                Text(
-                    text = if (-swipeOffsetX.value >= tearThresholdPx) todayLeftSwipeAction.releaseHint else todayLeftSwipeAction.swipeHint,
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = todoLeftAccent
+            if (useWheel) {
+                val bloomProgress = ((-swipeOffsetX.value - 12f) / (wheelMaxPullPx * 0.72f)).coerceIn(0f, 1f)
+                LeftSwipeThumbWheelOverlay(
+                    slots = wheelSlots,
+                    activeSlotIndex = activeWheelSlot,
+                    progress = bloomProgress,
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 4.dp)
                 )
-                Icon(todoLeftIcon, null, tint = todoLeftAccent, modifier = Modifier.size(18.dp))
+            } else {
+                val leftRatio = (-swipeOffsetX.value / tearThresholdPx).coerceIn(0.10f, 0.26f)
+                Row(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(todoLeftAccent.copy(alpha = leftRatio))
+                        .padding(end = 20.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
+                ) {
+                    Text(
+                        text = if (-swipeOffsetX.value >= tearThresholdPx) todayLeftSwipeAction.releaseHint else todayLeftSwipeAction.swipeHint,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = todoLeftAccent
+                    )
+                    Icon(todoLeftIcon, null, tint = todoLeftAccent, modifier = Modifier.size(18.dp))
+                }
             }
         } else if (isDone && swipeOffsetX.value > 12f) {
             Row(
@@ -2609,93 +2919,151 @@ fun CustomizableTaskTicketCard(
             }
         }
 
-        // 统一实体纸票外壳：上半部 18 齿微齿双色主票 + 聚焦时内部无缝延展的紧凑细节折页
+        // 统一实体纸票外壳：上半部大圆角半透玻璃主票 + 聚焦时内部无缝延展的紧凑细节折页
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer {
                     translationX = swipeOffsetX.value
-                    rotationZ = (swipeOffsetX.value / 110f).coerceIn(-3.0f, 3.6f)
+                    translationY = wheelShiftY
+                    rotationZ = if (useWheel && swipeOffsetX.value < 0f) {
+                        wheelTiltDeg + (swipeOffsetX.value / 190f).coerceIn(-1.2f, 0f)
+                    } else {
+                        (swipeOffsetX.value / 110f).coerceIn(-3.0f, 3.6f)
+                    }
                     alpha = tearAlpha.value * focusAlpha
                 }
                 .then(
-                    if ((isTodo && enableRightSwipe) || isDone) {
-                        Modifier.pointerInput(task.id, task.status, enableRightSwipe, canTodoLeftSwipe, todayLeftSwipeAction) {
+                    if ((isTodo && (enableRightSwipe || canTodoLeftSwipe)) || isDone) {
+                        Modifier.pointerInput(task.id, task.status, enableRightSwipe, canTodoLeftSwipe, useWheel, todayLeftSwipeAction) {
                             val velocityTracker = VelocityTracker()
                             val deadZonePx = with(density) { 10.dp.toPx() }
                             val rubberDim = tearThresholdPx * 1.4f
-                            detectHorizontalDragGestures(
-                                onDragStart = {
-                                    velocityTracker.resetTracking()
-                                    // 可中断：从当前在屏位置续接，不跳变
-                                    rawDragX = swipeOffsetX.value
-                                    scope.launch { swipeOffsetX.stop() }
-                                    triggeredThresholdHaptic = kotlin.math.abs(rawDragX) >= tearThresholdPx
-                                },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    velocityTracker.addPosition(change.uptimeMillis, change.position)
-                                    val nextRaw = if (isTodo && !canTodoLeftSwipe) {
-                                        (rawDragX + dragAmount).coerceAtLeast(0f)
-                                    } else {
-                                        rawDragX + dragAmount
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                if (isCompleting) return@awaitEachGesture
+                                velocityTracker.resetTracking()
+                                var rawDragX = swipeOffsetX.value
+                                var rawDragY = 0f
+                                var allowGesture = false
+                                val slop = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                                    val canDir = when {
+                                        isDone -> true
+                                        over > 0f -> isTodo && enableRightSwipe
+                                        over < 0f -> canTodoLeftSwipe
+                                        else -> false
                                     }
-                                    // 仅在卡片自身承接的滑动方向上消费事件，避免与外层空白区左右滑切页冲突
-                                    if (isDone || canTodoLeftSwipe || nextRaw > 0f || rawDragX > 0f) {
+                                    if (canDir) {
                                         change.consume()
+                                        rawDragX += over
+                                        allowGesture = true
                                     }
-                                    rawDragX = nextRaw
-                                    if (kotlin.math.abs(rawDragX) > deadZonePx) {
-                                        val absRaw = kotlin.math.abs(rawDragX)
-                                        val sign = if (rawDragX >= 0f) 1f else -1f
-                                        // 阈值内 1:1 跟手，越界后渐进橡皮筋阻尼（无硬撞墙感）
-                                        val visualX = if (absRaw <= tearThresholdPx) {
-                                            rawDragX * 0.92f
+                                }
+                                if (slop == null || !allowGesture) return@awaitEachGesture
+
+                                scope.launch { swipeOffsetX.stop() }
+                                triggeredThresholdHaptic = abs(rawDragX) >= tearThresholdPx
+                                activeWheelSlot = -1
+
+                                var cancelled = false
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val ch = event.changes.firstOrNull { it.id == down.id }
+                                    if (ch == null) {
+                                        cancelled = true
+                                        break
+                                    }
+                                    if (!ch.pressed) break
+                                    val delta = ch.positionChange()
+                                    ch.consume()
+                                    velocityTracker.addPosition(ch.uptimeMillis, ch.position)
+
+                                    val nextRawX = when {
+                                        isDone -> rawDragX + delta.x
+                                        isTodo && !canTodoLeftSwipe -> (rawDragX + delta.x).coerceAtLeast(0f)
+                                        isTodo && !enableRightSwipe -> (rawDragX + delta.x).coerceAtMost(0f)
+                                        else -> rawDragX + delta.x
+                                    }
+                                    rawDragX = nextRawX
+                                    rawDragY += delta.y
+
+                                    val absRaw = abs(rawDragX)
+                                    if (absRaw > deadZonePx) {
+                                        if (canTodoLeftSwipe && useWheel && rawDragX < 0f) {
+                                            val pull = absRaw - deadZonePx
+                                            val visualLeft = if (pull <= wheelMaxPullPx) {
+                                                pull * 0.90f
+                                            } else {
+                                                wheelMaxPullPx * 0.90f + TaskBrainMotion.rubberband(pull - wheelMaxPullPx, wheelMaxPullPx * 0.55f)
+                                            }
+                                            scope.launch { swipeOffsetX.snapTo(-visualLeft) }
+                                            if (visualLeft >= wheelEngagePx) {
+                                                val targetSlot = when {
+                                                    rawDragY < -wheelVerticalStepPx -> 0
+                                                    rawDragY > wheelVerticalStepPx -> 2
+                                                    else -> 1
+                                                }
+                                                if (targetSlot != activeWheelSlot) {
+                                                    activeWheelSlot = targetSlot
+                                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                }
+                                            } else if (visualLeft < wheelEngagePx * 0.72f && activeWheelSlot != -1) {
+                                                activeWheelSlot = -1
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            }
                                         } else {
-                                            sign * (tearThresholdPx * 0.92f + TaskBrainMotion.rubberband(absRaw - tearThresholdPx, rubberDim))
+                                            if (activeWheelSlot != -1) activeWheelSlot = -1
+                                            val sign = if (rawDragX >= 0f) 1f else -1f
+                                            val visualX = if (absRaw <= tearThresholdPx) {
+                                                rawDragX * 0.92f
+                                            } else {
+                                                sign * (tearThresholdPx * 0.92f + TaskBrainMotion.rubberband(absRaw - tearThresholdPx, rubberDim))
+                                            }
+                                            scope.launch { swipeOffsetX.snapTo(visualX) }
+                                            if (abs(visualX) >= tearThresholdPx && !triggeredThresholdHaptic) {
+                                                triggeredThresholdHaptic = true
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            } else if (abs(visualX) < tearThresholdPx * 0.85f && triggeredThresholdHaptic) {
+                                                triggeredThresholdHaptic = false
+                                            }
                                         }
-                                        scope.launch { swipeOffsetX.snapTo(visualX) }
-                                        if (kotlin.math.abs(visualX) >= tearThresholdPx && !triggeredThresholdHaptic) {
-                                            triggeredThresholdHaptic = true
-                                            view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                        } else if (kotlin.math.abs(visualX) < tearThresholdPx * 0.85f && triggeredThresholdHaptic) {
-                                            triggeredThresholdHaptic = false
-                                        }
-                                    } else if (swipeOffsetX.value != 0f) {
-                                        scope.launch { swipeOffsetX.snapTo(0f) }
+                                    } else {
+                                        if (activeWheelSlot != -1) activeWheelSlot = -1
+                                        if (swipeOffsetX.value != 0f) scope.launch { swipeOffsetX.snapTo(0f) }
                                     }
-                                },
-                                onDragEnd = {
-                                    val vx = velocityTracker.calculateVelocity().x
-                                    val currentX = swipeOffsetX.value
-                                    // Apple WWDC 动量投影：轻快一甩即可按轨迹自然提交
-                                    val projectedX = currentX + TaskBrainMotion.projectMomentum(vx, decelerationRate = 0.990f)
+                                }
+
+                                val chosenSlot = activeWheelSlot
+                                activeWheelSlot = -1
+                                val vx = velocityTracker.calculateVelocity().x
+                                val currentX = swipeOffsetX.value
+                                val projectedX = currentX + TaskBrainMotion.projectMomentum(vx, decelerationRate = 0.990f)
+                                if (!cancelled) {
                                     when {
                                         isTodo && enableRightSwipe && (currentX >= tearThresholdPx || (currentX > deadZonePx && projectedX >= tearThresholdPx * 1.15f)) ->
                                             triggerTearComplete()
-                                        canTodoLeftSwipe && (currentX <= -tearThresholdPx || (currentX < -deadZonePx && projectedX <= -tearThresholdPx * 1.15f)) ->
-                                            triggerTodoLeftSwipe()
+                                        canTodoLeftSwipe && useWheel && chosenSlot in 0..2 ->
+                                            triggerTodoLeftSwipe(latestWheelSlots[chosenSlot])
+                                        canTodoLeftSwipe && !useWheel && (currentX <= -tearThresholdPx || (currentX < -deadZonePx && projectedX <= -tearThresholdPx * 1.15f)) ->
+                                            triggerTodoLeftSwipe(todayLeftSwipeAction)
                                         isDone && (currentX >= tearThresholdPx || (currentX > deadZonePx && projectedX >= tearThresholdPx * 1.15f)) ->
                                             triggerSwipeReopen()
                                         isDone && (currentX <= -tearThresholdPx || (currentX < -deadZonePx && projectedX <= -tearThresholdPx * 1.15f)) ->
                                             triggerSwipeDelete()
                                         else -> scope.launch {
-                                            // 速度无缝交接给回弹弹簧
                                             swipeOffsetX.animateTo(
                                                 targetValue = 0f,
-                                                animationSpec = spring(dampingRatio = 0.84f, stiffness = 460f),
+                                                animationSpec = spring(dampingRatio = 0.64f, stiffness = 440f),
                                                 initialVelocity = vx
                                             )
                                         }
                                     }
-                                    rawDragX = 0f
-                                },
-                                onDragCancel = {
-                                    rawDragX = 0f
+                                } else {
                                     scope.launch {
-                                        swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = 480f))
+                                        swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 480f))
                                     }
                                 }
-                            )
+                            }
                         }
                     } else Modifier
                 )
@@ -2771,7 +3139,7 @@ fun CustomizableTaskTicketCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(start = 16.dp, end = 12.dp, top = 13.dp, bottom = 13.dp),
+                        .padding(start = 16.dp, end = 12.dp, top = pyramidVerticalPad, bottom = pyramidVerticalPad),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
@@ -2825,7 +3193,7 @@ fun CustomizableTaskTicketCard(
                             Text(
                                 text = task.title,
                                 style = MaterialTheme.typography.titleMedium.copy(
-                                    fontSize = 16.sp,
+                                    fontSize = pyramidTitleSp,
                                     fontWeight = FontWeight.SemiBold
                                 ),
                                 color = tokens.textPrimary,
@@ -2871,8 +3239,8 @@ fun CustomizableTaskTicketCard(
                             if (primaryTag != null) {
                                 val cfg = tagColorConfigs[primaryTag]
                                 val autoColored = cfg?.autoColor ?: true
-                                val tagColor = if (autoColored && cfg != null) {
-                                    Color(if (tokens.isDark) cfg.palette.darkColorHex else cfg.palette.lightColorHex)
+                                val tagColor = if (autoColored) {
+                                    Color(cfg?.resolveColorHex(tokens.isDark) ?: TagColorSpectrum.fallbackColorHex(primaryTag, tokens.isDark))
                                 } else {
                                     tokens.textSecondary
                                 }
@@ -2902,7 +3270,8 @@ fun CustomizableTaskTicketCard(
                         weight = task.weight,
                         status = task.status,
                         isTempFocus = isTempFocus,
-                        onDoubleTap = onKeycapDoubleTap ?: { onLeftSwipeTempFocus() }
+                        onDoubleTap = onKeycapDoubleTap ?: { onLeftSwipeTempFocus() },
+                        compact = pyramidCompactKeycap
                     )
                 }
             }
@@ -3488,72 +3857,142 @@ fun PermanentQuickCaptureBar(
                 }
             }
 
-            // 2. 单槽位 AnimatedContent 平滑切换「收起键盘(+)」与「4枚多媒体按钮」，强 ease-out 零尾帧顿挫
+            // 2. 预挂载零冷重组 + 单弹簧 Q 弹交错绽放（彻底根治收起键盘时拍照/图片/附件图标挤回卡顿）
             val reduceMotionBar = rememberReduceMotion()
-            AnimatedContent(
-                targetState = expandedInput,
-                transitionSpec = {
-                    if (reduceMotionBar) {
-                        fadeIn(tween(120)) togetherWith fadeOut(tween(90))
-                    } else {
-                        (fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut)) +
-                            scaleIn(initialScale = 0.94f, animationSpec = tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut))) togetherWith
-                            (fadeOut(tween(95, easing = TaskBrainMotion.EaseOut)) +
-                                scaleOut(targetScale = 0.94f, animationSpec = tween(95, easing = TaskBrainMotion.EaseOut))) using
-                            SizeTransform(clip = false) { _, _ -> tween(180, easing = TaskBrainMotion.EaseOut) }
-                    }
-                },
-                label = "captureBarToolsSwitch"
-            ) { isExpanded ->
-                if (isExpanded) {
-                    DetachedGlassIconCircle(
-                        icon = Icons.Rounded.Add,
-                        contentDescription = "收起键盘并切换拍照/相册/附件",
-                        enabled = !isAnalyzing,
-                        iconSize = 24.dp,
-                        onClick = {
-                            focusManager.clearFocus()
-                            keyboardController?.hide()
-                        }
-                    )
+            val toolsExpandProgress by animateFloatAsState(
+                targetValue = if (expandedInput) 0f else 1f,
+                animationSpec = if (reduceMotionBar) {
+                    tween(110)
                 } else {
+                    spring(dampingRatio = 0.64f, stiffness = 340f)
+                },
+                label = "captureToolsQSpring"
+            )
+            val iconGlidePx = remember(barDensity) { with(barDensity) { 18.dp.toPx() } }
+
+            Layout(
+                content = {
+                    // Child 0: 展开键盘时的「+」收起钮（旋转淡出，零卸载）
+                    Box(
+                        modifier = Modifier.graphicsLayer {
+                            val plusVis = (1f - toolsExpandProgress * 2.1f).coerceIn(0f, 1f)
+                            alpha = plusVis
+                            val sc = 0.62f + 0.38f * plusVis
+                            scaleX = sc
+                            scaleY = sc
+                            rotationZ = (1f - plusVis) * 45f
+                        }
+                    ) {
+                        DetachedGlassIconCircle(
+                            icon = Icons.Rounded.Add,
+                            contentDescription = "收起键盘并切换拍照/相册/附件",
+                            enabled = !isAnalyzing && toolsExpandProgress < 0.5f,
+                            iconSize = 24.dp,
+                            onClick = {
+                                focusManager.clearFocus()
+                                keyboardController?.hide()
+                            }
+                        )
+                    }
+
+                    // Child 1: 拍照 / 相册 / 附件三枚图标（预挂载常驻，随弹簧右向左交错 Q 弹绽放）
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        DetachedGlassIconCircle(
-                            icon = Icons.Rounded.PhotoCamera,
-                            contentDescription = "拍照",
-                            enabled = !isAnalyzing && !isParsingDocs,
-                            auroraPhaseOffset = -0.10f,
-                            onClick = {
-                                focusManager.clearFocus()
-                                keyboardController?.hide()
-                                onRequestCamera()
+                        val toolsClickable = !isAnalyzing && !isParsingDocs && toolsExpandProgress > 0.5f
+                        // 拍照（最左，轻微滞后跟弹）
+                        Box(
+                            modifier = Modifier.graphicsLayer {
+                                val p = ((toolsExpandProgress - 0.10f) / 0.90f).coerceIn(0f, 1.12f)
+                                alpha = p.coerceIn(0f, 1f)
+                                val sc = 0.56f + 0.44f * p
+                                scaleX = sc
+                                scaleY = sc
+                                translationX = (1f - p.coerceIn(0f, 1.06f)) * iconGlidePx * 1.4f
                             }
+                        ) {
+                            DetachedGlassIconCircle(
+                                icon = Icons.Rounded.PhotoCamera,
+                                contentDescription = "拍照",
+                                enabled = toolsClickable,
+                                auroraPhaseOffset = -0.10f,
+                                onClick = {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                    onRequestCamera()
+                                }
+                            )
+                        }
+                        // 相册（中间）
+                        Box(
+                            modifier = Modifier.graphicsLayer {
+                                val p = ((toolsExpandProgress - 0.05f) / 0.95f).coerceIn(0f, 1.12f)
+                                alpha = p.coerceIn(0f, 1f)
+                                val sc = 0.56f + 0.44f * p
+                                scaleX = sc
+                                scaleY = sc
+                                translationX = (1f - p.coerceIn(0f, 1.06f)) * iconGlidePx
+                            }
+                        ) {
+                            DetachedGlassIconCircle(
+                                icon = Icons.Rounded.Image,
+                                contentDescription = "相册",
+                                enabled = toolsClickable,
+                                auroraPhaseOffset = -0.13f,
+                                onClick = {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                    onRequestGallery()
+                                }
+                            )
+                        }
+                        // 附件（最右，率先弹出）
+                        Box(
+                            modifier = Modifier.graphicsLayer {
+                                val p = (toolsExpandProgress * 1.08f).coerceIn(0f, 1.12f)
+                                alpha = p.coerceIn(0f, 1f)
+                                val sc = 0.56f + 0.44f * p
+                                scaleX = sc
+                                scaleY = sc
+                                translationX = (1f - p.coerceIn(0f, 1.06f)) * iconGlidePx * 0.6f
+                            }
+                        ) {
+                            DetachedGlassIconCircle(
+                                icon = Icons.Rounded.AttachFile,
+                                contentDescription = "附件",
+                                enabled = toolsClickable,
+                                iconRotation = 45f,
+                                auroraPhaseOffset = -0.15f,
+                                onClick = {
+                                    focusManager.clearFocus()
+                                    keyboardController?.hide()
+                                    onRequestDocument()
+                                }
+                            )
+                        }
+                    }
+                }
+            ) { measurables, constraints ->
+                val loose = constraints.copy(minWidth = 0, maxWidth = androidx.compose.ui.unit.Constraints.Infinity)
+                val plusPlaceable = measurables[0].measure(loose)
+                val rowPlaceable = measurables[1].measure(loose)
+                val collapsedW = plusPlaceable.width
+                val expandedW = rowPlaceable.width
+                val rawWidth = collapsedW + (expandedW - collapsedW) * toolsExpandProgress
+                val width = rawWidth.roundToInt().coerceIn(collapsedW, (expandedW * 1.06f).roundToInt())
+                val height = maxOf(plusPlaceable.height, rowPlaceable.height)
+                layout(width, height) {
+                    if (toolsExpandProgress < 0.65f) {
+                        plusPlaceable.placeRelative(
+                            x = width - plusPlaceable.width,
+                            y = (height - plusPlaceable.height) / 2
                         )
-                        DetachedGlassIconCircle(
-                            icon = Icons.Rounded.Image,
-                            contentDescription = "相册",
-                            enabled = !isAnalyzing && !isParsingDocs,
-                            auroraPhaseOffset = -0.13f,
-                            onClick = {
-                                focusManager.clearFocus()
-                                keyboardController?.hide()
-                                onRequestGallery()
-                            }
-                        )
-                        DetachedGlassIconCircle(
-                            icon = Icons.Rounded.AttachFile,
-                            contentDescription = "附件",
-                            enabled = !isAnalyzing && !isParsingDocs,
-                            iconRotation = 45f,
-                            auroraPhaseOffset = -0.15f,
-                            onClick = {
-                                focusManager.clearFocus()
-                                keyboardController?.hide()
-                                onRequestDocument()
-                            }
+                    }
+                    if (toolsExpandProgress > 0.02f) {
+                        rowPlaceable.placeRelative(
+                            x = width - rowPlaceable.width,
+                            y = (height - rowPlaceable.height) / 2
                         )
                     }
                 }

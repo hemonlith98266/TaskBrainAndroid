@@ -71,6 +71,7 @@ import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CleaningServices
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -167,6 +168,8 @@ import com.hemon.taskbrain.ui.viewmodel.CalendarIndex
 import com.hemon.taskbrain.ui.viewmodel.FocusTab
 import com.hemon.taskbrain.ui.viewmodel.TaskSortMode
 import com.hemon.taskbrain.ui.viewmodel.TopSection
+import com.hemon.taskbrain.data.settings.TagCeramicPalette
+import com.hemon.taskbrain.data.settings.TagColorSpectrum
 import com.hemon.taskbrain.util.TimeUtils
 import kotlinx.coroutines.delay
 import java.time.Instant
@@ -186,6 +189,7 @@ import java.util.Locale
 fun FocusScreen(
     allTasks: List<TaskWithSubSteps>,
     settings: SettingsState,
+    systemTimezoneId: String = java.time.ZoneId.systemDefault().id,
     topSection: TopSection,
     selectedTab: FocusTab,
     sortMode: TaskSortMode,
@@ -201,6 +205,8 @@ fun FocusScreen(
     legacyTags: List<String>,
     onAddCustomTag: (String) -> Unit,
     onRemoveCustomTag: (String) -> Unit,
+    onUpdateTagColorConfig: (String, Boolean, TagCeramicPalette, Long?) -> Unit = { _, _, _, _ -> },
+    onRandomizeTagColor: (String) -> Unit = {},
     onToggleHoliday: (String) -> Unit,
     onToggleSearch: (Boolean) -> Unit,
     onSearchQueryChange: (String) -> Unit,
@@ -236,8 +242,8 @@ fun FocusScreen(
         }
     }
     val now = liveNowMillis
-    val todayDate = remember(settings.timezone, now) { TimeUtils.toLocalDate(now, settings.timezone) }
-    val endOfToday = remember(settings.timezone, todayDate) {
+    val todayDate = remember(settings.timezone, systemTimezoneId, now) { TimeUtils.toLocalDate(now, settings.timezone) }
+    val endOfToday = remember(settings.timezone, systemTimezoneId, todayDate) {
         TimeUtils.endOfTodayMillis(settings.timezone, now)
     }
 
@@ -249,10 +255,13 @@ fun FocusScreen(
     }
     val doneOnlyCount = remember(allTasks) { allTasks.count { it.task.status == TaskStatus.DONE } }
     val overdueCount = remember(allTodo, now) { allTodo.count { it.task.remindAtMillis < now } }
+    val overdueLowPriorityCount = remember(allTodo, now) {
+        allTodo.count { it.task.remindAtMillis < now && it.task.weight < 70 }
+    }
     val urgentCount = remember(allTodo) { allTodo.count { it.task.weight >= 90 } }
     val showRescueCapsule = allTodo.size >= 5 || overdueCount >= 2
 
-    val dateSubtitle = remember(settings.timezone, todayDate) {
+    val dateSubtitle = remember(settings.timezone, systemTimezoneId, todayDate) {
         val zone = TimeUtils.safeZoneId(settings.timezone)
         Instant.ofEpochMilli(now).atZone(zone)
             .format(DateTimeFormatter.ofPattern("EEEE · M月d日", Locale.CHINA))
@@ -289,6 +298,13 @@ fun FocusScreen(
         }
     }
 
+    // 返回键分层拦截：日历视图先退回清单视图，不直接退出应用；搜索/多选态优先收起
+    BackHandler(enabled = topSection == TopSection.CALENDAR) {
+        onSelectTopSection(TopSection.LIST)
+    }
+    BackHandler(enabled = searchActive) {
+        onToggleSearch(false)
+    }
     BackHandler(enabled = isSelectionMode) {
         isSelectionMode = false
         selectedTaskIds = emptySet()
@@ -585,6 +601,14 @@ fun FocusScreen(
                     onClearFocus = { focusedTaskId = null },
                     onSelectTab = onSelectTab,
                     onToggleSort = onToggleSort,
+                    overdueLowPriorityCount = overdueLowPriorityCount,
+                    onOpenArchiveOverdue = {
+                        if (overdueLowPriorityCount > 0) {
+                            showArchiveConfirm = true
+                        } else {
+                            onArchiveOverdueLowPriority()
+                        }
+                    },
                     onOpenTagSheet = { showTagSheet = true },
                     onOpenRescueMode = onOpenRescueMode,
                     onOpenManualAdd = { showManualDialog = true },
@@ -821,8 +845,9 @@ fun FocusScreen(
             onSelectTag = onSelectTag,
             onAddCustomTag = onAddCustomTag,
             onRemoveTag = onRemoveCustomTag,
+            onUpdateTagColorConfig = onUpdateTagColorConfig,
+            onRandomizeTagColor = onRandomizeTagColor,
             onEnterMultiSelect = { enterMultiSelect(null) },
-            onOpenArchiveOverdue = { showArchiveConfirm = true },
             onDismiss = { showTagSheet = false }
         )
 
@@ -864,7 +889,12 @@ fun FocusScreen(
             containerColor = tokens.surfaceCardElevated,
             shape = RoundedCornerShape(24.dp),
             title = { Text("一键归档过期低优备忘", color = tokens.textPrimary, fontWeight = FontWeight.Bold) },
-            text = { Text("将把所有已过提醒时间且权重 < 70 的待办移入归档并取消闹钟。确认继续？", color = tokens.textSecondary) },
+            text = {
+                Text(
+                    "当前共 $overdueLowPriorityCount 条已过提醒时间且权重 < 70 的低优待办，将移入档案库并取消闹钟。确认继续？",
+                    color = tokens.textSecondary
+                )
+            },
             confirmButton = {
                 TextButton(onClick = {
                     showArchiveConfirm = false
@@ -951,6 +981,8 @@ private fun ListSectionContent(
     onClearFocus: () -> Unit,
     onSelectTab: (FocusTab) -> Unit,
     onToggleSort: () -> Unit,
+    overdueLowPriorityCount: Int,
+    onOpenArchiveOverdue: () -> Unit,
     onOpenTagSheet: () -> Unit,
     onOpenRescueMode: () -> Unit,
     onOpenManualAdd: () -> Unit,
@@ -1128,6 +1160,56 @@ private fun ListSectionContent(
                     horizontalArrangement = Arrangement.spacedBy(7.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    // 单独拎出的「归档过期低优」快捷按钮（紧挨标签按钮，有可清理项时亮暖琥珀角标）
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .bounceClick {
+                                listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                onOpenArchiveOverdue()
+                            }
+                            .auroraSquircleTileSurface(
+                                cornerRadius = 10.5.dp,
+                                tokens = tokens,
+                                elevation = if (tokens.isDark) 7.dp else 9.dp,
+                                auroraPhaseOffset = -0.14f
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        if (overdueLowPriorityCount > 0) {
+                            Icon(
+                                imageVector = Icons.Rounded.CleaningServices,
+                                contentDescription = "归档过期低优（$overdueLowPriorityCount 条）",
+                                tint = tokens.semanticWarning,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .padding(top = 4.dp, end = 4.dp)
+                                    .clip(CircleShape)
+                                    .background(tokens.semanticWarning)
+                                    .padding(horizontal = 4.dp, vertical = 0.5.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = if (overdueLowPriorityCount > 9) "9+" else "$overdueLowPriorityCount",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 8.5.sp, fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color(0xFF14110B),
+                                    maxLines = 1
+                                )
+                            }
+                        } else {
+                            AuroraReactiveIcon(
+                                imageVector = Icons.Rounded.CleaningServices,
+                                contentDescription = "归档过期低优",
+                                auroraPhaseOffset = -0.14f,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
                     if (selectedTag != null) {
                         BorderlessFilterItem(
                             label = "#${selectedTag.take(4)}",
@@ -1798,13 +1880,14 @@ private fun FocusTabTaskList(
                         onChangeTempFocusMinutes = { min -> onActivateTempFocus(tabSpotlightItem.task.id, min) },
                         onClearTempFocus = onClearTempFocus,
                         enableRightSwipe = allowRightSwipeComplete,
-                        todayLeftSwipeAction = if (allowRightSwipeComplete) settings.todayLeftSwipeAction else TodayLeftSwipeAction.DISABLED,
-                        onTodayLeftSwipe = if (allowRightSwipeComplete) {
-                            {
-                                onClearFocus()
-                                onTodayLeftSwipe(tabSpotlightItem, settings.todayLeftSwipeAction)
-                            }
-                        } else null,
+                        enableLeftSwipe = true,
+                        todayLeftSwipeAction = settings.todayLeftSwipeAction,
+                        leftSwipeWheelEnabled = settings.leftSwipeWheelEnabled,
+                        leftSwipeWheelSlots = settings.leftSwipeWheelSlots,
+                        onTodayLeftSwipeAction = { action ->
+                            onClearFocus()
+                            onTodayLeftSwipe(tabSpotlightItem, action)
+                        },
                         onLongClick = { onEnterMultiSelect(tabSpotlightItem.task.id) },
                         tagColorConfigs = settings.tagColorConfigs
                     )
@@ -1970,6 +2053,15 @@ private fun FocusTabTaskList(
                                     else onActivateTempFocus(item.task.id, null)
                                 },
                                 enableRightSwipe = false,
+                                enableLeftSwipe = true,
+                                todayLeftSwipeAction = settings.todayLeftSwipeAction,
+                                leftSwipeWheelEnabled = settings.leftSwipeWheelEnabled,
+                                leftSwipeWheelSlots = settings.leftSwipeWheelSlots,
+                                onTodayLeftSwipeAction = { action ->
+                                    onClearFocus()
+                                    onTodayLeftSwipe(item, action)
+                                },
+                                weightPyramidEnabled = sortMode == TaskSortMode.WEIGHT_DESC,
                                 tagColorConfigs = settings.tagColorConfigs,
                                 nagIntervalMinutes = settings.nagIntervalMinutes,
                                 quietHoursConfig = settings.quietHoursConfig
@@ -2008,6 +2100,15 @@ private fun FocusTabTaskList(
                             else onActivateTempFocus(item.task.id, null)
                         },
                         enableRightSwipe = false,
+                        enableLeftSwipe = true,
+                        todayLeftSwipeAction = settings.todayLeftSwipeAction,
+                        leftSwipeWheelEnabled = settings.leftSwipeWheelEnabled,
+                        leftSwipeWheelSlots = settings.leftSwipeWheelSlots,
+                        onTodayLeftSwipeAction = { action ->
+                            onClearFocus()
+                            onTodayLeftSwipe(item, action)
+                        },
+                        weightPyramidEnabled = sortMode == TaskSortMode.WEIGHT_DESC,
                         tagColorConfigs = settings.tagColorConfigs,
                         nagIntervalMinutes = settings.nagIntervalMinutes,
                         quietHoursConfig = settings.quietHoursConfig
@@ -2120,13 +2221,17 @@ private fun FocusTabTaskList(
                                 else onActivateTempFocus(item.task.id, null)
                             },
                             enableRightSwipe = allowRightSwipeComplete,
-                            todayLeftSwipeAction = if (allowRightSwipeComplete) settings.todayLeftSwipeAction else TodayLeftSwipeAction.DISABLED,
-                            onTodayLeftSwipe = if (allowRightSwipeComplete) {
-                                {
+                            enableLeftSwipe = tab != FocusTab.DONE_AND_ARCHIVED,
+                            todayLeftSwipeAction = if (tab != FocusTab.DONE_AND_ARCHIVED) settings.todayLeftSwipeAction else TodayLeftSwipeAction.DISABLED,
+                            leftSwipeWheelEnabled = settings.leftSwipeWheelEnabled,
+                            leftSwipeWheelSlots = settings.leftSwipeWheelSlots,
+                            onTodayLeftSwipeAction = if (tab != FocusTab.DONE_AND_ARCHIVED) {
+                                { action ->
                                     onClearFocus()
-                                    onTodayLeftSwipe(item, settings.todayLeftSwipeAction)
+                                    onTodayLeftSwipe(item, action)
                                 }
                             } else null,
+                            weightPyramidEnabled = sortMode == TaskSortMode.WEIGHT_DESC && tab != FocusTab.DONE_AND_ARCHIVED && !isSelectionMode,
                             tagColorConfigs = settings.tagColorConfigs,
                             nagIntervalMinutes = settings.nagIntervalMinutes,
                             quietHoursConfig = settings.quietHoursConfig
@@ -2151,10 +2256,8 @@ private fun TagTaskStackCard(
 ) {
     val tokens = LocalTaskBrainTokens.current
     val topTask = items.first().task
-    val accentColor = remember(tagColorConfig, tokens.isDark, tokens.accentBlue) {
-        tagColorConfig?.palette?.let { p ->
-            Color(if (tokens.isDark) p.darkColorHex else p.lightColorHex)
-        } ?: tokens.accentBlue
+    val accentColor = remember(tagName, tagColorConfig, tokens.isDark) {
+        Color(tagColorConfig?.resolveColorHex(tokens.isDark) ?: TagColorSpectrum.fallbackColorHex(tagName, tokens.isDark))
     }
     Box(
         modifier = Modifier

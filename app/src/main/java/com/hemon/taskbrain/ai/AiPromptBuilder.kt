@@ -22,6 +22,7 @@ object AiPromptBuilder {
         weekendQuietStartLabel: String = "00:00",
         weekendQuietEndLabel: String = "10:00"
     ): String {
+        val resolvedTimezone = TimeUtils.safeZoneId(timezone).id
         val tagConstraint = if (preferredTags.isNotEmpty()) {
             val joined = preferredTags.joinToString("、")
             "严格从用户常用标签库【$joined】中选择最贴合的 1 个（最多不超过 1 个，不含 #）；其中凡涉及发邮件/回邮件/抄送/发送附件给他人，**优先识别为「发邮件」**；严禁随意自造“门禁”“监控”“预算”等零碎的一次性标签；若确实无匹配可返回空数组 []。"
@@ -38,7 +39,7 @@ object AiPromptBuilder {
 
 【输出铁律】
 1. 只允许输出一个合法的纯 JSON 对象 `{"tasks": [...]}`，严禁输出任何 Markdown 代码块标记（如 ```json）、解释说明或多余前后缀。
-2. 统一时区：所有时间推算必须严格基于传入的设定时区 `$timezone`（自动适配冬夏令时）。
+2. 统一时区：所有时间推算必须严格基于传入的设定时区 `$resolvedTimezone`（自动适配冬夏令时）。
 
 【时间排期规则】
 - 规则 A（显式/相对时间绝对优先）：
@@ -117,8 +118,9 @@ object AiPromptBuilder {
             }
         }
         return buildString {
+            val resolvedTimezone = TimeUtils.safeZoneId(timezone).id
             appendLine("【设备当前精确时间】$nowFormatted")
-            appendLine("【设定时区】$timezone")
+            appendLine("【设定时区】$resolvedTimezone")
             appendLine("【本地未完成任务快照（短序号寻址用）】")
             appendLine(todosJson)
             appendLine()
@@ -156,11 +158,12 @@ object AiPromptBuilder {
         timezone: String,
         todos: List<TaskEntity>
     ): String = buildString {
-        appendLine("当前时间：$nowFormatted ($timezone)")
+        val resolvedTimezone = TimeUtils.safeZoneId(timezone).id
+        appendLine("当前时间：$nowFormatted ($resolvedTimezone)")
         appendLine("待办列表：")
         todos.take(25).forEach { t ->
             appendLine(
-                "- id=${t.id} | weight=${t.weight} | remind=${TimeUtils.formatDateTime(t.remindAtMillis, timezone)} | title=${t.title} | next=${t.nextAction}"
+                "- id=${t.id} | weight=${t.weight} | remind=${TimeUtils.formatDateTime(t.remindAtMillis, resolvedTimezone)} | title=${t.title} | next=${t.nextAction}"
             )
         }
     }

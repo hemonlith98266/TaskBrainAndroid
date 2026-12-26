@@ -27,11 +27,81 @@ data class QuietHoursConfig(
 
 /**
  * 时区、周期锚点与提醒时间计算工具类
- * 默认时区为 Europe/Belgrade，自动适配冬夏令时。
+ * 默认跟随手机系统时区（SYSTEM），自动适配跨时区移动与冬夏令时，并提供全中文城市显示。
  */
 object TimeUtils {
 
-    const val DEFAULT_TIMEZONE = "Europe/Belgrade"
+    /** 特殊哨兵值：动态读取手机系统当前时区（系统时区变更时自动切换） */
+    const val SYSTEM_TIMEZONE = "SYSTEM"
+    const val DEFAULT_TIMEZONE = SYSTEM_TIMEZONE
+
+    /** 常用中文城市时区目录（IANA ID -> 中文城市名） */
+    val CHINESE_TIMEZONE_NAMES: LinkedHashMap<String, String> = linkedMapOf(
+        "Asia/Shanghai" to "北京 / 上海",
+        "Asia/Chongqing" to "重庆",
+        "Asia/Hong_Kong" to "香港",
+        "Asia/Macau" to "澳门",
+        "Asia/Taipei" to "台北",
+        "Asia/Tokyo" to "东京",
+        "Asia/Seoul" to "首尔",
+        "Asia/Singapore" to "新加坡",
+        "Asia/Kuala_Lumpur" to "吉隆坡",
+        "Asia/Bangkok" to "曼谷",
+        "Asia/Ho_Chi_Minh" to "胡志明市",
+        "Asia/Jakarta" to "雅加达",
+        "Asia/Manila" to "马尼拉",
+        "Asia/Kolkata" to "新德里 / 孟买",
+        "Asia/Dubai" to "迪拜",
+        "Asia/Riyadh" to "利雅得",
+        "Europe/Belgrade" to "贝尔格莱德",
+        "Europe/Berlin" to "柏林",
+        "Europe/Munich" to "慕尼黑",
+        "Europe/Frankfurt" to "法兰克福",
+        "Europe/London" to "伦敦",
+        "Europe/Paris" to "巴黎",
+        "Europe/Zurich" to "苏黎世",
+        "Europe/Vienna" to "维也纳",
+        "Europe/Amsterdam" to "阿姆斯特丹",
+        "Europe/Brussels" to "布鲁塞尔",
+        "Europe/Rome" to "罗马",
+        "Europe/Madrid" to "马德里",
+        "Europe/Lisbon" to "里斯本",
+        "Europe/Prague" to "布拉格",
+        "Europe/Budapest" to "布达佩斯",
+        "Europe/Warsaw" to "华沙",
+        "Europe/Athens" to "雅典",
+        "Europe/Istanbul" to "伊斯坦布尔",
+        "Europe/Stockholm" to "斯德哥尔摩",
+        "Europe/Oslo" to "奥斯陆",
+        "Europe/Helsinki" to "赫尔辛基",
+        "Europe/Moscow" to "莫斯科",
+        "America/New_York" to "纽约",
+        "America/Chicago" to "芝加哥",
+        "America/Denver" to "丹佛",
+        "America/Los_Angeles" to "洛杉矶",
+        "America/Toronto" to "多伦多",
+        "America/Vancouver" to "温哥华",
+        "America/Mexico_City" to "墨西哥城",
+        "America/Sao_Paulo" to "圣保罗",
+        "Australia/Sydney" to "悉尼",
+        "Australia/Melbourne" to "墨尔本",
+        "Australia/Brisbane" to "布里斯班",
+        "Australia/Perth" to "珀斯",
+        "Pacific/Auckland" to "奥克兰",
+        "UTC" to "协调世界时"
+    )
+
+    /** 设置页高频快捷城市列表 */
+    val QUICK_PICK_TIMEZONES: List<String> = listOf(
+        "Asia/Shanghai",
+        "Europe/Belgrade",
+        "Europe/Berlin",
+        "Europe/London",
+        "Asia/Tokyo",
+        "Asia/Singapore",
+        "America/New_York",
+        "America/Los_Angeles"
+    )
 
     private val fullFormatter: DateTimeFormatter =
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm", Locale.US)
@@ -45,21 +115,63 @@ object TimeUtils {
     private val promptFormatter: DateTimeFormatter =
         DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm (EEEE, zzzz, XXX)", Locale.CHINA)
 
-    private val defaultZoneId: ZoneId by lazy { ZoneId.of(DEFAULT_TIMEZONE) }
     @Volatile private var lastZoneRaw: String? = null
     @Volatile private var lastZoneResolved: ZoneId? = null
 
-    /** 安全解析时区 ID（带最近结果缓存，避免批量转换时反复 ZoneId.of 查表），非法时回退至默认时区 */
-    fun safeZoneId(zoneIdStr: String?): ZoneId {
+    /** 判断配置是否为「跟随系统自动切换」模式 */
+    fun isFollowSystemTimezone(zoneIdStr: String?): Boolean {
         val raw = zoneIdStr?.trim()
-        if (raw.isNullOrEmpty()) return defaultZoneId
+        return raw.isNullOrEmpty() || raw.equals(SYSTEM_TIMEZONE, ignoreCase = true)
+    }
+
+    /** 安全解析时区 ID：SYSTEM/空值实时读取系统时区（不缓存旧值，系统切时区即时生效） */
+    fun safeZoneId(zoneIdStr: String?): ZoneId {
+        if (isFollowSystemTimezone(zoneIdStr)) {
+            return ZoneId.systemDefault()
+        }
+        val raw = zoneIdStr!!.trim()
         val cachedRaw = lastZoneRaw
         val cachedZone = lastZoneResolved
         if (cachedZone != null && cachedRaw == raw) return cachedZone
-        val resolved = runCatching { ZoneId.of(raw) }.getOrElse { defaultZoneId }
+        val resolved = runCatching { ZoneId.of(raw) }.getOrElse { ZoneId.systemDefault() }
         lastZoneRaw = raw
         lastZoneResolved = resolved
         return resolved
+    }
+
+    /** 格式化 UTC 偏移量（如 UTC+8、UTC+1、UTC+5:30） */
+    fun formatUtcOffset(zone: ZoneId, nowMillis: Long = System.currentTimeMillis()): String {
+        val offset = zone.rules.getOffset(Instant.ofEpochMilli(nowMillis))
+        val totalSec = offset.totalSeconds
+        if (totalSec == 0) return "UTC+0"
+        val sign = if (totalSec >= 0) "+" else "-"
+        val absSec = abs(totalSec)
+        val hours = absSec / 3600
+        val mins = (absSec % 3600) / 60
+        return if (mins == 0) "UTC$sign$hours" else "UTC$sign$hours:${"%02d".format(mins)}"
+    }
+
+    /** 将任意时区 ID（或 SYSTEM）转为自然中文显示（如「贝尔格莱德 (UTC+1)」） */
+    fun formatTimezoneChinese(
+        zoneIdStr: String?,
+        includeOffset: Boolean = true,
+        includeAutoPrefix: Boolean = false,
+        nowMillis: Long = System.currentTimeMillis()
+    ): String {
+        val isAuto = isFollowSystemTimezone(zoneIdStr)
+        val zone = safeZoneId(zoneIdStr)
+        val cityName = CHINESE_TIMEZONE_NAMES[zone.id] ?: run {
+            val tz = java.util.TimeZone.getTimeZone(zone.id)
+            val inDst = zone.rules.isDaylightSavings(Instant.ofEpochMilli(nowMillis))
+            val zh = tz.getDisplayName(inDst, java.util.TimeZone.LONG, Locale.SIMPLIFIED_CHINESE)
+            if (!zh.isNullOrBlank() && !zh.startsWith("GMT")) {
+                zh
+            } else {
+                zone.id.substringAfterLast('/').replace('_', ' ')
+            }
+        }
+        val base = if (includeOffset) "$cityName (${formatUtcOffset(zone, nowMillis)})" else cityName
+        return if (isAuto && includeAutoPrefix) "跟随系统 · $base" else base
     }
 
     /** 格式化当前时间为注入给 AI Prompt 的高精度带星期与时区字符串 */

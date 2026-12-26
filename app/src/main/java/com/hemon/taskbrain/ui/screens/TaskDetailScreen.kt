@@ -818,7 +818,7 @@ fun TaskDetailScreen(
                                 color = tokens.textPrimary
                             )
                             Text(
-                                text = timezone,
+                                text = TimeUtils.formatTimezoneChinese(timezone, includeOffset = true),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = tokens.textMuted,
                                 maxLines = 1,

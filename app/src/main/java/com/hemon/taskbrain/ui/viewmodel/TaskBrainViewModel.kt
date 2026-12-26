@@ -51,6 +51,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 
 /** 顶栏 2 段主视图：清单 / 日历 */
 enum class TopSection(val label: String) {
@@ -182,11 +183,17 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     val tasks: StateFlow<List<TaskWithSubSteps>> = taskRepo.allTasksFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    private val _systemTimezoneId = MutableStateFlow(ZoneId.systemDefault().id)
+    val systemTimezoneId: StateFlow<String> = _systemTimezoneId.asStateFlow()
+
     val settings: StateFlow<SettingsState> = settingsRepo.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), SettingsState())
 
-    /** 日历索引在 Default 线程单遍预计算并常驻缓存，切换/点选日期只读内存 Map */
-    val calendarIndex: StateFlow<CalendarIndex> = combine(tasks, settings) { list, s -> list to s.timezone }
+    /** 日历索引在 Default 线程单遍预计算并常驻缓存，跟随系统时区变化自动重算 */
+    val calendarIndex: StateFlow<CalendarIndex> = combine(tasks, settings, _systemTimezoneId) { list, s, sysTz ->
+        val effectiveTz = if (TimeUtils.isFollowSystemTimezone(s.timezone)) sysTz else s.timezone
+        list to effectiveTz
+    }
         .distinctUntilChanged()
         .map { (list, tz) -> buildCalendarIndex(list, tz) }
         .flowOn(Dispatchers.Default)
@@ -326,10 +333,22 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    /** 更新标签的自动标色开关与陶瓷配色 */
-    fun updateTagColorConfig(tag: String, autoColor: Boolean, palette: TagCeramicPalette) {
+    /** 更新标签的自动标色开关与配色（支持 6 陶瓷快捷色与 256 色广色谱自定义色） */
+    fun updateTagColorConfig(
+        tag: String,
+        autoColor: Boolean,
+        palette: TagCeramicPalette,
+        customColorHex: Long? = null
+    ) {
         viewModelScope.launch {
-            settingsRepo.updateTagColorConfig(tag, autoColor, palette)
+            settingsRepo.updateTagColorConfig(tag, autoColor, palette, customColorHex)
+        }
+    }
+
+    /** 为标签智能生成一枚 256 色广谱不重复新颜色 */
+    fun randomizeTagColor(tag: String) {
+        viewModelScope.launch {
+            settingsRepo.randomizeTagColor(tag)
         }
     }
 
@@ -1340,6 +1359,25 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    fun setLeftSwipeWheelEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            settingsRepo.setLeftSwipeWheelEnabled(enabled)
+            emitToast(if (enabled) "已开启左滑 Q 弹扇形轮盘" else "已切换为单一左滑动作")
+        }
+    }
+
+    fun updateLeftSwipeWheelSlot(slotIndex: Int, action: TodayLeftSwipeAction) {
+        viewModelScope.launch {
+            settingsRepo.updateLeftSwipeWheelSlot(slotIndex, action)
+            val slotName = when (slotIndex) {
+                0 -> "上弧"
+                1 -> "正左"
+                else -> "下弧"
+            }
+            emitToast("左滑轮盘「$slotName」已设为：${action.label}")
+        }
+    }
+
     /** 今日列表任务卡左滑自定义快捷动作执行 */
     fun executeTodayLeftSwipe(item: TaskWithSubSteps, action: TodayLeftSwipeAction) {
         when (action) {
@@ -1436,7 +1474,21 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     fun updateTimezone(timezone: String) {
         viewModelScope.launch {
             settingsRepo.updateTimezone(timezone)
-            emitToast("默认时区已更新为 $timezone")
+            val updated = settingsRepo.getCurrentSettings()
+            app.reminderScheduler.rescheduleAllTodo(taskRepo.getAllTodoTasks(), updated)
+            val label = TimeUtils.formatTimezoneChinese(updated.timezone, includeOffset = true, includeAutoPrefix = true)
+            emitToast("时区已切换：$label")
+        }
+    }
+
+    /** 监听系统时区变更（旅行/跨时区自动切换），触发界面与闹钟同步刷新 */
+    fun refreshSystemTimezone() {
+        val current = ZoneId.systemDefault().id
+        if (current != _systemTimezoneId.value) {
+            _systemTimezoneId.value = current
+            if (TimeUtils.isFollowSystemTimezone(settings.value.timezone)) {
+                ensureAlarmsHealthy(force = true)
+            }
         }
     }
 
@@ -1454,10 +1506,12 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun updateNagInterval(minutes: Int) {
+        val safe = minutes.coerceIn(1, 720)
         viewModelScope.launch {
-            settingsRepo.updateNagIntervalMinutes(minutes)
+            settingsRepo.updateNagIntervalMinutes(safe)
             val updated = settingsRepo.getCurrentSettings()
             app.reminderScheduler.rescheduleAllTodo(taskRepo.getAllTodoTasks(), updated)
+            emitToast("重复提醒间隔已设为 $safe 分钟")
         }
     }
 

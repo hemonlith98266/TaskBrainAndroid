@@ -15,9 +15,11 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -102,6 +104,7 @@ import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -141,6 +144,7 @@ import com.hemon.taskbrain.util.TimeUtils
 @Composable
 fun SettingsScreen(
     settings: SettingsState,
+    systemTimezoneId: String = java.time.ZoneId.systemDefault().id,
     isTestingApi: Boolean,
     apiPingResult: ApiPingResult?,
     updateState: AppUpdateUiState,
@@ -148,6 +152,8 @@ fun SettingsScreen(
     onSetThemeMode: (ThemeMode) -> Unit,
     onUpdateCardSlot: (Int, CardQuickAction) -> Unit,
     onSetTodayLeftSwipeAction: (TodayLeftSwipeAction) -> Unit = {},
+    onSetLeftSwipeWheelEnabled: (Boolean) -> Unit = {},
+    onUpdateLeftSwipeWheelSlot: (Int, TodayLeftSwipeAction) -> Unit = { _, _ -> },
     onApplyCardPreset: (CardPreset) -> Unit,
     onSelectPreset: (AiProviderPreset) -> Unit,
     onSaveApiConfig: (String, String, String) -> Unit,
@@ -174,7 +180,8 @@ fun SettingsScreen(
     onRetryFallbackInstall: () -> Unit = {},
     onOpenReleaseInBrowser: () -> Unit = {},
     onUpdateGithubToken: (String) -> Unit,
-    onUpdateTagColorConfig: (String, Boolean, TagCeramicPalette) -> Unit,
+    onUpdateTagColorConfig: (String, Boolean, TagCeramicPalette, Long?) -> Unit,
+    onRandomizeTagColor: (String) -> Unit = {},
     isCheckingBalance: Boolean = false,
     balanceStatusMessage: String? = null,
     isProbingModels: Boolean = false,
@@ -197,7 +204,10 @@ fun SettingsScreen(
     var apiKey by remember(settings.apiKey) { mutableStateOf(settings.apiKey) }
     var showApiKey by remember { mutableStateOf(false) }
     var githubTokenInput by remember(settings.githubToken) { mutableStateOf(settings.githubToken) }
-    var timezoneInput by remember(settings.timezone) { mutableStateOf(settings.timezone) }
+    var customNagExpanded by remember { mutableStateOf(false) }
+    var customNagInput by remember(settings.nagIntervalMinutes) { mutableStateOf(settings.nagIntervalMinutes.toString()) }
+    var showTimezonePickerSheet by remember { mutableStateOf(false) }
+    var timezoneSearchQuery by remember { mutableStateOf("") }
 
     val activeProfile = remember(settings.savedAiProfiles, settings.activeAiProfileId) {
         settings.savedAiProfiles.firstOrNull { it.id == settings.activeAiProfileId }
@@ -215,6 +225,8 @@ fun SettingsScreen(
     // 正在配置的槽位（2 或 3，null 表示关闭弹窗）
     var pickingSlotIndex by remember { mutableStateOf<Int?>(null) }
     var pickingTodayLeftSwipe by remember { mutableStateOf(false) }
+    // 正在配置的左滑轮盘槽位（0=上弧，1=正左，2=下弧，null=关闭）
+    var pickingWheelSlotIndex by remember { mutableStateOf<Int?>(null) }
 
     var refreshTick by remember { mutableIntStateOf(0) }
     DisposableEffect(lifecycleOwner) {
@@ -323,7 +335,7 @@ fun SettingsScreen(
                 ) {
                         settings.customTags.forEach { tag ->
                             val cfg = settings.resolveTagColorConfig(tag)
-                            val previewColor = Color(if (tokens.isDark) cfg.palette.darkColorHex else cfg.palette.lightColorHex)
+                            val previewColor = Color(cfg.resolveColorHex(tokens.isDark))
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -364,7 +376,7 @@ fun SettingsScreen(
                                     Switch(
                                         checked = cfg.autoColor,
                                         onCheckedChange = { enabled ->
-                                            onUpdateTagColorConfig(tag, enabled, cfg.palette)
+                                            onUpdateTagColorConfig(tag, enabled, cfg.palette, cfg.customColorHex)
                                         },
                                         colors = SwitchDefaults.colors(
                                             checkedThumbColor = Color.White,
@@ -380,12 +392,12 @@ fun SettingsScreen(
                                     ) {
                                         TagCeramicPalette.entries.forEach { pal ->
                                             val palColor = Color(if (tokens.isDark) pal.darkColorHex else pal.lightColorHex)
-                                            val selected = cfg.palette == pal
+                                            val selected = cfg.customColorHex == null && cfg.palette == pal
                                             Box(
                                                 modifier = Modifier
-                                                    .size(26.dp)
+                                                    .size(24.dp)
                                                     .bounceClick {
-                                                        onUpdateTagColorConfig(tag, true, pal)
+                                                        onUpdateTagColorConfig(tag, true, pal, null)
                                                     }
                                                     .clip(CircleShape)
                                                     .background(palColor.copy(alpha = if (selected) 1f else 0.45f)),
@@ -396,18 +408,26 @@ fun SettingsScreen(
                                                         imageVector = Icons.Default.Check,
                                                         contentDescription = pal.label,
                                                         tint = Color.White,
-                                                        modifier = Modifier.size(14.dp)
+                                                        modifier = Modifier.size(13.dp)
                                                     )
                                                 }
                                             }
                                         }
                                         Spacer(modifier = Modifier.weight(1f))
                                         Text(
-                                            text = cfg.palette.label,
+                                            text = if (cfg.customColorHex != null) "256色谱" else cfg.palette.label,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = previewColor
                                         )
                                     }
+                                    TagSpectrumSliderBar(
+                                        currentDarkHex = cfg.baseDarkHex,
+                                        onPickDarkHex = { newHex ->
+                                            onUpdateTagColorConfig(tag, true, cfg.palette, newHex)
+                                        },
+                                        onRandomize = { onRandomizeTagColor(tag) },
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
                                 }
                             }
                         }
@@ -416,13 +436,18 @@ fun SettingsScreen(
 
                 // ==================== 分组 2：票据卡片自定义（默认折叠） ====================
                 item(key = "settings_card_slots") {
+                val leftSummary = if (settings.leftSwipeWheelEnabled) {
+                    "轮盘(${settings.leftSwipeWheelSlots.joinToString("/") { it.shortWheelLabel }})"
+                } else {
+                    settings.todayLeftSwipeAction.label
+                }
                 CollapsibleSettingsCard(
                     icon = Icons.Default.Tune,
                     tint = tokens.accentBlue,
                     title = "任务卡片按钮与滑动手势",
-                    subtitle = "左滑：${settings.todayLeftSwipeAction.label} · 按钮：完成 / ${settings.cardSlot2.label} / ${settings.cardSlot3.label}"
+                    subtitle = "左滑：$leftSummary · 按钮：完成 / ${settings.cardSlot2.label}"
                 ) {
-                        // 今日界面左右滑手势自定义区（右滑锁定完成，左滑可点选自定义）
+                        // 今日界面左右滑手势自定义区（严格等高对齐 + 左滑 Q 弹扇形轮盘 / 单一动作切换）
                         Surface(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(16.dp),
@@ -434,70 +459,193 @@ fun SettingsScreen(
                                 modifier = Modifier.padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Text(
-                                    text = "今日界面左右滑手势",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = tokens.textPrimary
-                                )
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "卡片左右滑手势",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tokens.textPrimary
+                                    )
+                                    // 左滑模式两态胶囊：Q 弹轮盘 / 单一动作
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .background(tokens.surfaceCard)
+                                            .padding(2.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        listOf(true to "Q弹轮盘", false to "单动作").forEach { (wheelMode, label) ->
+                                            val active = settings.leftSwipeWheelEnabled == wheelMode
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(999.dp))
+                                                    .background(
+                                                        if (active) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.24f else 0.14f)
+                                                        else Color.Transparent
+                                                    )
+                                                    .clickable { onSetLeftSwipeWheelEnabled(wheelMode) }
+                                                    .padding(horizontal = 9.dp, vertical = 4.dp)
+                                            ) {
+                                                Text(
+                                                    text = label,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                                    color = if (active) tokens.accentBlue else tokens.textSecondary,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // 严格等高两列卡（IntrinsicSize.Min + fillMaxHeight + 单行不换行）
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(IntrinsicSize.Min),
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     // 右滑：固定移入完成
                                     Surface(
-                                        modifier = Modifier.weight(1f),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .fillMaxHeight(),
                                         shape = RoundedCornerShape(12.dp),
                                         color = tokens.semanticGreen.copy(alpha = if (tokens.isDark) 0.16f else 0.11f),
-                                        border = BorderStroke(0.7.dp, tokens.semanticGreen.copy(alpha = 0.35f)),
+                                        border = BorderStroke(0.75.dp, tokens.semanticGreen.copy(alpha = 0.35f)),
                                         tonalElevation = 0.dp
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(horizontal = 11.dp, vertical = 10.dp),
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                            horizontalArrangement = Arrangement.spacedBy(7.dp)
                                         ) {
-                                            Icon(Icons.Default.Lock, null, tint = tokens.semanticGreen, modifier = Modifier.size(12.dp))
-                                            Column {
-                                                Text("右滑", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                            Icon(Icons.Default.Lock, null, tint = tokens.semanticGreen, modifier = Modifier.size(13.dp))
+                                            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                                 Text(
-                                                    "移入完成",
+                                                    text = "右滑 · 锁定",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = tokens.textSecondary,
+                                                    maxLines = 1,
+                                                    softWrap = false
+                                                )
+                                                Text(
+                                                    text = "移入完成",
                                                     style = MaterialTheme.typography.labelMedium,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = tokens.semanticGreen
+                                                    color = tokens.semanticGreen,
+                                                    maxLines = 1,
+                                                    softWrap = false
                                                 )
                                             }
                                         }
                                     }
 
-                                    // 左滑：可点击自定义
+                                    // 左滑：轮盘总览或单动作自定义
                                     Surface(
                                         modifier = Modifier
                                             .weight(1f)
-                                            .bounceClick { pickingTodayLeftSwipe = true },
+                                            .fillMaxHeight()
+                                            .bounceClick {
+                                                if (settings.leftSwipeWheelEnabled) {
+                                                    pickingWheelSlotIndex = 1
+                                                } else {
+                                                    pickingTodayLeftSwipe = true
+                                                }
+                                            },
                                         shape = RoundedCornerShape(12.dp),
                                         color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.16f else 0.10f),
                                         border = BorderStroke(0.9.dp, tokens.accentBlue.copy(alpha = 0.45f)),
                                         tonalElevation = 0.dp
                                     ) {
                                         Row(
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .padding(horizontal = 11.dp, vertical = 10.dp),
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
-                                            Column {
-                                                Text("左滑（点击自定义）", style = MaterialTheme.typography.labelSmall, color = tokens.textSecondary)
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                                            ) {
                                                 Text(
-                                                    settings.todayLeftSwipeAction.label,
+                                                    text = if (settings.leftSwipeWheelEnabled) "左滑 · 扇形轮盘" else "左滑 · 点此修改",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = tokens.textSecondary,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = if (settings.leftSwipeWheelEnabled) "3 槽拇指投递" else settings.todayLeftSwipeAction.label,
                                                     style = MaterialTheme.typography.labelMedium,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = tokens.accentBlue
+                                                    color = tokens.accentBlue,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    overflow = TextOverflow.Ellipsis
                                                 )
                                             }
                                             Icon(Icons.Default.ArrowDropDown, null, tint = tokens.accentBlue, modifier = Modifier.size(18.dp))
                                         }
                                     }
+                                }
+
+                                // 轮盘模式下的 3 个可自定义槽位（上弧 / 正左 / 下弧）
+                                if (settings.leftSwipeWheelEnabled) {
+                                    val slotTitles = listOf("上弧微扫", "正左直滑", "下弧微扫")
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                                    ) {
+                                        settings.leftSwipeWheelSlots.take(3).forEachIndexed { idx, action ->
+                                            Surface(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .bounceClick { pickingWheelSlotIndex = idx },
+                                                shape = RoundedCornerShape(11.dp),
+                                                color = tokens.surfaceCard,
+                                                border = BorderStroke(0.75.dp, tokens.accentBlue.copy(alpha = 0.35f)),
+                                                tonalElevation = 0.dp
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
+                                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    Text(
+                                                        text = slotTitles[idx],
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = tokens.textMuted,
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                    Text(
+                                                        text = action.shortWheelLabel,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = tokens.accentBlue,
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Text(
+                                        text = "右拇指左滑卡片即弹出弧形 3 槽，上下轻扫投递松手生效，拉回右侧取消。",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.textMuted
+                                    )
                                 }
                             }
                         }
@@ -912,13 +1060,17 @@ fun SettingsScreen(
                         }
 
                         Text("未完成任务的重复提醒间隔", style = MaterialTheme.typography.labelMedium, color = tokens.textSecondary)
-                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        val isCustomNagActive = settings.nagIntervalMinutes !in listOf(15, 30, 60)
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                             listOf(15, 30, 60).forEach { minutes ->
-                                val selected = settings.nagIntervalMinutes == minutes
+                                val selected = settings.nagIntervalMinutes == minutes && !customNagExpanded
                                 Surface(
                                     modifier = Modifier
                                         .weight(1f)
-                                        .bounceClick { onUpdateNagInterval(minutes) },
+                                        .bounceClick {
+                                            customNagExpanded = false
+                                            onUpdateNagInterval(minutes)
+                                        },
                                     shape = RoundedCornerShape(999.dp),
                                     color = if (selected) tokens.accentBlue.copy(alpha = 0.18f) else tokens.surfaceSubtle,
                                     border = BorderStroke(0.75.dp, if (selected) tokens.accentBlue else tokens.rimBorder),
@@ -926,12 +1078,112 @@ fun SettingsScreen(
                                 ) {
                                     Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
                                         Text(
-                                            text = "$minutes 分钟",
+                                            text = "${minutes}分",
                                             style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
                                             color = if (selected) tokens.accentBlue else tokens.textPrimary,
                                             maxLines = 1,
                                             softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                            val customHighlighted = isCustomNagActive || customNagExpanded
+                            Surface(
+                                modifier = Modifier
+                                    .weight(1.15f)
+                                    .bounceClick {
+                                        customNagInput = settings.nagIntervalMinutes.toString()
+                                        customNagExpanded = !customNagExpanded
+                                    },
+                                shape = RoundedCornerShape(999.dp),
+                                color = if (customHighlighted) tokens.accentBlue.copy(alpha = 0.18f) else tokens.surfaceSubtle,
+                                border = BorderStroke(0.75.dp, if (customHighlighted) tokens.accentBlue else tokens.rimBorder),
+                                tonalElevation = 0.dp
+                            ) {
+                                Box(modifier = Modifier.padding(vertical = 10.dp), contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = if (isCustomNagActive) "${settings.nagIntervalMinutes}分" else "自定义",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                                        fontWeight = if (customHighlighted) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (customHighlighted) tokens.accentBlue else tokens.textPrimary,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+
+                        AnimatedVisibility(
+                            visible = customNagExpanded,
+                            enter = expandVertically(tween(180)) + fadeIn(tween(150)),
+                            exit = shrinkVertically(tween(150)) + fadeOut(tween(110))
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.65f else 0.85f))
+                                    .padding(11.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(listOf(5, 10, 20, 45, 90, 120)) { quickMin ->
+                                        val act = settings.nagIntervalMinutes == quickMin
+                                        Surface(
+                                            modifier = Modifier.bounceClick {
+                                                customNagInput = quickMin.toString()
+                                                onUpdateNagInterval(quickMin)
+                                            },
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = if (act) tokens.accentBlue.copy(alpha = 0.20f) else tokens.surfaceCard,
+                                            border = BorderStroke(0.65.dp, if (act) tokens.accentBlue else tokens.rimBorder),
+                                            tonalElevation = 0.dp
+                                        ) {
+                                            Text(
+                                                text = if (quickMin >= 60 && quickMin % 60 == 0) "${quickMin / 60}小时" else "${quickMin}分",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                                color = if (act) tokens.accentBlue else tokens.textSecondary,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    ObsidianTextField(
+                                        value = customNagInput,
+                                        onValueChange = { raw -> customNagInput = raw.filter { it.isDigit() }.take(3) },
+                                        label = "自定义分钟数（1–720）",
+                                        keyboardOptions = KeyboardOptions(
+                                            keyboardType = KeyboardType.Number,
+                                            imeAction = ImeAction.Done
+                                        ),
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Surface(
+                                        modifier = Modifier.bounceClick {
+                                            val parsed = customNagInput.toIntOrNull()?.coerceIn(1, 720)
+                                            if (parsed != null) {
+                                                customNagInput = parsed.toString()
+                                                onUpdateNagInterval(parsed)
+                                                customNagExpanded = false
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = tokens.accentBlue.copy(alpha = 0.18f),
+                                        border = BorderStroke(0.75.dp, tokens.accentBlue.copy(alpha = 0.45f)),
+                                        tonalElevation = 0.dp
+                                    ) {
+                                        Text(
+                                            text = "应用",
+                                            color = tokens.accentBlue,
+                                            style = MaterialTheme.typography.labelMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp)
                                         )
                                     }
                                 }
@@ -967,86 +1219,105 @@ fun SettingsScreen(
                 }
                 }
 
-                // ==================== 分组 5：时区与免打扰（独立模块） ====================
+                // ==================== 分组 5：时区与免打扰（独立模块，全中文显示 + 跟随系统自动切换） ====================
                 item(key = "settings_timezone_quiet") {
+                val isFollowSystemTz = TimeUtils.isFollowSystemTimezone(settings.timezone)
+                val tzChineseSubtitle = remember(settings.timezone, systemTimezoneId) {
+                    TimeUtils.formatTimezoneChinese(
+                        zoneIdStr = settings.timezone,
+                        includeOffset = true,
+                        includeAutoPrefix = true
+                    )
+                }
+                val liveSystemChinese = remember(systemTimezoneId) {
+                    TimeUtils.formatTimezoneChinese(systemTimezoneId, includeOffset = true)
+                }
                 CollapsibleSettingsCard(
                     icon = Icons.Default.Schedule,
                     tint = tokens.semanticIndigo,
                     title = "时区与免打扰",
-                    subtitle = "${settings.timezone} · ${if (settings.quietHoursForNag) "夜间 ${settings.quietStartLabel}–${settings.quietEndLabel}" else "免打扰已关"}"
+                    subtitle = "$tzChineseSubtitle · ${if (settings.quietHoursForNag) "夜间 ${settings.quietStartLabel}–${settings.quietEndLabel}" else "免打扰已关"}"
                 ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.fillMaxWidth()
+                        // 首选：跟随手机系统时区（旅行/跨时区自动感知切换）
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .bounceClick { onUpdateTimezone(TimeUtils.SYSTEM_TIMEZONE) },
+                            shape = RoundedCornerShape(14.dp),
+                            color = if (isFollowSystemTz) {
+                                tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.18f else 0.11f)
+                            } else tokens.surfaceSubtle,
+                            border = BorderStroke(
+                                if (isFollowSystemTz) 1.dp else 0.75.dp,
+                                if (isFollowSystemTz) tokens.accentBlue else tokens.rimBorder
+                            ),
+                            tonalElevation = 0.dp
                         ) {
-                            ObsidianTextField(
-                                value = timezoneInput,
-                                onValueChange = { timezoneInput = it },
-                                label = "默认时区 (IANA)",
-                                keyboardOptions = KeyboardOptions(
-                                    keyboardType = KeyboardType.Ascii,
-                                    autoCorrectEnabled = false,
-                                    imeAction = ImeAction.Done
-                                ),
-                                modifier = Modifier.weight(1f)
-                            )
-                            Surface(
-                                modifier = Modifier.bounceClick { onUpdateTimezone(timezoneInput) },
-                                shape = RoundedCornerShape(14.dp),
-                                color = tokens.accentBlue.copy(alpha = 0.16f),
-                                border = BorderStroke(0.75.dp, tokens.accentBlue.copy(alpha = 0.4f)),
-                                tonalElevation = 0.dp
+                            Row(
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Text(
-                                    text = "应用",
-                                    color = tokens.accentBlue,
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 16.dp)
-                                )
+                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Text(
+                                        text = "跟随系统自动切换（推荐）",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isFollowSystemTz) tokens.accentBlue else tokens.textPrimary
+                                    )
+                                    Text(
+                                        text = "当前识别：$liveSystemChinese · 系统切时区将自动同步",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.textSecondary
+                                    )
+                                }
+                                if (isFollowSystemTz) {
+                                    Icon(Icons.Default.Check, null, tint = tokens.accentBlue, modifier = Modifier.size(18.dp))
+                                }
                             }
                         }
 
+                        // 手动固定中文城市时区
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (isFollowSystemTz) "或手动固定城市时区" else "当前已固定：${TimeUtils.formatTimezoneChinese(settings.timezone)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary
+                            )
+                            Text(
+                                text = "全部城市 ▾",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.accentBlue,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable {
+                                        timezoneSearchQuery = ""
+                                        showTimezonePickerSheet = true
+                                    }
+                                    .padding(horizontal = 6.dp, vertical = 3.dp)
+                            )
+                        }
+
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            val systemTz = java.time.ZoneId.systemDefault().id
-                            item {
-                                val active = settings.timezone == systemTz
+                            items(TimeUtils.QUICK_PICK_TIMEZONES) { tz ->
+                                val active = !isFollowSystemTz && settings.timezone == tz
+                                val label = remember(tz) { TimeUtils.formatTimezoneChinese(tz, includeOffset = false) }
                                 Surface(
-                                    modifier = Modifier.bounceClick {
-                                        timezoneInput = systemTz
-                                        onUpdateTimezone(systemTz)
-                                    },
+                                    modifier = Modifier.bounceClick { onUpdateTimezone(tz) },
                                     shape = RoundedCornerShape(999.dp),
                                     color = if (active) tokens.accentBlue.copy(alpha = 0.18f) else tokens.surfaceSubtle,
                                     border = BorderStroke(0.65.dp, if (active) tokens.accentBlue else tokens.rimBorder),
                                     tonalElevation = 0.dp
                                 ) {
                                     Text(
-                                        text = "跟随手机 ($systemTz)",
+                                        text = label,
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = if (active) tokens.accentBlue else tokens.textSecondary,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                                    )
-                                }
-                            }
-                            items(listOf("Asia/Shanghai", "Europe/Belgrade", "Europe/Berlin")) { tz ->
-                                val active = settings.timezone == tz
-                                Surface(
-                                    modifier = Modifier.bounceClick {
-                                        timezoneInput = tz
-                                        onUpdateTimezone(tz)
-                                    },
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = if (active) tokens.accentBlue.copy(alpha = 0.18f) else tokens.surfaceSubtle,
-                                    border = BorderStroke(0.65.dp, if (active) tokens.accentBlue else tokens.rimBorder),
-                                    tonalElevation = 0.dp
-                                ) {
-                                    Text(
-                                        text = tz,
-                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                         color = if (active) tokens.accentBlue else tokens.textSecondary,
                                         maxLines = 1,
                                         softWrap = false,
@@ -1639,6 +1910,185 @@ fun SettingsScreen(
                     }
                 }
                 Spacer(modifier = Modifier.height(14.dp))
+            }
+        }
+
+        // 左滑扇形轮盘单个槽位自定义抽屉（上弧 / 正左 / 下弧）
+        ObsidianInWindowBottomSheet(
+            visible = pickingWheelSlotIndex != null,
+            onDismiss = { pickingWheelSlotIndex = null },
+            containerColor = tokens.surfaceCardElevated,
+            maxHeightFraction = 0.84f
+        ) { _ ->
+            val slotIdx = pickingWheelSlotIndex ?: return@ObsidianInWindowBottomSheet
+            val slotTitle = when (slotIdx) {
+                0 -> "上弧微扫"
+                1 -> "正左直滑"
+                else -> "下弧微扫"
+            }
+            val currentAction = settings.leftSwipeWheelSlots.getOrNull(slotIdx)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .verticalScroll(rememberScrollState())
+                    .padding(horizontal = 18.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "自定义轮盘「$slotTitle」槽位",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = tokens.textPrimary
+                )
+                Text(
+                    text = "右拇指左滑卡片后沿该方向扫掠松手即可触发。",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = tokens.textSecondary
+                )
+                Spacer(modifier = Modifier.height(2.dp))
+                TodayLeftSwipeAction.WHEEL_CANDIDATES.forEach { action ->
+                    val selected = action == currentAction
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bounceClick {
+                                onUpdateLeftSwipeWheelSlot(slotIdx, action)
+                                pickingWheelSlotIndex = null
+                            },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.20f else 0.12f) else tokens.surfaceCard,
+                        border = BorderStroke(if (selected) 1.dp else 0.7.dp, if (selected) tokens.accentBlue else tokens.rimBorder),
+                        tonalElevation = 0.dp
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${action.label}（轮盘显示：${action.shortWheelLabel}）",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (selected) tokens.accentBlue else tokens.textPrimary
+                                )
+                                Text(
+                                    text = action.description,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textSecondary
+                                )
+                            }
+                            if (selected) {
+                                Icon(Icons.Default.Check, null, tint = tokens.accentBlue, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+            }
+        }
+
+        // 中文城市时区选择抽屉（支持搜索中文城市名或 UTC 偏移）
+        ObsidianInWindowBottomSheet(
+            visible = showTimezonePickerSheet,
+            onDismiss = { showTimezonePickerSheet = false },
+            containerColor = tokens.surfaceCardElevated,
+            maxHeightFraction = 0.84f
+        ) { _ ->
+            val q = timezoneSearchQuery.trim().lowercase()
+            val allCities = remember(q, systemTimezoneId) {
+                TimeUtils.CHINESE_TIMEZONE_NAMES.entries.map { (id, zhName) ->
+                    val fullLabel = TimeUtils.formatTimezoneChinese(id, includeOffset = true)
+                    Triple(id, zhName, fullLabel)
+                }.filter { (id, zhName, fullLabel) ->
+                    q.isEmpty() || zhName.lowercase().contains(q) || fullLabel.lowercase().contains(q) || id.lowercase().contains(q)
+                }
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 18.dp, vertical = 6.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "选择中文城市时区",
+                    style = MaterialTheme.typography.titleMedium,
+                    color = tokens.textPrimary
+                )
+                ObsidianTextField(
+                    value = timezoneSearchQuery,
+                    onValueChange = { timezoneSearchQuery = it },
+                    label = "搜索城市（如：北京、贝尔格莱德、柏林、纽约）",
+                    modifier = Modifier.fillMaxWidth()
+                )
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(360.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    item(key = "tz_auto") {
+                        val isAuto = TimeUtils.isFollowSystemTimezone(settings.timezone)
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .bounceClick {
+                                    onUpdateTimezone(TimeUtils.SYSTEM_TIMEZONE)
+                                    showTimezonePickerSheet = false
+                                },
+                            shape = RoundedCornerShape(13.dp),
+                            color = if (isAuto) tokens.accentBlue.copy(alpha = 0.18f) else tokens.surfaceCard,
+                            border = BorderStroke(if (isAuto) 1.dp else 0.7.dp, if (isAuto) tokens.accentBlue else tokens.rimBorder),
+                            tonalElevation = 0.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "跟随系统自动切换（${TimeUtils.formatTimezoneChinese(systemTimezoneId)}）",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isAuto) tokens.accentBlue else tokens.textPrimary,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                if (isAuto) Icon(Icons.Default.Check, null, tint = tokens.accentBlue, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                    items(allCities, key = { it.first }) { (id, _, fullLabel) ->
+                        val selected = !TimeUtils.isFollowSystemTimezone(settings.timezone) && settings.timezone == id
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .bounceClick {
+                                    onUpdateTimezone(id)
+                                    showTimezonePickerSheet = false
+                                },
+                            shape = RoundedCornerShape(13.dp),
+                            color = if (selected) tokens.accentBlue.copy(alpha = 0.18f) else tokens.surfaceCard,
+                            border = BorderStroke(if (selected) 1.dp else 0.7.dp, if (selected) tokens.accentBlue else tokens.rimBorder),
+                            tonalElevation = 0.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = fullLabel,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) tokens.accentBlue else tokens.textPrimary
+                                )
+                                if (selected) Icon(Icons.Default.Check, null, tint = tokens.accentBlue, modifier = Modifier.size(18.dp))
+                            }
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(10.dp))
             }
         }
 

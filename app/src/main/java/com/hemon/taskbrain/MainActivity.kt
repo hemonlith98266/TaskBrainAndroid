@@ -2,7 +2,10 @@ package com.hemon.taskbrain
 
 import android.Manifest
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color as AndroidColor
 import android.net.Uri
 import android.os.Build
@@ -63,6 +66,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import com.hemon.taskbrain.reminder.NotificationHelper
 import com.hemon.taskbrain.ui.components.PermanentQuickCaptureBar
@@ -105,6 +109,15 @@ class MainActivity : ComponentActivity() {
 
     private var pendingCameraUri: Uri? = null
     private var currentRoute by mutableStateOf<AppRoute>(AppRoute.Focus)
+
+    /** 实时监听系统时区切换（旅行/跨时区无需重启 App，界面与闹钟自动同步） */
+    private val timezoneChangedReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            if (intent?.action == Intent.ACTION_TIMEZONE_CHANGED) {
+                viewModel.refreshSystemTimezone()
+            }
+        }
+    }
 
     private val requestNotificationPermLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -347,6 +360,7 @@ class MainActivity : ComponentActivity() {
     ) {
         val tasks by viewModel.tasks.collectAsState()
         val settings by viewModel.settings.collectAsState()
+        val systemTimezoneId by viewModel.systemTimezoneId.collectAsState()
         val topSection by viewModel.topSection.collectAsState()
         val selectedTab by viewModel.selectedTab.collectAsState()
         val sortMode by viewModel.sortMode.collectAsState()
@@ -360,6 +374,7 @@ class MainActivity : ComponentActivity() {
         FocusScreen(
             allTasks = tasks,
             settings = settings,
+            systemTimezoneId = systemTimezoneId,
             topSection = topSection,
             selectedTab = selectedTab,
             sortMode = sortMode,
@@ -375,6 +390,8 @@ class MainActivity : ComponentActivity() {
             legacyTags = tagCatalog.legacyTags,
             onAddCustomTag = viewModel::addCustomTag,
             onRemoveCustomTag = { viewModel.removeCustomTag(it) },
+            onUpdateTagColorConfig = viewModel::updateTagColorConfig,
+            onRandomizeTagColor = viewModel::randomizeTagColor,
             onToggleHoliday = { iso ->
                 if (iso in settings.customHolidays) viewModel.removeCustomHoliday(iso)
                 else viewModel.addCustomHoliday(iso)
@@ -459,9 +476,16 @@ class MainActivity : ComponentActivity() {
         onStartStepGuide: (Long) -> Unit
     ) {
         val timezoneFlow = remember(viewModel) {
-            viewModel.settings.map { it.timezone }.distinctUntilChanged()
+            combine(
+                viewModel.settings.map { it.timezone }.distinctUntilChanged(),
+                viewModel.systemTimezoneId
+            ) { tz, sysTz ->
+                if (com.hemon.taskbrain.util.TimeUtils.isFollowSystemTimezone(tz)) sysTz else tz
+            }.distinctUntilChanged()
         }
-        val timezone by timezoneFlow.collectAsState(initial = viewModel.settings.value.timezone)
+        val timezone by timezoneFlow.collectAsState(
+            initial = com.hemon.taskbrain.util.TimeUtils.safeZoneId(viewModel.settings.value.timezone).id
+        )
         val initialDetail = remember(taskId) {
             viewModel.tasks.value.firstOrNull { it.task.id == taskId }
         }
@@ -507,6 +531,7 @@ class MainActivity : ComponentActivity() {
         onImportBackup: () -> Unit
     ) {
         val settings by viewModel.settings.collectAsState()
+        val systemTimezoneId by viewModel.systemTimezoneId.collectAsState()
         val isTestingApi by viewModel.isTestingApi.collectAsState()
         val apiPingResult by viewModel.apiPingResult.collectAsState()
         val updateState by viewModel.updateState.collectAsState()
@@ -517,6 +542,7 @@ class MainActivity : ComponentActivity() {
 
         SettingsScreen(
             settings = settings,
+            systemTimezoneId = systemTimezoneId,
             isTestingApi = isTestingApi,
             apiPingResult = apiPingResult,
             updateState = updateState,
@@ -524,6 +550,8 @@ class MainActivity : ComponentActivity() {
             onSetThemeMode = viewModel::setThemeMode,
             onUpdateCardSlot = viewModel::updateCardSlot,
             onSetTodayLeftSwipeAction = viewModel::setTodayLeftSwipeAction,
+            onSetLeftSwipeWheelEnabled = viewModel::setLeftSwipeWheelEnabled,
+            onUpdateLeftSwipeWheelSlot = viewModel::updateLeftSwipeWheelSlot,
             onApplyCardPreset = viewModel::applyCardPreset,
             onSelectPreset = viewModel::selectProviderPreset,
             onSaveApiConfig = viewModel::saveApiConfig,
@@ -551,6 +579,7 @@ class MainActivity : ComponentActivity() {
             onOpenReleaseInBrowser = viewModel::openReleaseInBrowser,
             onUpdateGithubToken = viewModel::updateGithubToken,
             onUpdateTagColorConfig = viewModel::updateTagColorConfig,
+            onRandomizeTagColor = viewModel::randomizeTagColor,
             isCheckingBalance = isCheckingBalance,
             balanceStatusMessage = balanceStatusMessage,
             isProbingModels = isProbingModels,
@@ -772,9 +801,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onStart() {
+        super.onStart()
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                timezoneChangedReceiver,
+                IntentFilter(Intent.ACTION_TIMEZONE_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            )
+        }
+    }
+
+    override fun onStop() {
+        runCatching { unregisterReceiver(timezoneChangedReceiver) }
+        super.onStop()
+    }
+
     override fun onResume() {
         super.onResume()
         requestHighestSupportedRefreshRate()
+        viewModel.refreshSystemTimezone()
         viewModel.ensureAlarmsHealthy()
     }
 

@@ -9,6 +9,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -37,9 +39,9 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Checklist
-import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.Tag
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -61,6 +63,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -71,14 +74,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.hemon.taskbrain.data.settings.TagCeramicPalette
 import com.hemon.taskbrain.data.settings.TagColorConfig
+import com.hemon.taskbrain.data.settings.TagColorSpectrum
 import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
 import com.hemon.taskbrain.ui.components.ObsidianTextField
 import com.hemon.taskbrain.ui.components.TaskBrainMotion
 import com.hemon.taskbrain.ui.components.bounceClick
 import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
-import kotlin.math.abs
 
 /**
  * 极简直观的标签筛选与管理抽屉：
@@ -99,8 +103,9 @@ fun TagManageSheet(
     onSelectTag: (String?) -> Unit,
     onAddCustomTag: (String) -> Unit,
     onRemoveTag: (String) -> Unit,
+    onUpdateTagColorConfig: (String, Boolean, TagCeramicPalette, Long?) -> Unit = { _, _, _, _ -> },
+    onRandomizeTagColor: (String) -> Unit = {},
     onEnterMultiSelect: () -> Unit,
-    onOpenArchiveOverdue: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
@@ -113,6 +118,7 @@ fun TagManageSheet(
     val displayedSelectedTagState = remember { mutableStateOf(selectedTag) }
     var isManageMode by remember { mutableStateOf(false) }
     var newTagInput by remember { mutableStateOf("") }
+    var editingColorTag by remember { mutableStateOf<String?>(null) }
 
     val latestOnDismiss by rememberUpdatedState(onDismiss)
     val latestOnSelectTag by rememberUpdatedState(onSelectTag)
@@ -149,6 +155,7 @@ fun TagManageSheet(
         if (visible) {
             newTagInput = ""
             isManageMode = false
+            editingColorTag = null
             displayedSelectedTagState.value = selectedTag
             isClosingState.value = false
             val pending = afterDismissActionState.value
@@ -486,89 +493,139 @@ fun TagManageSheet(
                             items(allMergedTags, key = { "manage_$it" }) { tag ->
                                 val isCustom = tag in customSet
                                 val count = taskCountByTag[tag] ?: 0
+                                val cfg = tagColorConfigs[tag]
                                 val dotColor = resolveTagAccentColor(tag, tagColorConfigs, tokens.isDark)
+                                val baseDarkHex = cfg?.baseDarkHex ?: TagColorSpectrum.fallbackColorHex(tag, isDark = true)
+                                val isEditingColor = editingColorTag == tag
                                 Surface(
                                     shape = RoundedCornerShape(14.dp),
                                     color = tokens.surfaceCard,
-                                    border = BorderStroke(0.7.dp, tokens.rimBorder),
+                                    border = BorderStroke(
+                                        if (isEditingColor) 1.dp else 0.7.dp,
+                                        if (isEditingColor) dotColor.copy(alpha = 0.65f) else tokens.rimBorder
+                                    ),
                                     tonalElevation = 0.dp,
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(start = 13.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(9.dp)
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(9.dp)
-                                                .clip(CircleShape)
-                                                .background(dotColor)
-                                        )
-                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        Row(
+                                            modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(9.dp)
+                                        ) {
+                                            // 可点击色珠：展开 256 色广色谱自由取色或一键智能换不重复色
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(24.dp)
+                                                    .clip(CircleShape)
+                                                    .background(dotColor.copy(alpha = if (isEditingColor) 0.24f else 0.12f))
+                                                    .border(
+                                                        width = if (isEditingColor) 1.2.dp else 0.7.dp,
+                                                        color = dotColor.copy(alpha = if (isEditingColor) 0.9f else 0.45f),
+                                                        shape = CircleShape
+                                                    )
+                                                    .clickable {
+                                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                        editingColorTag = if (isEditingColor) null else tag
+                                                    },
+                                                contentAlignment = Alignment.Center
                                             ) {
-                                                Text(
-                                                    text = "#$tag",
-                                                    style = MaterialTheme.typography.bodyMedium,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = tokens.textPrimary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(11.dp)
+                                                        .clip(CircleShape)
+                                                        .background(dotColor)
                                                 )
-                                                if (isCustom) {
+                                            }
+                                            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
                                                     Text(
-                                                        text = "常用",
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                        text = "#$tag",
+                                                        style = MaterialTheme.typography.bodyMedium,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = tokens.textPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    if (isCustom) {
+                                                        Text(
+                                                            text = "常用",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                            color = tokens.accentBlue,
+                                                            modifier = Modifier
+                                                                .clip(pillShape)
+                                                                .background(tokens.accentBlue.copy(alpha = 0.14f))
+                                                                .padding(horizontal = 6.dp, vertical = 1.dp)
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    text = if (count > 0) "$count 条待办 · 点色珠可调 256 色" else "点左侧色珠可调 256 色",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = tokens.textSecondary
+                                                )
+                                            }
+
+                                            if (!isCustom) {
+                                                Surface(
+                                                    modifier = Modifier.bounceClick {
+                                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                        onAddCustomTag(tag)
+                                                    },
+                                                    shape = pillShape,
+                                                    color = tokens.accentBlue.copy(alpha = 0.14f),
+                                                    tonalElevation = 0.dp
+                                                ) {
+                                                    Text(
+                                                        text = "设为常用",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        fontWeight = FontWeight.SemiBold,
                                                         color = tokens.accentBlue,
-                                                        modifier = Modifier
-                                                            .clip(pillShape)
-                                                            .background(tokens.accentBlue.copy(alpha = 0.14f))
-                                                            .padding(horizontal = 6.dp, vertical = 1.dp)
+                                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
                                                     )
                                                 }
                                             }
-                                            Text(
-                                                text = if (count > 0) "$count 条待办正在使用" else "暂无待办使用",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = tokens.textSecondary
-                                            )
-                                        }
 
-                                        if (!isCustom) {
-                                            Surface(
-                                                modifier = Modifier.bounceClick {
+                                            IconButton(
+                                                onClick = {
                                                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                                    onAddCustomTag(tag)
+                                                    if (editingColorTag == tag) editingColorTag = null
+                                                    onRemoveTag(tag)
                                                 },
-                                                shape = pillShape,
-                                                color = tokens.accentBlue.copy(alpha = 0.14f),
-                                                tonalElevation = 0.dp
+                                                modifier = Modifier.size(34.dp)
                                             ) {
-                                                Text(
-                                                    text = "设为常用",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    color = tokens.accentBlue,
-                                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                                                Icon(
+                                                    imageVector = Icons.Default.DeleteOutline,
+                                                    contentDescription = "删除标签",
+                                                    tint = tokens.semanticUrgent.copy(alpha = 0.82f),
+                                                    modifier = Modifier.size(18.dp)
                                                 )
                                             }
                                         }
 
-                                        IconButton(
-                                            onClick = {
-                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                                onRemoveTag(tag)
-                                            },
-                                            modifier = Modifier.size(34.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Default.DeleteOutline,
-                                                contentDescription = "删除标签",
-                                                tint = tokens.semanticUrgent.copy(alpha = 0.82f),
-                                                modifier = Modifier.size(18.dp)
+                                        if (isEditingColor) {
+                                            TagSpectrumSliderBar(
+                                                currentDarkHex = baseDarkHex,
+                                                onPickDarkHex = { newHex ->
+                                                    onUpdateTagColorConfig(
+                                                        tag,
+                                                        cfg?.autoColor ?: true,
+                                                        cfg?.palette ?: TagCeramicPalette.CERAMIC_BLUE,
+                                                        newHex
+                                                    )
+                                                },
+                                                onRandomize = {
+                                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                                    onRandomizeTagColor(tag)
+                                                },
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .padding(start = 12.dp, end = 12.dp, bottom = 10.dp)
                                             )
                                         }
                                     }
@@ -580,53 +637,132 @@ fun TagManageSheet(
 
                 HorizontalDivider(thickness = 0.6.dp, color = tokens.rimBorder.copy(alpha = 0.65f))
 
-                // 底部紧凑辅助工具条（不抢标签主角，方便顺手清理）
-                Row(
+                // 底部保留批量多选快捷入口（「归档过期低优」已拎出至主界面标签按钮旁）
+                Surface(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(bottom = 8.dp)
+                        .bounceClick { requestCloseAction { onEnterMultiSelect() } },
+                    shape = RoundedCornerShape(12.dp),
+                    color = tokens.surfaceCard,
+                    border = BorderStroke(0.7.dp, tokens.rimBorder),
+                    tonalElevation = 0.dp
                 ) {
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .bounceClick { requestCloseAction { onEnterMultiSelect() } },
-                        shape = RoundedCornerShape(12.dp),
-                        color = tokens.surfaceCard,
-                        border = BorderStroke(0.7.dp, tokens.rimBorder),
-                        tonalElevation = 0.dp
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.Checklist, null, tint = tokens.accentBlue, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text("批量多选", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
-                        }
-                    }
-
-                    Surface(
-                        modifier = Modifier
-                            .weight(1f)
-                            .bounceClick { requestCloseAction { onOpenArchiveOverdue() } },
-                        shape = RoundedCornerShape(12.dp),
-                        color = tokens.surfaceCard,
-                        border = BorderStroke(0.7.dp, tokens.rimBorder),
-                        tonalElevation = 0.dp
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.CleaningServices, null, tint = tokens.semanticWarning, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(5.dp))
-                            Text("归档过期低优", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
-                        }
+                        Icon(Icons.Default.Checklist, null, tint = tokens.accentBlue, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("进入批量多选模式", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * 256 色连续广色谱取色条 + 智能防撞色一键随机生成（供标签管理与设置页复用）
+ */
+@Composable
+fun TagSpectrumSliderBar(
+    currentDarkHex: Long,
+    onPickDarkHex: (Long) -> Unit,
+    onRandomize: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalTaskBrainTokens.current
+    val spectrumColors = remember(tokens.isDark) {
+        List(13) { i ->
+            val darkHex = TagColorSpectrum.darkHexFromFraction(i / 12f)
+            Color(TagColorSpectrum.adaptHexForTheme(darkHex, tokens.isDark))
+        }
+    }
+    var trackWidthPx by remember { mutableIntStateOf(1) }
+    val fraction = remember(currentDarkHex) { TagColorSpectrum.fractionFromHex(currentDarkHex) }
+    val previewColor = remember(currentDarkHex, tokens.isDark) {
+        Color(TagColorSpectrum.adaptHexForTheme(currentDarkHex, tokens.isDark))
+    }
+
+    Row(
+        modifier = modifier,
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // 连续 256 级广色谱滑动条（支持点选与跟手拖动）
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .height(26.dp)
+                .onSizeChanged { trackWidthPx = it.width.coerceAtLeast(1) }
+                .pointerInput(onPickDarkHex) {
+                    detectTapGestures { offset ->
+                        val frac = (offset.x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
+                        onPickDarkHex(TagColorSpectrum.darkHexFromFraction(frac))
+                    }
+                }
+                .pointerInput(onPickDarkHex) {
+                    detectHorizontalDragGestures { change, _ ->
+                        change.consume()
+                        val frac = (change.position.x / trackWidthPx.toFloat()).coerceIn(0f, 1f)
+                        onPickDarkHex(TagColorSpectrum.darkHexFromFraction(frac))
+                    }
+                },
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(10.dp)
+                    .clip(CircleShape)
+                    .background(Brush.horizontalGradient(spectrumColors))
+                    .border(0.6.dp, tokens.rimBorder, CircleShape)
+            )
+            // 当前色相游标
+            val thumbSizeDp = 18.dp
+            val thumbSizePx = with(LocalDensity.current) { thumbSizeDp.toPx() }
+            Box(
+                modifier = Modifier
+                    .size(thumbSizeDp)
+                    .graphicsLayer {
+                        val maxTravel = (trackWidthPx - thumbSizePx).coerceAtLeast(0f)
+                        translationX = fraction * maxTravel
+                    }
+                    .clip(CircleShape)
+                    .background(previewColor)
+                    .border(2.dp, Color.White, CircleShape)
+            )
+        }
+
+        // 一键生成 256 色不重复新色
+        Surface(
+            modifier = Modifier.bounceClick(onClick = onRandomize),
+            shape = RoundedCornerShape(999.dp),
+            color = previewColor.copy(alpha = if (tokens.isDark) 0.20f else 0.13f),
+            border = BorderStroke(0.7.dp, previewColor.copy(alpha = 0.55f)),
+            tonalElevation = 0.dp
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Shuffle,
+                    contentDescription = "智能防撞随机色",
+                    tint = previewColor,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = "防撞换色",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                    fontWeight = FontWeight.SemiBold,
+                    color = previewColor,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
     }
@@ -638,10 +774,5 @@ private fun resolveTagAccentColor(
     isDark: Boolean
 ): Color {
     val cfg = tagColorConfigs[tag]
-    if (cfg != null && !cfg.autoColor) {
-        return Color(if (isDark) cfg.palette.darkColorHex else cfg.palette.lightColorHex)
-    }
-    val palettes = com.hemon.taskbrain.data.settings.TagCeramicPalette.entries
-    val picked = cfg?.palette ?: palettes[abs(tag.hashCode()) % palettes.size]
-    return Color(if (isDark) picked.darkColorHex else picked.lightColorHex)
+    return Color(cfg?.resolveColorHex(isDark) ?: TagColorSpectrum.fallbackColorHex(tag, isDark))
 }

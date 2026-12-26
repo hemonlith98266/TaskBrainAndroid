@@ -106,29 +106,38 @@ enum class CardQuickAction(
 }
 
 /**
- * 「今日」界面任务卡左滑快捷动作（默认排到明天 09:30，可在设置页自定义；右滑固定移入完成）
+ * 「今日」界面任务卡左滑快捷动作（默认启用 Q 弹大拇指扇形轮盘，也可切回单一左滑动作；右滑固定移入完成）
  */
 enum class TodayLeftSwipeAction(
     val id: String,
     val label: String,
+    val shortWheelLabel: String,
     val swipeHint: String,
     val releaseHint: String,
     val description: String,
     val removesFromToday: Boolean
 ) {
-    TOMORROW_930("TOMORROW_930", "排到明天", "左滑排到明天", "松手排到明早 9:30", "顺延至明天 09:30 并自动移出今日列表", true),
-    SMART_SNOOZE("SMART_SNOOZE", "智能顺延", "左滑智能顺延", "松手智能顺延", "上午→14:00 · 下午→20:00 · 晚间→明早9:30", false),
-    SNOOZE_1H("SNOOZE_1H", "延后 1 小时", "左滑延后 1 小时", "松手延后 +1h", "提醒时间向后顺延 1 小时", false),
-    SNOOZE_2H("SNOOZE_2H", "延后 2 小时", "左滑延后 2 小时", "松手延后 +2h", "提醒时间向后顺延 2 小时", false),
-    TONIGHT_20("TONIGHT_20", "今晚 20:00", "左滑今晚 20:00", "松手今晚 20:00", "顺延至今天 20:00（已过则明晚）", false),
-    WEEKEND("WEEKEND", "排到周末", "左滑排到周末", "松手排到周末", "顺延至本周六 10:00", true),
-    TEMP_FOCUS("TEMP_FOCUS", "临时置顶焦点", "左滑置顶焦点", "松手置顶焦点", "置顶为当前唯一专注焦点卡", false),
-    PIN_TODAY("PIN_TODAY", "置顶 / 取消置顶", "左滑切换置顶", "松手切换置顶", "锁定或取消锁定在列表顶部", false),
-    ARCHIVE("ARCHIVE", "直接归档", "左滑归档", "松手归档", "直接收纳至历史档案库", true),
-    DELETE("DELETE", "删除备忘", "左滑删除", "松手删除", "删除该条备忘（底部弹出撤销）", true),
-    DISABLED("DISABLED", "关闭左滑", "", "", "禁用今日卡片左滑手势，仅保留右滑完成", false);
+    TOMORROW_930("TOMORROW_930", "排到明天", "排明天", "左滑排到明天", "松手排到明早 9:30", "顺延至明天 09:30 并自动移出今日列表", true),
+    SMART_SNOOZE("SMART_SNOOZE", "智能顺延", "顺延", "左滑智能顺延", "松手智能顺延", "上午→14:00 · 下午→20:00 · 晚间→明早9:30", false),
+    SNOOZE_1H("SNOOZE_1H", "延后 1 小时", "延 1h", "左滑延后 1 小时", "松手延后 +1h", "提醒时间向后顺延 1 小时", false),
+    SNOOZE_2H("SNOOZE_2H", "延后 2 小时", "延 2h", "左滑延后 2 小时", "松手延后 +2h", "提醒时间向后顺延 2 小时", false),
+    TONIGHT_20("TONIGHT_20", "今晚 20:00", "排今晚", "左滑今晚 20:00", "松手今晚 20:00", "顺延至今天 20:00（已过则明晚）", false),
+    WEEKEND("WEEKEND", "排到周末", "排周末", "左滑排到周末", "松手排到周末", "顺延至本周六 10:00", true),
+    TEMP_FOCUS("TEMP_FOCUS", "临时置顶焦点", "专心干", "左滑置顶焦点", "松手置顶焦点", "置顶为当前唯一专注焦点卡", false),
+    PIN_TODAY("PIN_TODAY", "置顶 / 取消置顶", "置顶", "左滑切换置顶", "松手切换置顶", "锁定或取消锁定在列表顶部", false),
+    ARCHIVE("ARCHIVE", "直接归档", "归档", "左滑归档", "松手归档", "直接收纳至历史档案库", true),
+    DELETE("DELETE", "删除备忘", "删除", "左滑删除", "松手删除", "删除该条备忘（底部弹出撤销）", true),
+    DISABLED("DISABLED", "关闭左滑", "关闭", "", "", "禁用今日卡片左滑手势，仅保留右滑完成", false);
 
     companion object {
+        val DEFAULT_WHEEL_SLOTS: List<TodayLeftSwipeAction> = listOf(
+            TONIGHT_20,
+            TOMORROW_930,
+            SNOOZE_1H
+        )
+
+        val WHEEL_CANDIDATES: List<TodayLeftSwipeAction> = entries.filter { it != DISABLED }
+
         fun fromId(id: String?): TodayLeftSwipeAction =
             entries.firstOrNull { it.id == id } ?: TOMORROW_930
     }
@@ -239,12 +248,159 @@ enum class TagCeramicPalette(
     }
 }
 
-/** 单个标签的自动标色与配色配置 */
+/**
+ * 256 色感知均匀广色谱标签配色引擎：
+ * - 覆盖 64 档色相 × 4 档高可读明度/饱和度（共 256 色），深色黑曜底与浅色陶瓷底均自动做明度对比校准
+ * - 新建标签或一键换色时基于最大最小色差贪心选色，自动微调色相与明度，杜绝撞色
+ */
+object TagColorSpectrum {
+    const val SPECTRUM_SIZE = 256
+    private const val HUE_STEPS = 64
+    private val TIERS = arrayOf(
+        0.64f to 0.94f, // 清透高饱和亮色
+        0.52f to 0.96f, // 柔和陶瓷粉彩
+        0.74f to 0.86f, // 浓郁宝石色
+        0.44f to 0.84f  // 温润莫兰迪色
+    )
+
+    /** 按 0..255 色谱序号生成深色模式下高辨识度 ARGB Hex */
+    fun darkHexForIndex(index: Int): Long {
+        val idx = ((index % SPECTRUM_SIZE) + SPECTRUM_SIZE) % SPECTRUM_SIZE
+        val hueStep = idx % HUE_STEPS
+        val tierIdx = idx / HUE_STEPS
+        val (sat, value) = TIERS[tierIdx.coerceIn(0, TIERS.lastIndex)]
+        // 黄金相位微偏移，避免相邻阶落在相同纯红/绿尖峰
+        val hue = ((hueStep * (360f / HUE_STEPS)) + tierIdx * 2.8f) % 360f
+        return hsvToArgbLong(hue, sat, value)
+    }
+
+    /** 按深/浅主题自动校准对比度（深色模式通透柔和发光，浅色模式适度压深保清晰） */
+    fun adaptHexForTheme(darkHex: Long, isDark: Boolean): Long {
+        if (isDark) return darkHex or 0xFF000000L
+        val (h, s, v) = argbLongToHsv(darkHex)
+        val lightSat = (s * 1.18f).coerceIn(0.42f, 0.88f)
+        val lightVal = (v * 0.68f).coerceIn(0.42f, 0.72f)
+        return hsvToArgbLong(h, lightSat, lightVal)
+    }
+
+    /** 根据 0f..1f 连续色谱滑条位置（对应 256 档）生成深色基准 ARGB */
+    fun darkHexFromFraction(fraction: Float): Long {
+        val clamped = fraction.coerceIn(0f, 1f)
+        val hue = clamped * 358f
+        // 连续滑条采用高可读平衡陶瓷饱和度与亮度，并随色相做感知亮度微补偿（避开黄绿刺眼/深蓝过暗）
+        val sat = if (hue in 45f..165f) 0.58f else 0.64f
+        val value = if (hue in 215f..275f) 0.96f else 0.92f
+        return hsvToArgbLong(hue, sat, value)
+    }
+
+    /** 反推任意颜色在 0f..1f 色相滑条上的大致位置 */
+    fun fractionFromHex(hex: Long): Float {
+        val (h, _, _) = argbLongToHsv(hex)
+        return (h / 358f).coerceIn(0f, 1f)
+    }
+
+    /** 兜底确定性色（未配置过颜色的历史遗留标签也能落入 256 色广谱而不挤在 6 色里） */
+    fun fallbackColorHex(tag: String, isDark: Boolean): Long {
+        val hash = tag.hashCode() and 0x7FFFFFFF
+        val idx = (hash * 37 + tag.length * 13) % SPECTRUM_SIZE
+        return adaptHexForTheme(darkHexForIndex(idx), isDark)
+    }
+
+    /**
+     * 从 256 色广谱中自动挑选与所有已用颜色色差最大（绝不重复）的新颜色
+     * - [usedDarkHexes]: 现有全部标签已占用的深色基准 ARGB 集合
+     * - [seed]: 标签名或随机扰动种子，用于同分打破平局与微调
+     */
+    fun pickDistinctColorHex(usedDarkHexes: Collection<Long>, seed: String = ""): Long {
+        val usedHsv = usedDarkHexes.map { argbLongToHsv(it) }
+        val seedOffset = ((seed.hashCode() and 0x7FFFFFFF) + (System.nanoTime().toInt() and 0xFF)) % SPECTRUM_SIZE
+        if (usedHsv.isEmpty()) {
+            return darkHexForIndex(seedOffset)
+        }
+        var bestHex = darkHexForIndex(seedOffset)
+        var bestMinDist = -1f
+        for (step in 0 until SPECTRUM_SIZE) {
+            val idx = (seedOffset + step * 17) % SPECTRUM_SIZE
+            val candidateHex = darkHexForIndex(idx)
+            val candHsv = argbLongToHsv(candidateHex)
+            var minDist = Float.MAX_VALUE
+            for (u in usedHsv) {
+                val d = perceptualHsvDistance(candHsv, u)
+                if (d < minDist) minDist = d
+            }
+            if (minDist > bestMinDist) {
+                bestMinDist = minDist
+                bestHex = candidateHex
+            }
+        }
+        return bestHex
+    }
+
+    private fun perceptualHsvDistance(a: Triple<Float, Float, Float>, b: Triple<Float, Float, Float>): Float {
+        val rawHueDiff = kotlin.math.abs(a.first - b.first)
+        val hueDiff = minOf(rawHueDiff, 360f - rawHueDiff) / 180f // 0..1
+        val satDiff = kotlin.math.abs(a.second - b.second)
+        val valDiff = kotlin.math.abs(a.third - b.third)
+        return hueDiff * 2.4f + satDiff * 0.75f + valDiff * 0.65f
+    }
+
+    private fun hsvToArgbLong(hDeg: Float, s: Float, v: Float): Long {
+        val h = ((hDeg % 360f) + 360f) % 360f
+        val c = v * s
+        val x = c * (1f - kotlin.math.abs((h / 60f) % 2f - 1f))
+        val m = v - c
+        val (r1, g1, b1) = when {
+            h < 60f -> Triple(c, x, 0f)
+            h < 120f -> Triple(x, c, 0f)
+            h < 180f -> Triple(0f, c, x)
+            h < 240f -> Triple(0f, x, c)
+            h < 300f -> Triple(x, 0f, c)
+            else -> Triple(c, 0f, x)
+        }
+        val r = ((r1 + m) * 255f).toInt().coerceIn(0, 255)
+        val g = ((g1 + m) * 255f).toInt().coerceIn(0, 255)
+        val b = ((b1 + m) * 255f).toInt().coerceIn(0, 255)
+        return (0xFFL shl 24) or (r.toLong() shl 16) or (g.toLong() shl 8) or b.toLong()
+    }
+
+    private fun argbLongToHsv(argb: Long): Triple<Float, Float, Float> {
+        val r = ((argb shr 16) and 0xFFL) / 255f
+        val g = ((argb shr 8) and 0xFFL) / 255f
+        val b = (argb and 0xFFL) / 255f
+        val max = maxOf(r, g, b)
+        val min = minOf(r, g, b)
+        val delta = max - min
+        val h = when {
+            delta < 1e-5f -> 0f
+            max == r -> 60f * (((g - b) / delta) % 6f)
+            max == g -> 60f * (((b - r) / delta) + 2f)
+            else -> 60f * (((r - g) / delta) + 4f)
+        }.let { if (it < 0f) it + 360f else it }
+        val s = if (max < 1e-5f) 0f else delta / max
+        return Triple(h, s, max)
+    }
+}
+
+/** 单个标签的自动标色与配色配置（支持 6 陶瓷快捷色与 256 色广色谱自定义色） */
 @Immutable
 data class TagColorConfig(
     val autoColor: Boolean = true,
-    val palette: TagCeramicPalette = TagCeramicPalette.CERAMIC_BLUE
-)
+    val palette: TagCeramicPalette = TagCeramicPalette.CERAMIC_BLUE,
+    val customColorHex: Long? = null
+) {
+    /** 解析该标签在深/浅主题下的实际 ARGB 颜色值 */
+    fun resolveColorHex(isDark: Boolean): Long {
+        val custom = customColorHex
+        if (custom != null) {
+            return TagColorSpectrum.adaptHexForTheme(custom, isDark)
+        }
+        return if (isDark) palette.darkColorHex else palette.lightColorHex
+    }
+
+    /** 深色基准色值（供防重色差计算） */
+    val baseDarkHex: Long
+        get() = customColorHex ?: palette.darkColorHex
+}
 
 /**
  * 应用全部本地偏好配置快照
@@ -272,6 +428,8 @@ data class SettingsState(
     val cardSlot2: CardQuickAction = CardQuickAction.SNOOZE_30M,
     val cardSlot3: CardQuickAction = CardQuickAction.SMART_SNOOZE,
     val todayLeftSwipeAction: TodayLeftSwipeAction = TodayLeftSwipeAction.TOMORROW_930,
+    val leftSwipeWheelEnabled: Boolean = true,
+    val leftSwipeWheelSlots: List<TodayLeftSwipeAction> = TodayLeftSwipeAction.DEFAULT_WHEEL_SLOTS,
     val tempFocusTaskId: Long? = null,
     val tempFocusUntilMillis: Long = 0L,
     val tempFocusSavedWeight: Int? = null,
@@ -315,7 +473,11 @@ data class SettingsState(
         )
 
         fun defaultConfigForTag(tag: String): TagColorConfig =
-            DEFAULT_TAG_COLOR_CONFIGS[tag] ?: TagColorConfig(autoColor = true, palette = TagCeramicPalette.WARM_GRAY)
+            DEFAULT_TAG_COLOR_CONFIGS[tag] ?: TagColorConfig(
+                autoColor = true,
+                palette = TagCeramicPalette.WARM_GRAY,
+                customColorHex = TagColorSpectrum.fallbackColorHex(tag, isDark = true)
+            )
     }
 
     fun resolveTagColorConfig(tag: String): TagColorConfig =
@@ -382,6 +544,8 @@ class SettingsRepository(private val context: Context) {
         val CARD_SLOT_2 = stringPreferencesKey("card_slot_2")
         val CARD_SLOT_3 = stringPreferencesKey("card_slot_3")
         val TODAY_LEFT_SWIPE_ACTION = stringPreferencesKey("today_left_swipe_action")
+        val LEFT_SWIPE_WHEEL_ENABLED = booleanPreferencesKey("left_swipe_wheel_enabled")
+        val LEFT_SWIPE_WHEEL_SLOTS = stringPreferencesKey("left_swipe_wheel_slots")
         val TEMP_FOCUS_TASK_ID = longPreferencesKey("temp_focus_task_id")
         val TEMP_FOCUS_UNTIL_MILLIS = longPreferencesKey("temp_focus_until_millis")
         val TEMP_FOCUS_SAVED_WEIGHT = intPreferencesKey("temp_focus_saved_weight")
@@ -415,7 +579,7 @@ class SettingsRepository(private val context: Context) {
             activeAiProfileId = prefs[Keys.ACTIVE_AI_PROFILE_ID]?.takeIf { it.isNotBlank() },
             autoSaveAfterAi = prefs[Keys.AUTO_SAVE_AFTER_AI] ?: true,
             timezone = prefs[Keys.TIMEZONE] ?: TimeUtils.DEFAULT_TIMEZONE,
-            nagIntervalMinutes = prefs[Keys.NAG_INTERVAL_MINUTES] ?: 30,
+            nagIntervalMinutes = (prefs[Keys.NAG_INTERVAL_MINUTES] ?: 30).coerceIn(1, 720),
             quietHoursForNag = prefs[Keys.QUIET_HOURS_FOR_NAG] ?: true,
             quietStartMinutes = (prefs[Keys.QUIET_START_MINUTES] ?: (23 * 60)).coerceIn(0, 23 * 60 + 59),
             quietEndMinutes = (prefs[Keys.QUIET_END_MINUTES] ?: (8 * 60 + 30)).coerceIn(0, 23 * 60 + 59),
@@ -432,6 +596,8 @@ class SettingsRepository(private val context: Context) {
             cardSlot2 = CardQuickAction.fromId(prefs[Keys.CARD_SLOT_2], CardQuickAction.SNOOZE_30M),
             cardSlot3 = CardQuickAction.fromId(prefs[Keys.CARD_SLOT_3], CardQuickAction.SMART_SNOOZE),
             todayLeftSwipeAction = TodayLeftSwipeAction.fromId(prefs[Keys.TODAY_LEFT_SWIPE_ACTION]),
+            leftSwipeWheelEnabled = prefs[Keys.LEFT_SWIPE_WHEEL_ENABLED] ?: true,
+            leftSwipeWheelSlots = decodeWheelSlots(prefs[Keys.LEFT_SWIPE_WHEEL_SLOTS]),
             tempFocusTaskId = rawFocusId.takeIf { it > 0L },
             tempFocusUntilMillis = prefs[Keys.TEMP_FOCUS_UNTIL_MILLIS] ?: 0L,
             tempFocusSavedWeight = prefs[Keys.TEMP_FOCUS_SAVED_WEIGHT]?.takeIf { it in 0..100 },
@@ -457,6 +623,14 @@ class SettingsRepository(private val context: Context) {
         )
     }
 
+    private fun decodeWheelSlots(raw: String?): List<TodayLeftSwipeAction> {
+        if (raw.isNullOrBlank()) return TodayLeftSwipeAction.DEFAULT_WHEEL_SLOTS
+        val parsed = raw.split(",")
+            .map { TodayLeftSwipeAction.fromId(it.trim()) }
+            .filter { it != TodayLeftSwipeAction.DISABLED }
+        return if (parsed.size == 3) parsed else TodayLeftSwipeAction.DEFAULT_WHEEL_SLOTS
+    }
+
     private fun decodeTagColorConfigs(raw: String?): Map<String, TagColorConfig> {
         val result = LinkedHashMap<String, TagColorConfig>(SettingsState.DEFAULT_TAG_COLOR_CONFIGS)
         if (raw.isNullOrBlank()) return result
@@ -466,8 +640,12 @@ class SettingsRepository(private val context: Context) {
                 val tag = parts[0].trim()
                 val palette = TagCeramicPalette.fromId(parts[1].trim())
                 val autoColor = parts[2].trim().toBooleanStrictOrNull() ?: true
+                val customHex = parts.getOrNull(3)?.trim()?.takeIf { it.isNotEmpty() }
+                    ?.removePrefix("0x")?.removePrefix("0X")
+                    ?.toLongOrNull(16)
+                    ?.let { it or 0xFF000000L }
                 if (tag.isNotEmpty()) {
-                    result[tag] = TagColorConfig(autoColor = autoColor, palette = palette)
+                    result[tag] = TagColorConfig(autoColor = autoColor, palette = palette, customColorHex = customHex)
                 }
             }
         }
@@ -477,7 +655,8 @@ class SettingsRepository(private val context: Context) {
     private fun encodeTagColorConfigs(map: Map<String, TagColorConfig>): String =
         map.entries.joinToString("|") { (tag, cfg) ->
             val safeTag = tag.replace(":", "").replace("|", "").trim()
-            "$safeTag:${cfg.palette.id}:${cfg.autoColor}"
+            val hexPart = cfg.customColorHex?.let { ":" + (it and 0xFFFFFFFFL).toString(16).uppercase() }.orEmpty()
+            "$safeTag:${cfg.palette.id}:${cfg.autoColor}$hexPart"
         }
 
     private fun decodeAiProfiles(raw: String?): List<SavedAiProfile> {
@@ -622,13 +801,18 @@ class SettingsRepository(private val context: Context) {
     }
 
     suspend fun updateTimezone(timezone: String) {
+        val clean = timezone.trim()
         context.settingsDataStore.edit {
-            it[Keys.TIMEZONE] = timezone.trim().ifEmpty { TimeUtils.DEFAULT_TIMEZONE }
+            it[Keys.TIMEZONE] = if (clean.isEmpty() || clean.equals(TimeUtils.SYSTEM_TIMEZONE, ignoreCase = true)) {
+                TimeUtils.SYSTEM_TIMEZONE
+            } else {
+                clean
+            }
         }
     }
 
     suspend fun updateNagIntervalMinutes(minutes: Int) {
-        context.settingsDataStore.edit { it[Keys.NAG_INTERVAL_MINUTES] = minutes }
+        context.settingsDataStore.edit { it[Keys.NAG_INTERVAL_MINUTES] = minutes.coerceIn(1, 720) }
     }
 
     suspend fun setQuietHoursForNag(enabled: Boolean) {
@@ -703,6 +887,21 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    suspend fun setLeftSwipeWheelEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.LEFT_SWIPE_WHEEL_ENABLED] = enabled
+        }
+    }
+
+    suspend fun updateLeftSwipeWheelSlot(slotIndex: Int, action: TodayLeftSwipeAction) {
+        if (slotIndex !in 0..2 || action == TodayLeftSwipeAction.DISABLED) return
+        context.settingsDataStore.edit { prefs ->
+            val current = decodeWheelSlots(prefs[Keys.LEFT_SWIPE_WHEEL_SLOTS]).toMutableList()
+            current[slotIndex] = action
+            prefs[Keys.LEFT_SWIPE_WHEEL_SLOTS] = current.joinToString(",") { it.id }
+        }
+    }
+
     suspend fun applyCardPreset(preset: CardPreset) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.CARD_SLOT_2] = preset.slot2.id
@@ -730,13 +929,40 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    /** 更新单个标签的自动标色开关与柔和陶瓷色板 */
-    suspend fun updateTagColorConfig(tag: String, autoColor: Boolean, palette: TagCeramicPalette) {
+    /** 更新单个标签的自动标色开关与配色（支持 6 陶瓷快捷色或 256 色广色谱自定义色） */
+    suspend fun updateTagColorConfig(
+        tag: String,
+        autoColor: Boolean,
+        palette: TagCeramicPalette,
+        customColorHex: Long? = null
+    ) {
         val clean = tag.trim().removePrefix("#")
         if (clean.isEmpty()) return
         context.settingsDataStore.edit { prefs ->
             val current = decodeTagColorConfigs(prefs[Keys.TAG_COLOR_CONFIGS]).toMutableMap()
-            current[clean] = TagColorConfig(autoColor = autoColor, palette = palette)
+            current[clean] = TagColorConfig(
+                autoColor = autoColor,
+                palette = palette,
+                customColorHex = customColorHex?.let { it or 0xFF000000L }
+            )
+            prefs[Keys.TAG_COLOR_CONFIGS] = encodeTagColorConfigs(current)
+        }
+    }
+
+    /** 为指定标签从 256 色广谱中自动生成一枚与现有所有标签均不重复的新颜色 */
+    suspend fun randomizeTagColor(tag: String) {
+        val clean = tag.trim().removePrefix("#")
+        if (clean.isEmpty()) return
+        context.settingsDataStore.edit { prefs ->
+            val current = decodeTagColorConfigs(prefs[Keys.TAG_COLOR_CONFIGS]).toMutableMap()
+            val usedHexes = current.values.map { it.baseDarkHex }
+            val nextHex = TagColorSpectrum.pickDistinctColorHex(usedHexes, seed = "$clean-${System.nanoTime()}")
+            val prev = current[clean]
+            current[clean] = TagColorConfig(
+                autoColor = prev?.autoColor ?: true,
+                palette = prev?.palette ?: TagCeramicPalette.CERAMIC_BLUE,
+                customColorHex = nextHex
+            )
             prefs[Keys.TAG_COLOR_CONFIGS] = encodeTagColorConfigs(current)
         }
     }
@@ -802,7 +1028,7 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    /** 新增用户自定义常用标签 */
+    /** 新增用户自定义常用标签（同步从 256 色广谱自动分配绝不重复的独立配色） */
     suspend fun addCustomTag(rawTag: String) {
         val clean = rawTag.trim().removePrefix("#").replace(",", "").replace("，", "").take(12)
         if (clean.isEmpty()) return
@@ -812,6 +1038,19 @@ class SettingsRepository(private val context: Context) {
             } ?: SettingsState.DEFAULT_CUSTOM_TAGS
             val updated = (current + clean).distinct().take(20)
             prefs[Keys.CUSTOM_TAGS] = updated.joinToString(",")
+
+            // 为新标签自动分配与所有已有标签色差最大的 256 色广谱颜色（不覆盖已有自定义色）
+            val colorMap = decodeTagColorConfigs(prefs[Keys.TAG_COLOR_CONFIGS]).toMutableMap()
+            if (clean !in colorMap) {
+                val usedHexes = colorMap.values.map { it.baseDarkHex }
+                val distinctHex = TagColorSpectrum.pickDistinctColorHex(usedHexes, seed = clean)
+                colorMap[clean] = TagColorConfig(
+                    autoColor = true,
+                    palette = TagCeramicPalette.CERAMIC_BLUE,
+                    customColorHex = distinctHex
+                )
+                prefs[Keys.TAG_COLOR_CONFIGS] = encodeTagColorConfigs(colorMap)
+            }
         }
     }
 
