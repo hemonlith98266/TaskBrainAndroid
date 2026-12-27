@@ -30,12 +30,15 @@ import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,8 +59,10 @@ import com.hemon.taskbrain.ui.components.bounceClick
 import com.hemon.taskbrain.ui.components.PrismaticPullToScoreBadge
 import com.hemon.taskbrain.ui.components.samplePrioritySpectrum
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
+import com.hemon.taskbrain.ui.theme.weightLevelLabel
 import com.hemon.taskbrain.util.TimeUtils
 import java.time.ZoneId
+import kotlin.math.roundToInt
 
 /**
  * AI 批量预览勾选同窗口抽屉（集成 Gemini 流光磁吸手拉调分 + 左侧存根色温实时联动）
@@ -354,6 +359,7 @@ private fun BatchPreviewTicketRow(
                         score = draft.priorityScore,
                         onScoreChange = onScoreChange,
                         isDarkTheme = tokens.isDark,
+                        exactWeight = draft.weight,
                         onSpectrumColorsChanged = { colors -> stubColors = colors }
                     )
                 }
@@ -390,6 +396,7 @@ private fun SingleDraftEditSheet(
             val draft = active.draft
             var title by remember(active.localKey, draft) { mutableStateOf(draft.title) }
             var nextAction by remember(active.localKey, draft) { mutableStateOf(draft.nextAction) }
+            var weightSlider by remember(active.localKey, draft) { mutableFloatStateOf(draft.weight.coerceIn(0, 100).toFloat()) }
             var remindTime by remember(active.localKey, draft) { mutableStateOf(draft.remindTime) }
             var dueTime by remember(active.localKey, draft) { mutableStateOf(draft.dueTime) }
             var tagsText by remember(active.localKey, draft) { mutableStateOf(draft.tags.joinToString(", ")) }
@@ -455,6 +462,47 @@ private fun SingleDraftEditSheet(
                 ) {
                     ObsidianTextField(title, { title = it }, "锁屏短标题", Modifier.fillMaxWidth())
                     ObsidianTextField(nextAction, { nextAction = it }, "首行可执行动作", Modifier.fillMaxWidth())
+                    val editWeight = weightSlider.roundToInt().coerceIn(0, 100)
+                    val editWeightAccent = tokens.weightAccent(editWeight)
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        color = tokens.surfaceSubtle,
+                        border = BorderStroke(0.75.dp, tokens.rimBorder)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "权重 · ${weightLevelLabel(editWeight)}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = tokens.textSecondary
+                                )
+                                Text(
+                                    text = "$editWeight",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontFeatureSettings = "tnum"),
+                                    fontWeight = FontWeight.Bold,
+                                    color = editWeightAccent
+                                )
+                            }
+                            Slider(
+                                value = weightSlider,
+                                onValueChange = { weightSlider = it },
+                                valueRange = 0f..100f,
+                                colors = SliderDefaults.colors(
+                                    thumbColor = editWeightAccent,
+                                    activeTrackColor = editWeightAccent,
+                                    inactiveTrackColor = tokens.rimBorderStrong
+                                )
+                            )
+                        }
+                    }
                     ObsidianDateTimeDropdownField(
                         label = "提醒时间",
                         value = remindTime,
@@ -529,6 +577,7 @@ private fun SingleDraftEditSheet(
                                 draft.copy(
                                     title = title.trim(),
                                     nextAction = nextAction.trim(),
+                                    weight = weightSlider.roundToInt().coerceIn(0, 100),
                                     remindTime = remindTime.trim(),
                                     dueTime = dueTime.trim(),
                                     tags = parsedTags,

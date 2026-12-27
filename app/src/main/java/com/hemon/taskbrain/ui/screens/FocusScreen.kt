@@ -1185,7 +1185,7 @@ private fun ListSectionContent(
                         icon = Icons.Default.SwapVert,
                         onClick = onToggleSort
                     )
-                    if (selectedTab != FocusTab.DONE && !isSelectionMode) {
+                    if (selectedTab != FocusTab.DONE_AND_ARCHIVED && !isSelectionMode) {
                         val reorderTargetIds = remember(baseFiltered, selectedTab, endOfToday, activeTempFocusItem) {
                             val activeFocusId = activeTempFocusItem?.task?.id
                             baseFiltered.asSequence()

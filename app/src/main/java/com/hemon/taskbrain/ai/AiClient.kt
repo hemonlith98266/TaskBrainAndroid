@@ -1,6 +1,7 @@
 package com.hemon.taskbrain.ai
 
 import com.hemon.taskbrain.data.local.TaskEntity
+import com.hemon.taskbrain.data.local.TaskWithSubSteps
 import com.hemon.taskbrain.data.settings.SettingsState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -245,10 +246,15 @@ class AiClient {
         nowMillis: Long,
         scopeLabel: String,
         quietHoursDesc: String,
-        indexedTasks: List<Pair<String, TaskEntity>>
+        indexedTasks: List<Pair<String, TaskWithSubSteps>>
     ): Result<AiReorderResult> = withContext(Dispatchers.IO) {
         try {
             validateSettings(settings)
+            val reorderThinkingMode = if (settings.allowThinkingForReorder) {
+                ThinkingMode.ENABLED
+            } else {
+                ThinkingMode.DISABLED
+            }
             val raw = executeChatCompletion(
                 settings = settings,
                 systemPrompt = AiPromptBuilder.buildSmartReorderSystemPrompt(),
@@ -260,8 +266,9 @@ class AiClient {
                     indexedTasks = indexedTasks
                 ),
                 imageDataUrls = emptyList(),
-                maxTokens = 1024,
-                trackAsParseCall = false
+                maxTokens = if (settings.allowThinkingForReorder) 4096 else 1536,
+                trackAsParseCall = false,
+                thinkingMode = reorderThinkingMode
             )
             val cleaned = extractJsonObject(raw)
             val obj = json.parseToJsonElement(cleaned) as? JsonObject
@@ -521,13 +528,20 @@ class AiClient {
         return if (trimmed.endsWith("/chat/completions")) trimmed else "$trimmed/chat/completions"
     }
 
+    private enum class ThinkingMode {
+        DEFAULT,
+        ENABLED,
+        DISABLED
+    }
+
     private fun executeChatCompletion(
         settings: SettingsState,
         systemPrompt: String,
         userText: String,
         imageDataUrls: List<String>,
         maxTokens: Int,
-        trackAsParseCall: Boolean
+        trackAsParseCall: Boolean,
+        thinkingMode: ThinkingMode = if (settings.disableThinking) ThinkingMode.DISABLED else ThinkingMode.DEFAULT
     ): String {
         val endpoint = buildEndpointUrl(settings.baseUrl)
         val firstBody = buildRequestBody(
@@ -535,18 +549,18 @@ class AiClient {
             systemPrompt = systemPrompt,
             userText = userText,
             imageDataUrls = imageDataUrls,
-            includeDisableThinking = settings.disableThinking,
+            thinkingMode = thinkingMode,
             maxTokens = maxTokens
         )
 
         val firstResponse = postJson(endpoint, settings.apiKey.trim(), firstBody, trackAsParseCall)
-        if (firstResponse.code == 400 && settings.disableThinking) {
+        if (firstResponse.code == 400 && thinkingMode != ThinkingMode.DEFAULT) {
             val fallbackBody = buildRequestBody(
                 model = settings.model.trim(),
                 systemPrompt = systemPrompt,
                 userText = userText,
                 imageDataUrls = imageDataUrls,
-                includeDisableThinking = false,
+                thinkingMode = ThinkingMode.DEFAULT,
                 maxTokens = maxTokens
             )
             val retryResponse = postJson(endpoint, settings.apiKey.trim(), fallbackBody, trackAsParseCall)
@@ -560,15 +574,17 @@ class AiClient {
         systemPrompt: String,
         userText: String,
         imageDataUrls: List<String>,
-        includeDisableThinking: Boolean,
+        thinkingMode: ThinkingMode,
         maxTokens: Int
     ): String {
         val payload = buildJsonObject {
             put("model", model)
             put("temperature", 0.15)
             put("max_tokens", maxTokens)
-            if (includeDisableThinking) {
-                put("thinking", buildJsonObject { put("type", "disabled") })
+            when (thinkingMode) {
+                ThinkingMode.DISABLED -> put("thinking", buildJsonObject { put("type", "disabled") })
+                ThinkingMode.ENABLED -> put("thinking", buildJsonObject { put("type", "enabled") })
+                ThinkingMode.DEFAULT -> Unit
             }
             put("messages", buildJsonArray {
                 add(buildJsonObject {

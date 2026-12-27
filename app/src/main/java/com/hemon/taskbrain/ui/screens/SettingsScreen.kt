@@ -156,6 +156,7 @@ fun SettingsScreen(
     onDeleteAiProfile: (String) -> Unit = {},
     onTestApiConnection: (String, String, String) -> Unit,
     onSetDisableThinking: (Boolean) -> Unit,
+    onSetAllowThinkingForReorder: (Boolean) -> Unit = {},
     onSetAutoSaveAfterAi: (Boolean) -> Unit,
     onUpdateTimezone: (String) -> Unit,
     onUpdateNagInterval: (Int) -> Unit,
@@ -2461,12 +2462,22 @@ fun SettingsScreen(
 
                 // 低频高级项统一折叠：仅在有实际状态时才显示精简摘要
                 val supportsBalance = draftPreset == AiProviderPreset.DEEPSEEK || draftPreset == AiProviderPreset.CUSTOM
-                val advancedSummary = remember(supportsBalance, settings.lastKnownBalance, settings.disableThinking) {
+                val advancedSummary = remember(
+                    supportsBalance,
+                    settings.lastKnownBalance,
+                    settings.disableThinking,
+                    settings.allowThinkingForReorder
+                ) {
                     buildList {
                         if (supportsBalance) {
                             settings.lastKnownBalance?.let { add("余额 ${"%.2f".format(Locale.US, it)}") }
                         }
-                        if (settings.disableThinking) add("关思考")
+                        when {
+                            settings.disableThinking && settings.allowThinkingForReorder -> add("仅重排思考")
+                            settings.disableThinking -> add("关思考")
+                            !settings.allowThinkingForReorder -> add("重排关思考")
+                            else -> Unit
+                        }
                     }.joinToString(" · ")
                 }
                 Surface(
@@ -2546,9 +2557,16 @@ fun SettingsScreen(
 
                         ObsidianSwitchRow(
                             title = "关闭深度思考",
-                            subtitle = "优先快速响应，不支持的模型自动忽略",
+                            subtitle = "日常解析快速响应，不支持自动忽略",
                             checked = settings.disableThinking,
                             onCheckedChange = onSetDisableThinking
+                        )
+
+                        ObsidianSwitchRow(
+                            title = "重排允许深度思考",
+                            subtitle = "一键AI重排时深度思考权重与排期",
+                            checked = settings.allowThinkingForReorder,
+                            onCheckedChange = onSetAllowThinkingForReorder
                         )
 
                         // 仅支持余额接口的服务商（DeepSeek / 自定义中转）且已保存 Key 时才展示余额项

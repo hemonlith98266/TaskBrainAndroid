@@ -358,6 +358,7 @@ data class SettingsState(
     val model: String = AiProviderPreset.ZHIPU.defaultModel,
     val apiKey: String = "",
     val disableThinking: Boolean = true,
+    val allowThinkingForReorder: Boolean = true,
     val savedAiProfiles: List<SavedAiProfile> = emptyList(),
     val activeAiProfileId: String? = null,
     val autoSaveAfterAi: Boolean = true,
@@ -480,6 +481,7 @@ class SettingsRepository(private val context: Context) {
         val MODEL = stringPreferencesKey("model")
         val API_KEY = stringPreferencesKey("api_key")
         val DISABLE_THINKING = booleanPreferencesKey("disable_thinking")
+        val ALLOW_THINKING_FOR_REORDER = booleanPreferencesKey("allow_thinking_for_reorder")
         val SAVED_AI_PROFILES = stringPreferencesKey("saved_ai_profiles_json")
         val ACTIVE_AI_PROFILE_ID = stringPreferencesKey("active_ai_profile_id")
         val AUTO_SAVE_AFTER_AI = booleanPreferencesKey("auto_save_after_ai")
@@ -528,6 +530,7 @@ class SettingsRepository(private val context: Context) {
             model = prefs[Keys.MODEL] ?: provider.defaultModel,
             apiKey = prefs[Keys.API_KEY] ?: "",
             disableThinking = prefs[Keys.DISABLE_THINKING] ?: true,
+            allowThinkingForReorder = prefs[Keys.ALLOW_THINKING_FOR_REORDER] ?: true,
             savedAiProfiles = decodeAiProfiles(prefs[Keys.SAVED_AI_PROFILES]),
             activeAiProfileId = prefs[Keys.ACTIVE_AI_PROFILE_ID]?.takeIf { it.isNotBlank() },
             autoSaveAfterAi = prefs[Keys.AUTO_SAVE_AFTER_AI] ?: true,
@@ -750,6 +753,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setDisableThinking(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.DISABLE_THINKING] = enabled }
+    }
+
+    suspend fun setAllowThinkingForReorder(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.ALLOW_THINKING_FOR_REORDER] = enabled }
     }
 
     suspend fun setAutoSaveAfterAi(enabled: Boolean) {

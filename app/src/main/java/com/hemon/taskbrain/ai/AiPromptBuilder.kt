@@ -1,6 +1,8 @@
 package com.hemon.taskbrain.ai
 
 import com.hemon.taskbrain.data.local.TaskEntity
+import com.hemon.taskbrain.data.local.TaskWithSubSteps
+import com.hemon.taskbrain.util.TaskWeightEngine
 import com.hemon.taskbrain.util.TimeUtils
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -60,7 +62,11 @@ object AiPromptBuilder {
 1. `remind_time`：必填，严格 `YYYY-MM-DD HH:mm`（24小时制）。
 2. `due_time`：严禁脑补！只有原文明确给出硬性截止日期/时间时填写 `YYYY-MM-DD HH:mm`，否则返回 `""`。
 3. `title`：不超过 16 字的锁屏短标题（动词+核心对象）。
-4. `weight`：0–100 整数（95 死磕 / 85 重点 / 75 常规 / 55 轻缓 / 35 随手）。
+4. `weight`：15–98 精细整数（严禁照抄模板值或把所有工作任务都打 85！必须综合「任务详情」与「时间紧迫度」仔细衡量，给出自然拉开、不必凑整 5/10 的精准分，如 93、81、72、59、43）：
+   - ① 看任务详情：后果严重度（对外客户/代理/财务/年报/合同/付款/审批阻塞他人 > 内部常规跟进 > 个人杂事）、工作量与前置沟通成本（需对方回复的邮件/催收/跨时区对接需前置）。
+   - ② 看时间紧迫度：硬截止 `due_time` 远近、提醒距今时长（数小时内/今日 > 明日/近两日 > 3天以后/下周）。远期常规事项绝不给 80+！
+   - ③ 分档参考：90–98 极紧急/硬截止迫近/强阻塞；76–89 今日重点（内部仍须按轻重拉开差距）；58–75 常规/近 1–2 天跟进；36–57 远期(3天+)/低优整理；15–35 随手生活小事。
+   - ④ 批量拆出多条时，必须逐条比较详情与时间并拉开梯度，可参考本地快照中已有任务的 `weight` 校准相对高低。
 5. `next_action`：25 字以内首行具体可执行动作。
 6. `sub_steps`：1–5 条清晰子步骤；简单任务可给 1–2 条或空数组。
 7. `notes`：金额、单号、联系人等关键背景；无则 `""`。
@@ -80,7 +86,7 @@ object AiPromptBuilder {
       "action": "create",
       "target_ref": null,
       "title": "不超过16字锁屏短标题",
-      "weight": 85,
+      "weight": 78,
       "remind_time": "YYYY-MM-DD HH:mm",
       "due_time": "",
       "is_explicit_time": true,
@@ -213,30 +219,47 @@ object AiPromptBuilder {
         }
     }
 
-    /** Prompt D：一键 AI 智能重排序（全局重算权重梯度 + 科学错峰分配新提醒时间） */
+    /** Prompt D：一键 AI 智能重排序（深度审视任务详情 + 时间紧迫度，重算精细权重梯度并错峰排期） */
     fun buildSmartReorderSystemPrompt(): String = """
-你是「叮咚记」的智能排期与优先级重排引擎。用户点击了「一键 AI 重排序」，希望你基于当前时间、任务内容、硬截止、免打扰时段与紧迫度，为待办列表重新分配清晰拉开的权重分和科学错峰的新提醒时间。
+你是「叮咚记」的智能优先级评估与排期引擎。用户点击了「一键 AI 重排序」，希望你仔细阅读每条任务的全部详情（标题、动作、子步骤、备注、标签）与精确时间（逾期时长、距提醒时长、硬截止、推迟/催办记录），重新给出真实拉开差距的精细权重分和科学错峰的新提醒时间。
 
 【硬性规范（必须严格遵守）】
 1. 只输出合法纯 JSON 对象，严禁任何 Markdown 代码块标记或额外解释：
 {
-  "summary": "不超过20字的重排思路（如：拉开急缓权重并错峰排至今日下午）",
+  "summary": "不超过20字的重排思路（如：按截止与外部影响拉开梯度并错峰）",
   "items": [
     {
       "ref": "R01",
-      "weight": 94,
+      "weight": 93,
+      "remind_time": "YYYY-MM-DD HH:mm"
+    },
+    {
+      "ref": "R02",
+      "weight": 78,
+      "remind_time": "YYYY-MM-DD HH:mm"
+    },
+    {
+      "ref": "R03",
+      "weight": 61,
       "remind_time": "YYYY-MM-DD HH:mm"
     }
   ]
 }
 2. 必须覆盖输入列表中的每一条 `ref`（按新优先级从高到低输出），严禁遗漏、重复或编造新 `ref`。
-3. 权重分配规则（30–98）：
-   - 严禁给所有任务打相同分数！请结合紧迫性、是否有硬截止、是否阻塞他人/外部对接、业务影响，明显拉开权重梯度：
-     * 核心紧急/阻塞他人：90–96
-     * 重要需今日推进：80–88
-     * 常规跟进：65–78
-     * 低优可延后：40–62
-   - 相邻任务权重尽量互不相同（建议间距 3–6 分），让轻重缓急一眼分明。
+3. 精细权重评估规则（15–98 整数，彻底杜绝扎堆 85 分！）：
+   - **忽略 `old_weight` 历史惯性**：旧权重往往因历史批量导入全堆在 85，请完全基于当前时间与任务详情重新独立打分！
+   - **四维综合衡量**：
+     ① 时间紧迫度（~40%）：硬截止 `due` 远近、已逾期时长、距提醒时间还有多久（数小时内/今日 > 明天 > 3天以后/下周）。若任务还在 3 天以后且无紧急前置要求，严禁打 80+！
+     ② 业务后果与影响面（~30%）：是否涉及对外客户/代理商/财务/年报/合同/打款/法务/高层汇报，耽误是否造成实质损失或违约。
+     ③ 外部依赖与回复窗口（~15%）：发邮件、催收各国/多方反馈、跨时区对接等需要给对方留回复时间的事项，同条件下应优先发出。
+     ④ 复杂度、进展与拖延成本（~15%）：结合子步骤数量/完成进度、备注中的具体工作量，以及推迟 `snooze` / 催办 `nag` 次数。
+   - **自然分档与强制拉开梯度**（拒绝扎堆 80–89，拒绝全凑整 5/10，用 93、81、72、63、47 这类自然精确分）：
+     * 90–97：极紧急/硬截止迫近/强阻塞外部关键节点
+     * 76–89：重要且需今日推进（同样是今日重要工作，也必须结合详情影响与回复窗口拉出明显差距）
+     * 58–75：常规工作/近 1–2 天跟进/缓冲充裕
+     * 36–57：远期(3天+)/低影响/内部整理
+     * 15–35：随手生活小事/备忘灵感
+   - 相邻任务权重必须互不相同，整体列表须形成清晰可见的高中低层次（3条以上列表首尾分差建议 >= 14 分，具体视实际任务差异而定）。
 4. 提醒时间错峰规则（`YYYY-MM-DD HH:mm`）：
    - 严禁把多条任务堆在同一分钟！所有新时间必须晚于当前时间至少 10 分钟，并严格避开用户免打扰时段。
    - 按新权重从高到低依次错峰排布（相邻高优任务建议间隔 30–60 分钟；中低优可依次顺延到今天下午、今晚或明天上午工作时段）。
@@ -250,7 +273,7 @@ object AiPromptBuilder {
         timezone: String,
         scopeLabel: String,
         quietHoursDesc: String,
-        indexedTasks: List<Pair<String, TaskEntity>>
+        indexedTasks: List<Pair<String, TaskWithSubSteps>>
     ): String = buildString {
         val resolvedTz = TimeUtils.safeZoneId(timezone).id
         val zone = TimeUtils.safeZoneId(timezone)
@@ -267,15 +290,34 @@ object AiPromptBuilder {
         appendLine("当前本地时间：${TimeUtils.formatDateTime(nowMillis, resolvedTz)} $weekZh ($resolvedTz)")
         appendLine("重排范围：$scopeLabel（共 ${indexedTasks.size} 条）")
         appendLine("免打扰时段：$quietHoursDesc")
-        appendLine("待重排任务列表：")
-        indexedTasks.forEach { (ref, t) ->
+        appendLine("待重排任务列表（请重点依据详情与时间重新独立评判，勿受 old_weight 惯性束缚）：")
+        indexedTasks.forEach { (ref, item) ->
+            val t = item.task
             val remindStr = TimeUtils.formatDateTime(t.remindAtMillis, resolvedTz)
-            val overdueFlag = if (t.remindAtMillis < nowMillis) "已逾期" else "未到点"
-            val dueStr = t.dueAtMillis?.let { TimeUtils.formatDateTime(it, resolvedTz) } ?: "无"
+            val remindDelta = TaskWeightEngine.formatRelativeTimeDelta(t.remindAtMillis, nowMillis, resolvedTz)
+            val dueStr = t.dueAtMillis?.let { due ->
+                "${TimeUtils.formatDateTime(due, resolvedTz)}(${TaskWeightEngine.formatRelativeTimeDelta(due, nowMillis, resolvedTz)})"
+            } ?: "无"
             val tagsStr = t.tagList.take(3).joinToString(",").ifBlank { "无" }
-            val nextStr = t.nextAction.trim().take(36).ifBlank { "无" }
-            val notesStr = t.notes.trim().replace("\n", " ").take(48)
-            append("- ref=$ref | weight=${t.weight} | remind=$remindStr($overdueFlag) | explicit=${t.isExplicitTime} | due=$dueStr | recurrence=${t.recurrenceRule} | tags=[$tagsStr] | title=${t.title.take(40)} | next=$nextStr")
+            val nextStr = t.nextAction.trim().take(80).ifBlank { "无" }
+            val notesStr = t.notes.trim().replace("\n", " ").take(160)
+            val ageStr = TaskWeightEngine.formatAgeLabel(t.createdAtMillis, nowMillis)
+            val totalSteps = item.subSteps.size
+            val doneSteps = item.subSteps.count { it.isDone }
+            val pendingStepsText = item.subSteps
+                .asSequence()
+                .filter { !it.isDone }
+                .map { it.content.trim() }
+                .filter { it.isNotEmpty() }
+                .take(4)
+                .joinToString("; ")
+                .take(120)
+
+            append("- ref=$ref | old_weight=${t.weight} | remind=$remindStr($remindDelta) | due=$dueStr | explicit=${t.isExplicitTime} | pinned=${t.isPinned} | recur=${t.recurrenceRule} | snooze=${t.snoozeCount} | nag=${t.nagCount} | $ageStr | tags=[$tagsStr] | title=${t.title.take(48)} | next=$nextStr")
+            if (totalSteps > 0) {
+                append(" | steps=已完成$doneSteps/$totalSteps")
+                if (pendingStepsText.isNotEmpty()) append(" 待做:$pendingStepsText")
+            }
             if (notesStr.isNotEmpty()) append(" | notes=$notesStr")
             appendLine()
         }

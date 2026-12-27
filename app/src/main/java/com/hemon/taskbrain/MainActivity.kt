@@ -603,6 +603,7 @@ class MainActivity : ComponentActivity() {
             onDeleteAiProfile = viewModel::deleteAiProfile,
             onTestApiConnection = viewModel::testApiConnection,
             onSetDisableThinking = viewModel::setDisableThinking,
+            onSetAllowThinkingForReorder = viewModel::setAllowThinkingForReorder,
             onSetAutoSaveAfterAi = viewModel::setAutoSaveAfterAi,
             onUpdateTimezone = viewModel::updateTimezone,
             onUpdateNagInterval = viewModel::updateNagInterval,

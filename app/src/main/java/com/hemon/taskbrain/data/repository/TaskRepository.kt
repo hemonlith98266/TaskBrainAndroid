@@ -16,6 +16,7 @@ import com.hemon.taskbrain.data.settings.SettingsState
 import com.hemon.taskbrain.reminder.NotificationHelper
 import com.hemon.taskbrain.reminder.ReminderScheduler
 import com.hemon.taskbrain.util.QuietHoursConfig
+import com.hemon.taskbrain.util.TaskWeightEngine
 import com.hemon.taskbrain.util.TimeUtils
 import kotlinx.coroutines.flow.Flow
 import kotlinx.serialization.Serializable
@@ -124,7 +125,16 @@ class TaskRepository(
         todos.forEachIndexed { idx, task ->
             val ref = "T%02d".format(Locale.US, idx + 1)
             val formatted = TimeUtils.formatDateTime(task.remindAtMillis, timezone)
-            briefs.add(ExistingTaskBrief(ref = ref, title = task.title, remindTime = formatted))
+            val dueFormatted = task.dueAtMillis?.let { TimeUtils.formatDateTime(it, timezone) }.orEmpty()
+            briefs.add(
+                ExistingTaskBrief(
+                    ref = ref,
+                    title = task.title,
+                    weight = task.weight,
+                    remindTime = formatted,
+                    dueTime = dueFormatted
+                )
+            )
             map[ref] = TodoSnapshotRef(
                 taskId = task.id,
                 title = task.title,
@@ -163,9 +173,15 @@ class TaskRepository(
             }
         }
 
-        // 端侧智能错峰兜底：防止导入 Word/Excel 等批量拆解出多条任务时扎堆挤在同一时间点（如全堆在明早 09:30）
-        val creates = staggerBatchDraftTimes(
+        // 1. 端侧详情+时间权重防扎堆校准（先拉开真实权重梯度，再按新权重高到低错峰排期）
+        val calibratedCreates = TaskWeightEngine.calibrateDraftWeights(
             drafts = rawCreates,
+            timezone = timezone
+        )
+
+        // 2. 端侧智能错峰兜底：防止导入 Word/Excel 等批量拆解出多条任务时扎堆挤在同一时间点（如全堆在明早 09:30）
+        val creates = staggerBatchDraftTimes(
+            drafts = calibratedCreates,
             timezone = timezone,
             quietConfig = quietConfig
         )

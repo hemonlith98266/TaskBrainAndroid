@@ -12,8 +12,11 @@ import kotlinx.serialization.Serializable
 data class ExistingTaskBrief(
     val ref: String,
     val title: String,
+    val weight: Int = 75,
     @SerialName("remind_time")
-    val remindTime: String
+    val remindTime: String,
+    @SerialName("due_time")
+    val dueTime: String = ""
 )
 
 /**

@@ -97,6 +97,7 @@ fun PrismaticPullToScoreBadge(
     modifier: Modifier = Modifier,
     minScore: Int = 1,
     maxScore: Int = 5,
+    exactWeight: Int? = null,
     onSpectrumColorsChanged: ((Pair<Color, Color>) -> Unit)? = null
 ) {
     val scope = rememberCoroutineScope()
@@ -353,16 +354,24 @@ fun PrismaticPullToScoreBadge(
             }
 
             AnimatedContent(
-                targetState = score,
+                targetState = score to (if (isDragging) null else exactWeight),
                 transitionSpec = {
-                    val dir = if (targetState > initialState) 1 else -1
+                    val dir = when {
+                        targetState.first != initialState.first -> if (targetState.first > initialState.first) 1 else -1
+                        (targetState.second ?: 0) >= (initialState.second ?: 0) -> 1
+                        else -> -1
+                    }
                     (slideInVertically(spring(0.75f, 500f)) { it * dir / 2 } + fadeIn()) togetherWith
                         (slideOutVertically(spring(0.8f, 500f)) { -it * dir / 2 } + fadeOut())
                 },
                 label = "scoreDigit"
-            ) { displayScore ->
+            ) { (displayScore, displayWeight) ->
                 Text(
-                    text = "${displayScore}分 · ${scoreLabel(displayScore)}",
+                    text = if (displayWeight != null) {
+                        "$displayWeight · ${scoreLabel(displayScore)}"
+                    } else {
+                        "${displayScore}分 · ${scoreLabel(displayScore)}"
+                    },
                     color = textColor,
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Bold,

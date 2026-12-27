@@ -29,6 +29,7 @@ import com.hemon.taskbrain.util.AppUpdateManager
 import com.hemon.taskbrain.util.AttachedDocument
 import com.hemon.taskbrain.util.DocumentExtractor
 import com.hemon.taskbrain.util.ImageCompressor
+import com.hemon.taskbrain.util.TaskWeightEngine
 import com.hemon.taskbrain.util.TimeUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -1395,9 +1396,8 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         val idOrder = targetTaskIds.distinct()
         val liveById = tasks.value
             .asSequence()
-            .map { it.task }
-            .filter { it.status == TaskStatus.TODO }
-            .associateBy { it.id }
+            .filter { it.task.status == TaskStatus.TODO }
+            .associateBy { it.task.id }
         val candidates = idOrder.mapNotNull { liveById[it] }.take(28)
         if (candidates.isEmpty()) {
             emitToast("当前列表没有可重排的待办")
@@ -1410,10 +1410,10 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
             try {
                 val freshSettings = settingsRepo.getCurrentSettings()
                 val now = System.currentTimeMillis()
-                val indexed = candidates.mapIndexed { idx, task ->
-                    "R%02d".format(Locale.US, idx + 1) to task
+                val indexed = candidates.mapIndexed { idx, item ->
+                    "R%02d".format(Locale.US, idx + 1) to item
                 }
-                val refToTask = indexed.toMap()
+                val refToItem = indexed.toMap()
                 val quietDesc = if (freshSettings.quietHoursForNag) {
                     "工作日 ${freshSettings.quietStartLabel}–${freshSettings.quietEndLabel}，周末/节假日 ${freshSettings.weekendQuietStartLabel}–${freshSettings.weekendQuietEndLabel}"
                 } else {
@@ -1434,24 +1434,34 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
                 val parsed = aiResult.getOrNull() ?: return@launch
                 val seenRefs = HashSet<String>()
-                val matched = parsed.items.mapNotNull { item ->
+                val rawInputs = parsed.items.mapNotNull { item ->
                     val key = item.ref.trim().uppercase(Locale.US)
                     if (!seenRefs.add(key)) return@mapNotNull null
-                    val task = refToTask[key] ?: return@mapNotNull null
-                    Triple(task, item.weight.coerceIn(1, 100), item.remindTime)
-                }.sortedByDescending { it.second }
+                    val taskItem = refToItem[key] ?: return@mapNotNull null
+                    TaskWeightEngine.ReorderScoreInput(
+                        item = taskItem,
+                        aiWeight = item.weight.coerceIn(1, 100),
+                        aiRemindTime = item.remindTime
+                    )
+                }
 
-                if (matched.isEmpty()) {
+                if (rawInputs.isEmpty()) {
                     emitToast("AI 未返回可匹配的重排方案，请重试")
                     return@launch
                 }
 
-                // 本地二次安全护栏：防止 AI 返回并列权重、过期时间、免打扰时间或同分钟撞车
+                // 本地二次安全护栏：融合详情+时间防止权重塌缩扎堆，同时防止过期、免打扰或同分钟撞车
                 val afterAiNow = System.currentTimeMillis()
                 val minFuture = afterAiNow + 10 * 60_000L
                 val tz = freshSettings.timezone
                 val quietConfig = freshSettings.quietHoursConfig
                 val activeFocusId = freshSettings.tempFocusTaskId?.takeIf { freshSettings.hasActiveTempFocus(afterAiNow) }
+
+                val calibrated = TaskWeightEngine.calibrateReorderWeights(
+                    inputs = rawInputs,
+                    nowMillis = afterAiNow,
+                    timezone = tz
+                )
 
                 val usedTimes = mutableListOf<Long>()
                 var fallbackCursor = minFuture
@@ -1459,19 +1469,14 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                     fallbackCursor = TimeUtils.nextQuietEndMillis(fallbackCursor, tz, quietConfig)
                 }
 
-                var lastAssignedWeight: Int? = null
-                val patches = ArrayList<TaskRepository.AiReorderPatch>(matched.size)
+                val patches = ArrayList<TaskRepository.AiReorderPatch>(calibrated.size)
 
-                for ((task, rawWeight, rawRemindText) in matched) {
-                    // 1. 权重去重微调：若 AI 给相邻任务打出完全相同权重，小幅拉开差距让排序层次清晰
-                    val adjustedWeight = if (lastAssignedWeight != null && rawWeight >= lastAssignedWeight!!) {
-                        (lastAssignedWeight!! - 3).coerceAtLeast(20)
-                    } else {
-                        rawWeight.coerceIn(1, 100)
-                    }
-                    lastAssignedWeight = adjustedWeight
+                for (entry in calibrated) {
+                    val task = entry.item.task
+                    val adjustedWeight = entry.finalWeight
+                    val rawRemindText = entry.aiRemindTime
 
-                    // 2. 活跃「此刻专注」任务：保留其原提醒时间不打断专心倒计时，仅更新权重
+                    // 1. 活跃「此刻专注」任务：保留其原提醒时间不打断专心倒计时，仅更新权重
                     if (activeFocusId != null && task.id == activeFocusId) {
                         patches.add(
                             TaskRepository.AiReorderPatch(
@@ -1797,6 +1802,10 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setDisableThinking(enabled: Boolean) {
         viewModelScope.launch { settingsRepo.setDisableThinking(enabled) }
+    }
+
+    fun setAllowThinkingForReorder(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setAllowThinkingForReorder(enabled) }
     }
 
     fun setAutoSaveAfterAi(enabled: Boolean) {
