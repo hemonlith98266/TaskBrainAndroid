@@ -2859,7 +2859,7 @@ fun CustomizableTaskTicketCard(
 
     fun resolveFlyOutPx(): Float = (cardWidthPx.floatValue.takeIf { it > 1f } ?: 1080f) * 1.15f
 
-    fun triggerTearComplete(startX: Float) {
+    fun triggerTearComplete(startX: Float = 0f) {
         if (isCompleting) return
         isCompleting = true
         triggerConfirmHaptic()
@@ -2879,7 +2879,7 @@ fun CustomizableTaskTicketCard(
         }
     }
 
-    fun triggerSwipeReopen(startX: Float) {
+    fun triggerSwipeReopen(startX: Float = 0f) {
         if (isCompleting) return
         isCompleting = true
         triggerConfirmHaptic()
@@ -2899,7 +2899,7 @@ fun CustomizableTaskTicketCard(
         }
     }
 
-    fun triggerSwipeDelete(startX: Float) {
+    fun triggerSwipeDelete(startX: Float = 0f) {
         if (isCompleting) return
         isCompleting = true
         triggerConfirmHaptic()
@@ -3504,7 +3504,7 @@ fun CustomizableTaskTicketCard(
                                     icon = Icons.Default.Check,
                                     tint = tokens.semanticGreen,
                                     emphasized = true,
-                                    onClick = { triggerTearComplete() }
+                                    onClick = { triggerTearComplete(0f) }
                                 )
                                 ExpandedGlassActionChip(
                                     text = resolveActionDisplayLabel(slot2Action, smartLabel, task.isPinned),
