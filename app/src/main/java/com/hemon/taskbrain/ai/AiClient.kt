@@ -49,7 +49,7 @@ class AiClient {
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(90, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
         .writeTimeout(60, TimeUnit.SECONDS)
         .build()
 
@@ -250,26 +250,47 @@ class AiClient {
     ): Result<AiReorderResult> = withContext(Dispatchers.IO) {
         try {
             validateSettings(settings)
+            val systemPrompt = AiPromptBuilder.buildSmartReorderSystemPrompt()
+            val userText = AiPromptBuilder.buildSmartReorderUserPrompt(
+                nowMillis = nowMillis,
+                timezone = settings.timezone,
+                scopeLabel = scopeLabel,
+                quietHoursDesc = quietHoursDesc,
+                indexedTasks = indexedTasks
+            )
             val reorderThinkingMode = if (settings.allowThinkingForReorder) {
                 ThinkingMode.ENABLED
             } else {
                 ThinkingMode.DISABLED
             }
-            val raw = executeChatCompletion(
-                settings = settings,
-                systemPrompt = AiPromptBuilder.buildSmartReorderSystemPrompt(),
-                userText = AiPromptBuilder.buildSmartReorderUserPrompt(
-                    nowMillis = nowMillis,
-                    timezone = settings.timezone,
-                    scopeLabel = scopeLabel,
-                    quietHoursDesc = quietHoursDesc,
-                    indexedTasks = indexedTasks
-                ),
-                imageDataUrls = emptyList(),
-                maxTokens = if (settings.allowThinkingForReorder) 4096 else 1536,
-                trackAsParseCall = false,
-                thinkingMode = reorderThinkingMode
-            )
+            val primaryMaxTokens = if (settings.allowThinkingForReorder) 8192 else 2560
+            val raw = try {
+                executeChatCompletion(
+                    settings = settings,
+                    systemPrompt = systemPrompt,
+                    userText = userText,
+                    imageDataUrls = emptyList(),
+                    maxTokens = primaryMaxTokens,
+                    trackAsParseCall = false,
+                    thinkingMode = reorderThinkingMode
+                )
+            } catch (_: LengthTruncatedException) {
+                // 深度思考思维链超长或中转站忽略关思考参数导致 length 截断时，自动降级关思考并放大预算重试一次
+                val fallbackMaxTokens = if (settings.allowThinkingForReorder) 4096 else 8192
+                try {
+                    executeChatCompletion(
+                        settings = settings,
+                        systemPrompt = systemPrompt,
+                        userText = userText,
+                        imageDataUrls = emptyList(),
+                        maxTokens = fallbackMaxTokens,
+                        trackAsParseCall = false,
+                        thinkingMode = ThinkingMode.DISABLED
+                    )
+                } catch (_: LengthTruncatedException) {
+                    throw IllegalStateException("AI 思考或输出超出长度上限，可在设置→AI高级选项关闭「重排允许深度思考」后重试")
+                }
+            }
             val cleaned = extractJsonObject(raw)
             val obj = json.parseToJsonElement(cleaned) as? JsonObject
                 ?: throw IllegalStateException("AI 重排返回不是有效 JSON 对象")
@@ -528,6 +549,8 @@ class AiClient {
         return if (trimmed.endsWith("/chat/completions")) trimmed else "$trimmed/chat/completions"
     }
 
+    private class LengthTruncatedException(message: String) : IllegalStateException(message)
+
     private enum class ThinkingMode {
         DEFAULT,
         ENABLED,
@@ -555,13 +578,18 @@ class AiClient {
 
         val firstResponse = postJson(endpoint, settings.apiKey.trim(), firstBody, trackAsParseCall)
         if (firstResponse.code == 400 && thinkingMode != ThinkingMode.DEFAULT) {
+            val fallbackTokens = if (thinkingMode == ThinkingMode.DISABLED) {
+                maxOf(maxTokens, 6144)
+            } else {
+                maxTokens
+            }
             val fallbackBody = buildRequestBody(
                 model = settings.model.trim(),
                 systemPrompt = systemPrompt,
                 userText = userText,
                 imageDataUrls = imageDataUrls,
                 thinkingMode = ThinkingMode.DEFAULT,
-                maxTokens = maxTokens
+                maxTokens = fallbackTokens
             )
             val retryResponse = postJson(endpoint, settings.apiKey.trim(), fallbackBody, trackAsParseCall)
             return parseAssistantContent(retryResponse)
@@ -658,7 +686,7 @@ class AiClient {
         val firstChoice = choices[0].jsonObject
         val finishReason = firstChoice["finish_reason"]?.jsonPrimitive?.contentOrNull
         if (finishReason.equals("length", ignoreCase = true)) {
-            throw IllegalStateException("AI 返回内容过长被截断，请减少一次输入的事项数量后重试")
+            throw LengthTruncatedException("AI 返回内容过长被截断，请减少一次输入的事项数量后重试")
         }
 
         val message = firstChoice["message"]?.jsonObject
