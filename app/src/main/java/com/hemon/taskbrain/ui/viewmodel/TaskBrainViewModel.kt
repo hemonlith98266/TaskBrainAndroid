@@ -18,6 +18,7 @@ import com.hemon.taskbrain.data.local.SubStepEntity
 import com.hemon.taskbrain.data.local.TaskEntity
 import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
+import com.hemon.taskbrain.data.repository.TaskRepository
 import com.hemon.taskbrain.data.settings.CardQuickAction
 import com.hemon.taskbrain.data.settings.SettingsState
 import com.hemon.taskbrain.data.settings.TagCeramicPalette
@@ -249,6 +250,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     private var parseGenId: Long = 0L
     private var isCommittingBatch: Boolean = false
     private var rescueAiJob: Job? = null
+    private var aiReorderJob: Job? = null
     private var startupAiChecksStarted: Boolean = false
 
     private val _rescueState = MutableStateFlow(RescueUiState())
@@ -259,6 +261,9 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _isBreakingDownMicroSteps = MutableStateFlow(false)
     val isBreakingDownMicroSteps: StateFlow<Boolean> = _isBreakingDownMicroSteps.asStateFlow()
+
+    private val _isAiReordering = MutableStateFlow(false)
+    val isAiReordering: StateFlow<Boolean> = _isAiReordering.asStateFlow()
 
     private val _pickTimeTargetTask = MutableStateFlow<TaskWithSubSteps?>(null)
     val pickTimeTargetTask: StateFlow<TaskWithSubSteps?> = _pickTimeTargetTask.asStateFlow()
@@ -1373,6 +1378,178 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                 if (preservedExplicit) "已调整顺序并重算权重（保留原定时间）"
                 else "已调整顺序，同步重算权重与建议提醒时间"
             )
+        }
+    }
+
+    /**
+     * 一键 AI 智能重排序：自动拉开权重梯度并错峰分配新提醒时间，支持 1 键撤销全部还原
+     */
+    fun aiReorderTasks(targetTaskIds: List<Long>, scopeLabel: String) {
+        if (_isAiReordering.value) return
+        val curSettings = settings.value
+        if (curSettings.apiKey.isBlank() || curSettings.baseUrl.isBlank()) {
+            emitToast("请先在右上角「设置」中配置 AI API Key")
+            return
+        }
+
+        val idOrder = targetTaskIds.distinct()
+        val liveById = tasks.value
+            .asSequence()
+            .map { it.task }
+            .filter { it.status == TaskStatus.TODO }
+            .associateBy { it.id }
+        val candidates = idOrder.mapNotNull { liveById[it] }.take(28)
+        if (candidates.isEmpty()) {
+            emitToast("当前列表没有可重排的待办")
+            return
+        }
+
+        aiReorderJob?.cancel()
+        aiReorderJob = viewModelScope.launch {
+            _isAiReordering.value = true
+            try {
+                val freshSettings = settingsRepo.getCurrentSettings()
+                val now = System.currentTimeMillis()
+                val indexed = candidates.mapIndexed { idx, task ->
+                    "R%02d".format(Locale.US, idx + 1) to task
+                }
+                val refToTask = indexed.toMap()
+                val quietDesc = if (freshSettings.quietHoursForNag) {
+                    "工作日 ${freshSettings.quietStartLabel}–${freshSettings.quietEndLabel}，周末/节假日 ${freshSettings.weekendQuietStartLabel}–${freshSettings.weekendQuietEndLabel}"
+                } else {
+                    "未开启免打扰"
+                }
+
+                val aiResult = aiClient.smartReorderTasks(
+                    settings = freshSettings,
+                    nowMillis = now,
+                    scopeLabel = scopeLabel,
+                    quietHoursDesc = quietDesc,
+                    indexedTasks = indexed
+                )
+                aiResult.onFailure { err ->
+                    emitToast("AI 重排失败：${err.message ?: "请检查网络或 API 配置"}")
+                    return@launch
+                }
+
+                val parsed = aiResult.getOrNull() ?: return@launch
+                val seenRefs = HashSet<String>()
+                val matched = parsed.items.mapNotNull { item ->
+                    val key = item.ref.trim().uppercase(Locale.US)
+                    if (!seenRefs.add(key)) return@mapNotNull null
+                    val task = refToTask[key] ?: return@mapNotNull null
+                    Triple(task, item.weight.coerceIn(1, 100), item.remindTime)
+                }.sortedByDescending { it.second }
+
+                if (matched.isEmpty()) {
+                    emitToast("AI 未返回可匹配的重排方案，请重试")
+                    return@launch
+                }
+
+                // 本地二次安全护栏：防止 AI 返回并列权重、过期时间、免打扰时间或同分钟撞车
+                val afterAiNow = System.currentTimeMillis()
+                val minFuture = afterAiNow + 10 * 60_000L
+                val tz = freshSettings.timezone
+                val quietConfig = freshSettings.quietHoursConfig
+                val activeFocusId = freshSettings.tempFocusTaskId?.takeIf { freshSettings.hasActiveTempFocus(afterAiNow) }
+
+                val usedTimes = mutableListOf<Long>()
+                var fallbackCursor = minFuture
+                if (TimeUtils.isInQuietHours(fallbackCursor, tz, quietConfig)) {
+                    fallbackCursor = TimeUtils.nextQuietEndMillis(fallbackCursor, tz, quietConfig)
+                }
+
+                var lastAssignedWeight: Int? = null
+                val patches = ArrayList<TaskRepository.AiReorderPatch>(matched.size)
+
+                for ((task, rawWeight, rawRemindText) in matched) {
+                    // 1. 权重去重微调：若 AI 给相邻任务打出完全相同权重，小幅拉开差距让排序层次清晰
+                    val adjustedWeight = if (lastAssignedWeight != null && rawWeight >= lastAssignedWeight!!) {
+                        (lastAssignedWeight!! - 3).coerceAtLeast(20)
+                    } else {
+                        rawWeight.coerceIn(1, 100)
+                    }
+                    lastAssignedWeight = adjustedWeight
+
+                    // 2. 活跃「此刻专注」任务：保留其原提醒时间不打断专心倒计时，仅更新权重
+                    if (activeFocusId != null && task.id == activeFocusId) {
+                        patches.add(
+                            TaskRepository.AiReorderPatch(
+                                taskId = task.id,
+                                newWeight = adjustedWeight,
+                                newRemindAtMillis = task.remindAtMillis,
+                                keepExplicitTime = task.isExplicitTime
+                            )
+                        )
+                        continue
+                    }
+
+                    val parsedRemind = TimeUtils.parseDateTimeMillis(rawRemindText, tz)
+                    val isFutureExplicit = task.isExplicitTime && task.remindAtMillis > afterAiNow + 5 * 60_000L
+                    val aiKeptExplicit = isFutureExplicit &&
+                        (parsedRemind == null || kotlin.math.abs(parsedRemind - task.remindAtMillis) <= 5 * 60_000L)
+
+                    val (finalRemind, keepExplicit) = if (aiKeptExplicit) {
+                        usedTimes.add(task.remindAtMillis)
+                        task.remindAtMillis to true
+                    } else {
+                        var candidate = parsedRemind?.takeIf { it >= afterAiNow + 5 * 60_000L } ?: fallbackCursor
+                        if (candidate < minFuture) candidate = minFuture
+                        if (TimeUtils.isInQuietHours(candidate, tz, quietConfig)) {
+                            candidate = TimeUtils.nextQuietEndMillis(candidate, tz, quietConfig)
+                        }
+                        // 同 10 分钟内防撞车自动错峰 +20 分钟
+                        var guardLoops = 0
+                        while (guardLoops < 24 && usedTimes.any { kotlin.math.abs(it - candidate) < 10 * 60_000L }) {
+                            candidate += 20 * 60_000L
+                            if (TimeUtils.isInQuietHours(candidate, tz, quietConfig)) {
+                                candidate = TimeUtils.nextQuietEndMillis(candidate, tz, quietConfig)
+                            }
+                            guardLoops++
+                        }
+                        // 严守硬截止：若原任务有未过期硬截止，确保新提醒早于硬截止
+                        val due = task.dueAtMillis
+                        if (due != null && due > minFuture && candidate >= due) {
+                            candidate = (due - 30 * 60_000L).coerceAtLeast(minFuture)
+                        }
+                        usedTimes.add(candidate)
+                        fallbackCursor = maxOf(fallbackCursor, candidate) + 30 * 60_000L
+                        candidate to false
+                    }
+
+                    patches.add(
+                        TaskRepository.AiReorderPatch(
+                            taskId = task.id,
+                            newWeight = adjustedWeight,
+                            newRemindAtMillis = finalRemind,
+                            keepExplicitTime = keepExplicit
+                        )
+                    )
+                }
+
+                val undoSnapshots = taskRepo.applyAiReorderBatch(patches)
+                if (undoSnapshots.isEmpty()) {
+                    emitToast("当前权重与提醒时间已足够合理，无需调整")
+                    return@launch
+                }
+
+                val summarySuffix = parsed.summary.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
+                _messages.tryEmit(
+                    ToastBannerMessage(
+                        text = "AI已重排 ${undoSnapshots.size} 条$summarySuffix",
+                        actionLabel = "撤销",
+                        onAction = {
+                            viewModelScope.launch {
+                                val latestSettings = settingsRepo.getCurrentSettings()
+                                taskRepo.restoreAiReorderSnapshots(undoSnapshots, latestSettings)
+                                emitToast("已撤销本次 AI 重排")
+                            }
+                        }
+                    )
+                )
+            } finally {
+                _isAiReordering.value = false
+            }
         }
     }
 

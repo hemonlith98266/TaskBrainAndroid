@@ -92,6 +92,23 @@ data class AiRescueAdvice(
 )
 
 /**
+ * 一键 AI 智能重排单条结果（按短序号 R01..R30 寻址，自动分配新权重与建议提醒时间）
+ */
+data class AiReorderItem(
+    val ref: String,
+    val weight: Int,
+    val remindTime: String
+)
+
+/**
+ * 一键 AI 智能重排响应
+ */
+data class AiReorderResult(
+    val summary: String,
+    val items: List<AiReorderItem>
+)
+
+/**
  * API 连通性测试结果
  */
 data class ApiPingResult(

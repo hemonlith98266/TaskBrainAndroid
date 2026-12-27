@@ -1056,6 +1056,102 @@ class TaskRepository(
         return preserveExplicitTime
     }
 
+    /** 一键 AI 智能重排单条落盘补丁 */
+    data class AiReorderPatch(
+        val taskId: Long,
+        val newWeight: Int,
+        val newRemindAtMillis: Long,
+        val keepExplicitTime: Boolean
+    )
+
+    /** 一键 AI 智能重排撤销快照 */
+    data class AiReorderUndoSnapshot(
+        val taskId: Long,
+        val oldWeight: Int,
+        val oldRemindAtMillis: Long,
+        val oldNagCount: Int,
+        val oldIsExplicitTime: Boolean
+    )
+
+    /**
+     * 事务化批量应用 AI 重排结果（自动更新权重、建议提醒时间与闹钟，返回完整撤销快照）
+     */
+    suspend fun applyAiReorderBatch(patches: List<AiReorderPatch>): List<AiReorderUndoSnapshot> {
+        if (patches.isEmpty()) return emptyList()
+        val now = System.currentTimeMillis()
+        val undoSnapshots = mutableListOf<AiReorderUndoSnapshot>()
+        val toReschedule = mutableListOf<Pair<Long, Long>>()
+
+        database.withTransaction {
+            for (patch in patches) {
+                val existing = dao.getTaskById(patch.taskId) ?: continue
+                if (existing.status != TaskStatus.TODO) continue
+                val clampedWeight = patch.newWeight.coerceIn(1, 100)
+                val remindChanged = patch.newRemindAtMillis != existing.remindAtMillis
+                if (clampedWeight == existing.weight && !remindChanged) continue
+
+                undoSnapshots.add(
+                    AiReorderUndoSnapshot(
+                        taskId = existing.id,
+                        oldWeight = existing.weight,
+                        oldRemindAtMillis = existing.remindAtMillis,
+                        oldNagCount = existing.nagCount,
+                        oldIsExplicitTime = existing.isExplicitTime
+                    )
+                )
+                val updated = existing.copy(
+                    weight = clampedWeight,
+                    remindAtMillis = patch.newRemindAtMillis,
+                    nagCount = if (remindChanged) 0 else existing.nagCount,
+                    isExplicitTime = if (remindChanged) patch.keepExplicitTime else existing.isExplicitTime,
+                    updatedAtMillis = now
+                )
+                dao.updateTask(updated)
+                if (remindChanged) {
+                    toReschedule.add(existing.id to patch.newRemindAtMillis)
+                }
+            }
+        }
+
+        toReschedule.forEach { (id, targetMillis) ->
+            notificationHelper.cancelNotification(id)
+            scheduler.scheduleTask(id, targetMillis)
+        }
+        return undoSnapshots
+    }
+
+    /** 一键撤销 AI 重排：事务恢复所有旧权重、旧时间与旧催办次数并重建闹钟 */
+    suspend fun restoreAiReorderSnapshots(
+        snapshots: List<AiReorderUndoSnapshot>,
+        settings: SettingsState
+    ): Int {
+        if (snapshots.isEmpty()) return 0
+        val now = System.currentTimeMillis()
+        var restoredCount = 0
+
+        database.withTransaction {
+            for (snap in snapshots) {
+                val existing = dao.getTaskById(snap.taskId) ?: continue
+                if (existing.status != TaskStatus.TODO) continue
+                dao.updateTask(
+                    existing.copy(
+                        weight = snap.oldWeight,
+                        remindAtMillis = snap.oldRemindAtMillis,
+                        nagCount = snap.oldNagCount,
+                        isExplicitTime = snap.oldIsExplicitTime,
+                        updatedAtMillis = now
+                    )
+                )
+                restoredCount++
+            }
+        }
+
+        if (restoredCount > 0) {
+            scheduler.rescheduleAllTodo(dao.getAllTodoTasks(), settings)
+        }
+        return restoredCount
+    }
+
     /** 导出全量本地数据为 JSON 字符串（不含 API Key） */
     suspend fun exportBackupJson(): String {
         val all = dao.getAllTasksWithSubSteps()

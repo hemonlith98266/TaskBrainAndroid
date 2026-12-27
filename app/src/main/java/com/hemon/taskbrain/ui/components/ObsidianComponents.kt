@@ -162,6 +162,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
@@ -278,7 +279,8 @@ val LocalAuroraCardFocusBoost = staticCompositionLocalOf<MutableState<Boolean>> 
 }
 
 /**
- * Apple 级跟手按压反馈修饰符（零 composed 子组合 + graphicsLayer 推迟读取，按压动画全程零重组）
+ * Apple iOS 26 级液态果冻按压修饰符（零 composed 子组合 + graphicsLayer 推迟读取，按压与回弹全程零重组）
+ * - 按下微压扁（体积守恒：纵向轻压、横向微展），松手欠阻尼果冻回弹
  */
 @Composable
 fun Modifier.bounceClick(
@@ -288,10 +290,23 @@ fun Modifier.bounceClick(
     val reduceMotion = LocalReduceMotion.current
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
-    val scaleState = animateFloatAsState(
-        targetValue = if (isPressed && enabled && !reduceMotion) 0.968f else 1f,
-        animationSpec = tween(durationMillis = TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut),
-        label = "bounceScale"
+    val scaleXState = animateFloatAsState(
+        targetValue = if (isPressed && enabled && !reduceMotion) 0.986f else 1f,
+        animationSpec = if (isPressed) {
+            tween(durationMillis = TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut)
+        } else {
+            spring(dampingRatio = 0.52f, stiffness = 560f)
+        },
+        label = "bounceScaleX"
+    )
+    val scaleYState = animateFloatAsState(
+        targetValue = if (isPressed && enabled && !reduceMotion) 0.938f else 1f,
+        animationSpec = if (isPressed) {
+            tween(durationMillis = TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut)
+        } else {
+            spring(dampingRatio = 0.50f, stiffness = 540f)
+        },
+        label = "bounceScaleY"
     )
     val pressAlphaState = animateFloatAsState(
         targetValue = if (isPressed && enabled && reduceMotion) 0.80f else 1f,
@@ -300,9 +315,8 @@ fun Modifier.bounceClick(
     )
     return this
         .graphicsLayer {
-            val s = scaleState.value
-            scaleX = s
-            scaleY = s
+            scaleX = scaleXState.value
+            scaleY = scaleYState.value
             alpha = pressAlphaState.value
         }
         .clickable(
@@ -1507,7 +1521,8 @@ fun ObsidianGlassCircleButton(
 }
 
 /**
- * 轻量无硬框水滴分段切换器（清单 / 日历）
+ * 轻量无硬框液态水滴分段切换器（清单 / 日历）
+ * - 切换滑行中按速度液滴拉丝，触壁时自动触发体积守恒液态挤压回弹，杜绝越界硬裁切
  */
 @Composable
 fun TopViewSegmentedSwitcher(
@@ -1518,25 +1533,74 @@ fun TopViewSegmentedSwitcher(
 ) {
     val tokens = LocalTaskBrainTokens.current
     val view = LocalView.current
+    val reduceMotion = LocalReduceMotion.current
+    val count = labels.size.coerceAtLeast(1)
+    val maxIdx = (count - 1).toFloat()
+    val slidePos = remember { Animatable(selectedIndex.toFloat().coerceIn(0f, maxIdx)) }
+
+    LaunchedEffect(selectedIndex) {
+        val target = selectedIndex.toFloat().coerceIn(0f, maxIdx)
+        if (reduceMotion) {
+            slidePos.snapTo(target)
+        } else {
+            slidePos.animateTo(
+                targetValue = target,
+                animationSpec = spring(dampingRatio = 0.56f, stiffness = 430f)
+            )
+        }
+    }
 
     Box(
         modifier = modifier
             .height(38.dp)
+            .graphicsLayer {
+                if (!reduceMotion) {
+                    val p = slidePos.value
+                    val leftOver = (-p).coerceIn(0f, 0.35f)
+                    val rightOver = (p - maxIdx).coerceIn(0f, 0.35f)
+                    val edgeHit = maxOf(leftOver, rightOver)
+                    translationX = (rightOver - leftOver) * 6.dp.toPx()
+                    scaleX = 1f - edgeHit * 0.04f
+                    scaleY = 1f + edgeHit * 0.05f
+                }
+            }
             .clip(RoundedCornerShape(999.dp))
             .background(tokens.pillTrack.copy(alpha = if (tokens.isDark) 0.78f else 0.85f))
             .padding(3.dp)
     ) {
         BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val segmentWidth = maxWidth / labels.size.coerceAtLeast(1)
-            val indicatorOffset by animateDpAsState(
-                targetValue = segmentWidth * selectedIndex,
-                animationSpec = spring(dampingRatio = 0.76f, stiffness = 420f),
-                label = "topSegmentSlide"
-            )
+            val segmentWidth = maxWidth / count.toFloat()
+            val segmentWidthPx = constraints.maxWidth.toFloat().coerceAtLeast(1f) / count.toFloat()
 
             Box(
                 modifier = Modifier
-                    .graphicsLayer { translationX = indicatorOffset.toPx() }
+                    .graphicsLayer {
+                        val p = slidePos.value
+                        val clamped = p.coerceIn(0f, maxIdx)
+                        val leftOver = (-p).coerceIn(0f, 0.40f)
+                        val rightOver = (p - maxIdx).coerceIn(0f, 0.40f)
+                        translationX = clamped * segmentWidthPx
+                        if (!reduceMotion) {
+                            when {
+                                leftOver > 0.001f -> {
+                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                    scaleX = (1f - leftOver * 0.38f).coerceAtLeast(0.80f)
+                                    scaleY = (1f + leftOver * 0.22f).coerceAtMost(1.12f)
+                                }
+                                rightOver > 0.001f -> {
+                                    transformOrigin = TransformOrigin(1f, 0.5f)
+                                    scaleX = (1f - rightOver * 0.38f).coerceAtLeast(0.80f)
+                                    scaleY = (1f + rightOver * 0.22f).coerceAtMost(1.12f)
+                                }
+                                else -> {
+                                    val velStretch = (kotlin.math.abs(slidePos.velocity) * 0.015f).coerceIn(0f, 0.14f)
+                                    transformOrigin = TransformOrigin.Center
+                                    scaleX = 1f + velStretch
+                                    scaleY = 1f - velStretch * 0.52f
+                                }
+                            }
+                        }
+                    }
                     .width(segmentWidth)
                     .fillMaxHeight()
                     .shadow(
@@ -2490,8 +2554,10 @@ private fun LeftSwipeThumbWheelOverlay(
                 modifier = Modifier
                     .graphicsLayer {
                         val pop = (0.55f + 0.45f * slotReveal) * slotScale
-                        scaleX = pop
-                        scaleY = pop
+                        val revealSqueeze = kotlin.math.sin(slotReveal * kotlin.math.PI).toFloat()
+                        transformOrigin = TransformOrigin(1f, 0.5f)
+                        scaleX = (pop * (1f + revealSqueeze * 0.08f)).coerceIn(0.45f, 1.24f)
+                        scaleY = (pop * (1f - revealSqueeze * 0.06f) * if (selected) 0.96f else 1f).coerceIn(0.45f, 1.18f)
                         alpha = (slotReveal * if (selected) 1f else if (activeSlotIndex >= 0) 0.72f else 0.88f).coerceIn(0f, 1f)
                         translationX = with(density) { slotShiftX.toPx() } + (1f - slotReveal) * with(density) { 18.dp.toPx() }
                     },
@@ -3535,17 +3601,67 @@ fun PermanentQuickCaptureBar(
         }
 
         val expandedInput = isInputFocused && !isRecordingVoice
+        val reduceMotionBar = rememberReduceMotion()
+        val toolsExpandProgress by animateFloatAsState(
+            targetValue = if (expandedInput) 0f else 1f,
+            animationSpec = if (reduceMotionBar) {
+                tween(110)
+            } else {
+                spring(dampingRatio = 0.60f, stiffness = 340f)
+            },
+            label = "captureToolsQSpring"
+        )
+        val recordSquashScaleY by animateFloatAsState(
+            targetValue = when {
+                reduceMotionBar -> 1f
+                isCancelVoiceZone -> 0.93f
+                isRecordingVoice -> 1.06f
+                else -> 1f
+            },
+            animationSpec = spring(dampingRatio = 0.50f, stiffness = 460f),
+            label = "recordSquashY"
+        )
+        val recordSquashScaleX by animateFloatAsState(
+            targetValue = when {
+                reduceMotionBar -> 1f
+                isCancelVoiceZone -> 0.97f
+                isRecordingVoice -> 0.985f
+                else -> 1f
+            },
+            animationSpec = spring(dampingRatio = 0.50f, stiffness = 460f),
+            label = "recordSquashX"
+        )
+        val sendWakePulse = remember { Animatable(1f) }
+        var prevCanSend by remember { mutableStateOf(canSend) }
+        LaunchedEffect(canSend) {
+            if (canSend && !prevCanSend && !reduceMotionBar) {
+                sendWakePulse.snapTo(0.86f)
+                sendWakePulse.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(dampingRatio = 0.44f, stiffness = 480f)
+                )
+            }
+            prevCanSend = canSend
+        }
 
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(7.dp)
         ) {
-            // 1. 左侧烟熏液态玻璃输入胶囊（单击打字；未聚焦时按住 240ms 自动录音、上滑取消、松手调 API 转文字）
+            // 1. 左侧烟熏液态玻璃输入胶囊（单击打字；未聚焦时按住 240ms 自动录音；挤压右侧工具或按住录音均有体积守恒液态形变）
             Row(
                 modifier = Modifier
                     .weight(1f)
                     .heightIn(min = 40.dp)
+                    .graphicsLayer {
+                        if (!reduceMotionBar) {
+                            val midPulse = kotlin.math.sin(toolsExpandProgress.coerceIn(0f, 1f) * kotlin.math.PI).toFloat()
+                            transformOrigin = TransformOrigin(1f, 0.5f)
+                            scaleX = recordSquashScaleX * (1f + midPulse * 0.015f)
+                            scaleY = recordSquashScaleY * (1f - midPulse * 0.03f)
+                        }
+                    }
                     .liquidGlassSurface(
                         cornerRadius = 20.dp,
                         tokens = tokens,
@@ -3793,29 +3909,20 @@ fun PermanentQuickCaptureBar(
                 }
             }
 
-            // 2. 预挂载零冷重组 + 单弹簧 Q 弹交错绽放（彻底根治收起键盘时拍照/图片/附件图标挤回卡顿）
-            val reduceMotionBar = rememberReduceMotion()
-            val toolsExpandProgress by animateFloatAsState(
-                targetValue = if (expandedInput) 0f else 1f,
-                animationSpec = if (reduceMotionBar) {
-                    tween(110)
-                } else {
-                    spring(dampingRatio = 0.64f, stiffness = 340f)
-                },
-                label = "captureToolsQSpring"
-            )
+            // 2. 预挂载零冷重组 + 单弹簧液态挤压融合（输入框右推时三枚方砖横向压扁、纵向微鼓，如液滴融进「+」钮）
             val iconGlidePx = remember(barDensity) { with(barDensity) { 18.dp.toPx() } }
 
             Layout(
                 content = {
-                    // Child 0: 展开键盘时的「+」收起钮（旋转淡出，零卸载）
+                    // Child 0: 展开键盘时的「+」收起钮（承接液滴融合后的横向压扁再饱满回弹）
                     Box(
                         modifier = Modifier.graphicsLayer {
-                            val plusVis = (1f - toolsExpandProgress * 2.1f).coerceIn(0f, 1f)
+                            val plusVis = (1f - toolsExpandProgress * 1.95f).coerceIn(0f, 1f)
+                            val mergeBulge = kotlin.math.sin(plusVis * kotlin.math.PI).toFloat()
                             alpha = plusVis
-                            val sc = 0.62f + 0.38f * plusVis
-                            scaleX = sc
-                            scaleY = sc
+                            transformOrigin = TransformOrigin(0.5f, 0.5f)
+                            scaleX = (0.58f + 0.42f * plusVis - mergeBulge * 0.10f).coerceIn(0.45f, 1.15f)
+                            scaleY = (0.72f + 0.28f * plusVis + mergeBulge * 0.14f).coerceIn(0.55f, 1.18f)
                             rotationZ = (1f - plusVis) * 45f
                         }
                     ) {
@@ -3831,21 +3938,23 @@ fun PermanentQuickCaptureBar(
                         )
                     }
 
-                    // Child 1: 拍照 / 相册 / 附件三枚图标（预挂载常驻，随弹簧右向左交错 Q 弹绽放）
+                    // Child 1: 拍照 / 相册 / 附件三枚图标（向右壁贴边液态挤压：横向受压变窄、纵向体积守恒微鼓）
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val toolsClickable = !isAnalyzing && !isParsingDocs && toolsExpandProgress > 0.5f
-                        // 拍照（最左，轻微滞后跟弹）
+                        // 拍照（最左，最先被输入胶囊推挤变形）
                         Box(
                             modifier = Modifier.graphicsLayer {
-                                val p = ((toolsExpandProgress - 0.10f) / 0.90f).coerceIn(0f, 1.12f)
-                                alpha = p.coerceIn(0f, 1f)
-                                val sc = 0.56f + 0.44f * p
-                                scaleX = sc
-                                scaleY = sc
-                                translationX = (1f - p.coerceIn(0f, 1.06f)) * iconGlidePx * 1.4f
+                                val p = ((toolsExpandProgress - 0.12f) / 0.88f).coerceIn(0f, 1.14f)
+                                val clamped = p.coerceIn(0f, 1f)
+                                val bulge = kotlin.math.sin((1f - clamped) * kotlin.math.PI).toFloat()
+                                alpha = clamped
+                                transformOrigin = TransformOrigin(1f, 0.5f)
+                                scaleX = (0.36f + 0.64f * p).coerceIn(0.32f, 1.10f)
+                                scaleY = (0.76f + 0.24f * clamped + bulge * 0.17f - (p - clamped) * 0.35f).coerceIn(0.68f, 1.18f)
+                                translationX = (1f - p.coerceIn(0f, 1.06f)) * iconGlidePx * 1.45f
                             }
                         ) {
                             DetachedGlassIconCircle(
@@ -3860,14 +3969,16 @@ fun PermanentQuickCaptureBar(
                                 }
                             )
                         }
-                        // 相册（中间）
+                        // 相册（中间，波浪传递液态挤压）
                         Box(
                             modifier = Modifier.graphicsLayer {
-                                val p = ((toolsExpandProgress - 0.05f) / 0.95f).coerceIn(0f, 1.12f)
-                                alpha = p.coerceIn(0f, 1f)
-                                val sc = 0.56f + 0.44f * p
-                                scaleX = sc
-                                scaleY = sc
+                                val p = ((toolsExpandProgress - 0.06f) / 0.94f).coerceIn(0f, 1.14f)
+                                val clamped = p.coerceIn(0f, 1f)
+                                val bulge = kotlin.math.sin((1f - clamped) * kotlin.math.PI).toFloat()
+                                alpha = clamped
+                                transformOrigin = TransformOrigin(1f, 0.5f)
+                                scaleX = (0.40f + 0.60f * p).coerceIn(0.36f, 1.10f)
+                                scaleY = (0.78f + 0.22f * clamped + bulge * 0.15f - (p - clamped) * 0.32f).coerceIn(0.70f, 1.16f)
                                 translationX = (1f - p.coerceIn(0f, 1.06f)) * iconGlidePx
                             }
                         ) {
@@ -3883,14 +3994,16 @@ fun PermanentQuickCaptureBar(
                                 }
                             )
                         }
-                        // 附件（最右，率先弹出）
+                        // 附件（最右，贴近星芒键回弹舒展）
                         Box(
                             modifier = Modifier.graphicsLayer {
-                                val p = (toolsExpandProgress * 1.08f).coerceIn(0f, 1.12f)
-                                alpha = p.coerceIn(0f, 1f)
-                                val sc = 0.56f + 0.44f * p
-                                scaleX = sc
-                                scaleY = sc
+                                val p = (toolsExpandProgress * 1.08f).coerceIn(0f, 1.14f)
+                                val clamped = p.coerceIn(0f, 1f)
+                                val bulge = kotlin.math.sin((1f - clamped) * kotlin.math.PI).toFloat()
+                                alpha = clamped
+                                transformOrigin = TransformOrigin(1f, 0.5f)
+                                scaleX = (0.46f + 0.54f * p).coerceIn(0.42f, 1.10f)
+                                scaleY = (0.80f + 0.20f * clamped + bulge * 0.12f - (p - clamped) * 0.28f).coerceIn(0.72f, 1.14f)
                                 translationX = (1f - p.coerceIn(0f, 1.06f)) * iconGlidePx * 0.6f
                             }
                         ) {
@@ -3936,10 +4049,15 @@ fun PermanentQuickCaptureBar(
                 }
             }
 
-            // 3. 最右侧 CONCEPT D 透明液态玻璃极光星芒发送钮（透明方砖透出极光背景 + 星芒直填实时极光色）
+            // 3. 最右侧 CONCEPT D 透明液态玻璃极光星芒发送钮（就绪瞬间触发体积守恒液态果冻脉冲）
             Box(
                 modifier = Modifier
                     .size(40.dp)
+                    .graphicsLayer {
+                        val pulse = sendWakePulse.value
+                        scaleX = 2f - pulse
+                        scaleY = pulse
+                    }
                     .bounceClick(enabled = canSend || isAnalyzing) {
                         focusManager.clearFocus()
                         keyboardController?.hide()

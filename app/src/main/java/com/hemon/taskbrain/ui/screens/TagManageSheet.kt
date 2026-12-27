@@ -435,7 +435,7 @@ fun TagManageSheet(
                         if (allMergedTags.isEmpty()) {
                             item(key = "filter_empty") {
                                 Text(
-                                    text = "还没有任何标签，点右上角「管理」即可新建常用标签",
+                                    text = "暂无标签，点「管理」新建",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = tokens.textMuted,
                                     modifier = Modifier.padding(top = 8.dp)
@@ -486,7 +486,7 @@ fun TagManageSheet(
                         if (allMergedTags.isEmpty()) {
                             item(key = "manage_empty") {
                                 Text(
-                                    text = "暂无标签，可在上方输入添加",
+                                    text = "暂无标签",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = tokens.textMuted
                                 )

@@ -76,6 +76,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -106,6 +107,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -122,7 +124,6 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.input.pointer.util.VelocityTracker
-import androidx.compose.ui.unit.IntOffset
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -195,6 +196,8 @@ fun FocusScreen(
     searchActive: Boolean,
     searchQuery: String,
     pickTimeTarget: TaskWithSubSteps?,
+    isAiReordering: Boolean = false,
+    onAiReorder: (List<Long>, String) -> Unit = { _, _ -> },
     onSelectTopSection: (TopSection) -> Unit,
     onSelectTab: (FocusTab) -> Unit,
     onToggleSort: () -> Unit,
@@ -642,6 +645,8 @@ fun FocusScreen(
                     onClearFocus = { focusedTaskId = null },
                     onSelectTab = onSelectTab,
                     onToggleSort = onToggleSort,
+                    isAiReordering = isAiReordering,
+                    onAiReorder = onAiReorder,
                     overdueLowPriorityCount = overdueLowPriorityCount,
                     onOpenArchiveOverdue = {
                         if (overdueLowPriorityCount > 0) {
@@ -1014,6 +1019,8 @@ private fun ListSectionContent(
     onClearFocus: () -> Unit,
     onSelectTab: (FocusTab) -> Unit,
     onToggleSort: () -> Unit,
+    isAiReordering: Boolean,
+    onAiReorder: (List<Long>, String) -> Unit,
     overdueLowPriorityCount: Int,
     onOpenArchiveOverdue: () -> Unit,
     onOpenTagSheet: () -> Unit,
@@ -1153,7 +1160,7 @@ private fun ListSectionContent(
                     ) {
                         Icon(Icons.Default.AutoAwesome, null, tint = tokens.accentBlue, modifier = Modifier.size(16.dp))
                         Text(
-                            text = "脑子累了？点我接管，先干 1 件 →",
+                            text = "挑 1 件先做 →",
                             style = MaterialTheme.typography.labelMedium,
                             color = tokens.textPrimary,
                             fontWeight = FontWeight.SemiBold,
@@ -1169,7 +1176,7 @@ private fun ListSectionContent(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     BorderlessFilterItem(
@@ -1178,9 +1185,74 @@ private fun ListSectionContent(
                         icon = Icons.Default.SwapVert,
                         onClick = onToggleSort
                     )
+                    if (selectedTab != FocusTab.DONE && !isSelectionMode) {
+                        val reorderTargetIds = remember(baseFiltered, selectedTab, endOfToday, activeTempFocusItem) {
+                            val activeFocusId = activeTempFocusItem?.task?.id
+                            baseFiltered.asSequence()
+                                .filter { it.task.status == TaskStatus.TODO }
+                                .filter { item ->
+                                    selectedTab == FocusTab.ALL_TODO ||
+                                        item.task.remindAtMillis < endOfToday ||
+                                        item.task.id == activeFocusId
+                                }
+                                .map { it.task.id }
+                                .toList()
+                        }
+                        val canReorder = reorderTargetIds.isNotEmpty()
+                        val scopeLabel = if (selectedTab == FocusTab.TODAY_AND_OVERDUE) "今日待办" else "全部待办"
+                        Surface(
+                            modifier = Modifier.bounceClick(enabled = !isAiReordering && canReorder) {
+                                listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                onClearFocus()
+                                onAiReorder(reorderTargetIds, scopeLabel)
+                            },
+                            shape = RoundedCornerShape(999.dp),
+                            color = when {
+                                isAiReordering -> tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.24f else 0.16f)
+                                canReorder -> tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.14f else 0.09f)
+                                else -> tokens.surfaceSubtle.copy(alpha = 0.55f)
+                            },
+                            border = BorderStroke(
+                                0.7.dp,
+                                if (canReorder || isAiReordering) {
+                                    tokens.accentBlue.copy(alpha = if (isAiReordering) 0.65f else 0.38f)
+                                } else tokens.rimBorder
+                            ),
+                            tonalElevation = 0.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (isAiReordering) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(12.dp),
+                                        strokeWidth = 1.6.dp,
+                                        color = tokens.accentBlue
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.AutoAwesome,
+                                        contentDescription = "一键 AI 重排权重与时间",
+                                        tint = if (canReorder) tokens.accentBlue else tokens.textMuted,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (isAiReordering) "重排中" else "AI重排",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (canReorder || isAiReordering) tokens.accentBlue else tokens.textMuted,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+                    }
                     if (selectedTab == FocusTab.ALL_TODO && selectedTag == null && query.isEmpty()) {
                         BorderlessFilterItem(
-                            label = if (stackByTagInAll) "已堆叠" else "平铺",
+                            label = if (stackByTagInAll) "堆叠" else "平铺",
                             selected = stackByTagInAll,
                             onClick = {
                                 listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -1456,19 +1528,35 @@ private fun DraggableFocusTabBar(
 
     // 拖动时微妙 Q 弹果冻形变（横向略微拉长、纵向略压扁，松手弹性回正）
     val jellyScaleX by animateFloatAsState(
-        targetValue = if (isDragging && !reduceMotion) 1.06f else 1f,
+        targetValue = if (isDragging && !reduceMotion) 1.05f else 1f,
         animationSpec = spring(dampingRatio = 0.48f, stiffness = 460f),
         label = "tabJellyScaleX"
     )
     val jellyScaleY by animateFloatAsState(
-        targetValue = if (isDragging && !reduceMotion) 0.93f else 1f,
+        targetValue = if (isDragging && !reduceMotion) 0.94f else 1f,
         animationSpec = spring(dampingRatio = 0.48f, stiffness = 460f),
         label = "tabJellyScaleY"
     )
 
     BoxWithConstraints(
         modifier = modifier
-            .graphicsLayer { translationX = externalHintX }
+            .graphicsLayer {
+                if (!reduceMotion) {
+                    val rawPos = sliderPos.value
+                    // 页面向右拖(externalHintX > 0)对应滑块向左壁推挤，反之对应向右壁推挤
+                    val hintSlots = (-externalHintX / 120f).coerceIn(-0.32f, 0.32f)
+                    val combinedPos = rawPos + hintSlots
+                    val leftOver = (-combinedPos).coerceIn(0f, 0.42f)
+                    val rightOver = (combinedPos - maxIdx).coerceIn(0f, 0.42f)
+                    val edgeHit = maxOf(leftOver, rightOver)
+                    translationX = externalHintX * 0.25f + (rightOver - leftOver) * 6.dp.toPx()
+                    // 外层液态玻璃轨道吸收撞壁冲击：极轻柔横向收紧 + 纵向微弹
+                    scaleX = 1f - edgeHit * 0.032f
+                    scaleY = 1f + edgeHit * 0.048f
+                } else {
+                    translationX = externalHintX
+                }
+            }
             .liquidGlassSurface(
                 cornerRadius = 999.dp,
                 tokens = tokens,
@@ -1504,8 +1592,8 @@ private fun DraggableFocusTabBar(
                             velocityTracker.addPosition(change.uptimeMillis, change.position)
                             rawPos += dragAmount / slotWidthPx
                             val visualPos = when {
-                                rawPos < 0f -> -TaskBrainMotion.rubberband(-rawPos, 0.22f, constant = 0.55f)
-                                rawPos > maxIdx -> maxIdx + TaskBrainMotion.rubberband(rawPos - maxIdx, 0.22f, constant = 0.55f)
+                                rawPos < 0f -> -TaskBrainMotion.rubberband(-rawPos, 0.34f, constant = 0.62f)
+                                rawPos > maxIdx -> maxIdx + TaskBrainMotion.rubberband(rawPos - maxIdx, 0.34f, constant = 0.62f)
                                 else -> rawPos
                             }
                             scope.launch { sliderPos.snapTo(visualPos) }
@@ -1560,27 +1648,53 @@ private fun DraggableFocusTabBar(
                     )
                 }
         ) {
-            // 1. 单枚悬浮 Q 弹液态玻璃高亮滑块
+            // 1. 单枚悬浮液态玻璃滑块：滑行时按速度果冻拉丝，挤到左右边缘时贴壁锚定做体积守恒液态挤压，绝不被硬切平
             Box(
                 modifier = Modifier
-                    .offset { IntOffset((sliderPos.value * slotWidthPx).roundToInt(), 0) }
                     .width(pillWidthDp)
                     .fillMaxHeight()
                     .graphicsLayer {
-                        scaleX = jellyScaleX
-                        scaleY = jellyScaleY
+                        val hintSlots = if (slotWidthPx > 1f) (-externalHintX / slotWidthPx).coerceIn(-0.35f, 0.35f) else 0f
+                        val effectivePos = sliderPos.value + hintSlots
+                        val clampedPos = effectivePos.coerceIn(0f, maxIdx)
+                        val leftOver = (-effectivePos).coerceIn(0f, 0.45f)
+                        val rightOver = (effectivePos - maxIdx).coerceIn(0f, 0.45f)
+
+                        translationX = clampedPos * slotWidthPx
+                        if (!reduceMotion) {
+                            when {
+                                leftOver > 0.001f -> {
+                                    // 挤向左壁：左缘锚定，横向压缩、纵向微鼓（体积守恒液态挤压）
+                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                    scaleX = (1f - leftOver * 0.44f).coerceAtLeast(0.76f)
+                                    scaleY = (1f + leftOver * 0.22f).coerceAtMost(1.10f)
+                                }
+                                rightOver > 0.001f -> {
+                                    // 挤向右壁：右缘锚定，横向压缩、纵向微鼓（体积守恒液态挤压）
+                                    transformOrigin = TransformOrigin(1f, 0.5f)
+                                    scaleX = (1f - rightOver * 0.44f).coerceAtLeast(0.76f)
+                                    scaleY = (1f + rightOver * 0.22f).coerceAtMost(1.10f)
+                                }
+                                else -> {
+                                    val speedStretch = (kotlin.math.abs(sliderPos.velocity) * 0.014f).coerceIn(0f, 0.13f)
+                                    transformOrigin = TransformOrigin.Center
+                                    scaleX = jellyScaleX * (1f + speedStretch)
+                                    scaleY = jellyScaleY * (1f - speedStretch * 0.52f)
+                                }
+                            }
+                        }
                     }
                     .clip(RoundedCornerShape(999.dp))
                     .background(
                         if (tokens.isDark) {
-                            tokens.accentBlue.copy(alpha = if (isDragging) 0.32f else 0.24f)
+                            tokens.accentBlue.copy(alpha = if (isDragging) 0.34f else 0.24f)
                         } else {
-                            tokens.accentBlue.copy(alpha = if (isDragging) 0.22f else 0.15f)
+                            tokens.accentBlue.copy(alpha = if (isDragging) 0.24f else 0.15f)
                         }
                     )
                     .border(
                         width = 0.85.dp,
-                        color = tokens.accentBlue.copy(alpha = if (isDragging) 0.62f else 0.36f),
+                        color = tokens.accentBlue.copy(alpha = if (isDragging) 0.68f else 0.38f),
                         shape = RoundedCornerShape(999.dp)
                     )
             )
@@ -1967,20 +2081,20 @@ private fun FocusTabTaskList(
                             iconSize = 22.dp
                         )
                         Text(
-                            text = if (query.isNotEmpty() || selectedTag != null) "没有匹配的备忘"
+                            text = if (query.isNotEmpty() || selectedTag != null) "无匹配备忘"
                             else when (tab) {
-                                FocusTab.TODAY_AND_OVERDUE -> "今日已清零，保持松弛"
-                                FocusTab.ALL_TODO -> "暂无待办备忘"
-                                FocusTab.DONE_AND_ARCHIVED -> if (archivedCount > 0) "已完成已全部收入档案库" else "暂无已完成记录"
+                                FocusTab.TODAY_AND_OVERDUE -> "今日已清零"
+                                FocusTab.ALL_TODO -> "暂无待办"
+                                FocusTab.DONE_AND_ARCHIVED -> if (archivedCount > 0) "已全部归档" else "暂无已完成"
                             },
                             style = MaterialTheme.typography.titleMedium,
                             color = tokens.textPrimary
                         )
                         Text(
                             text = if (tab == FocusTab.DONE_AND_ARCHIVED) {
-                                "右滑已完成卡片可一键恢复到今日，左滑可直接删除（支持撤销）"
+                                "右滑恢复 · 左滑删除"
                             } else {
-                                "直接在底部液态玻璃条打字、拍照或传文档，AI 自动为你拆解排期"
+                                "下方输入或发图记录"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = tokens.textSecondary,
@@ -1996,7 +2110,7 @@ private fun FocusTabTaskList(
                                     .padding(horizontal = 14.dp, vertical = 7.dp)
                             ) {
                                 Text(
-                                    text = "查看精简档案库与战绩图表 ($archivedCount)",
+                                    text = "档案库 ($archivedCount)",
                                     style = MaterialTheme.typography.labelMedium,
                                     fontWeight = FontWeight.SemiBold,
                                     color = tokens.accentBlue
@@ -2667,7 +2781,7 @@ private fun CalendarSectionContent(
             item(key = "calendar_empty") {
                 ObsidianCard(modifier = Modifier.fillMaxWidth(), contentPadding = PaddingValues(22.dp)) {
                     Text(
-                        text = "这一天暂无安排，可在底部液态玻璃条直接记录",
+                        text = "这一天无安排",
                         style = MaterialTheme.typography.bodySmall,
                         color = tokens.textSecondary,
                         textAlign = TextAlign.Center,

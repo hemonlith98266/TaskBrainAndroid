@@ -626,7 +626,7 @@ fun SettingsScreen(
                                     }
 
                                     Text(
-                                        text = "点击右侧任意槽位即可替换 · 「全部」页直滑默认排到今天",
+                                        text = "点右侧槽位替换 · 全部页直滑排今天",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = tokens.textMuted
                                     )

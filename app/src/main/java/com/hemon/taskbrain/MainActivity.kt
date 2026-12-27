@@ -291,10 +291,11 @@ class MainActivity : ComponentActivity() {
                     combine(
                         viewModel.captureBarState.map { it.isAnalyzing || it.isParsingDocs }.distinctUntilChanged(),
                         viewModel.isBreakingDownMicroSteps,
+                        viewModel.isAiReordering,
                         viewModel.rescueState.map { it.isLoadingAi }.distinctUntilChanged(),
                         viewModel.activeGuideTaskId.map { it != null }.distinctUntilChanged()
-                    ) { analyzing, breaking, rescueAi, inGuide ->
-                        analyzing || breaking || rescueAi || inGuide
+                    ) { analyzing, breaking, reordering, rescueAi, inGuide ->
+                        analyzing || breaking || reordering || rescueAi || inGuide
                     }.distinctUntilChanged()
                 }
                 val auroraBusy by auroraBusyFlow.collectAsState(initial = false)
@@ -419,6 +420,7 @@ class MainActivity : ComponentActivity() {
         val searchActive by viewModel.searchActive.collectAsState()
         val searchQuery by viewModel.searchQuery.collectAsState()
         val pickTimeTarget by viewModel.pickTimeTargetTask.collectAsState()
+        val isAiReordering by viewModel.isAiReordering.collectAsState()
 
         FocusScreen(
             allTasks = tasks,
@@ -431,6 +433,8 @@ class MainActivity : ComponentActivity() {
             searchActive = searchActive,
             searchQuery = searchQuery,
             pickTimeTarget = pickTimeTarget,
+            isAiReordering = isAiReordering,
+            onAiReorder = viewModel::aiReorderTasks,
             onSelectTopSection = viewModel::selectTopSection,
             onSelectTab = viewModel::selectTab,
             onToggleSort = viewModel::toggleSortMode,

@@ -628,7 +628,7 @@ fun ArchiveVaultSheet(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = "暂无归档记录，在「已完」页点「归档已完」即可收入这里",
+                                text = "暂无归档",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = tokens.textMuted
                             )

@@ -12,6 +12,8 @@ import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -232,6 +234,63 @@ class AiClient {
                 subSteps = steps,
                 notes = notes
             )
+        }
+    }
+
+    /**
+     * Prompt D：一键 AI 智能重排序（自动拉开权重梯度并错峰分配新提醒时间）
+     */
+    suspend fun smartReorderTasks(
+        settings: SettingsState,
+        nowMillis: Long,
+        scopeLabel: String,
+        quietHoursDesc: String,
+        indexedTasks: List<Pair<String, TaskEntity>>
+    ): Result<AiReorderResult> = withContext(Dispatchers.IO) {
+        try {
+            validateSettings(settings)
+            val raw = executeChatCompletion(
+                settings = settings,
+                systemPrompt = AiPromptBuilder.buildSmartReorderSystemPrompt(),
+                userText = AiPromptBuilder.buildSmartReorderUserPrompt(
+                    nowMillis = nowMillis,
+                    timezone = settings.timezone,
+                    scopeLabel = scopeLabel,
+                    quietHoursDesc = quietHoursDesc,
+                    indexedTasks = indexedTasks
+                ),
+                imageDataUrls = emptyList(),
+                maxTokens = 1024,
+                trackAsParseCall = false
+            )
+            val cleaned = extractJsonObject(raw)
+            val obj = json.parseToJsonElement(cleaned) as? JsonObject
+                ?: throw IllegalStateException("AI 重排返回不是有效 JSON 对象")
+            val summary = (obj["summary"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty().take(36)
+            val itemsArr = obj["items"] as? JsonArray
+                ?: throw IllegalStateException("AI 重排结果缺少 items 列表")
+            val parsedItems = itemsArr.mapNotNull { elem ->
+                val itemObj = elem as? JsonObject ?: return@mapNotNull null
+                val ref = (itemObj["ref"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                if (ref.isEmpty()) return@mapNotNull null
+                val weightPrim = itemObj["weight"] as? JsonPrimitive
+                val weight = weightPrim?.intOrNull
+                    ?: weightPrim?.doubleOrNull?.toInt()
+                    ?: return@mapNotNull null
+                val remindTime = (itemObj["remind_time"] as? JsonPrimitive)?.contentOrNull?.trim().orEmpty()
+                AiReorderItem(
+                    ref = ref,
+                    weight = weight.coerceIn(1, 100),
+                    remindTime = remindTime
+                )
+            }
+            if (parsedItems.isEmpty()) {
+                throw IllegalStateException("AI 未返回有效的重排条目")
+            }
+            Result.success(AiReorderResult(summary = summary, items = parsedItems))
+        } catch (e: Exception) {
+            if (e is CancellationException) throw e
+            Result.failure(e)
         }
     }
 

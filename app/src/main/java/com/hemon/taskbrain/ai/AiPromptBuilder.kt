@@ -212,4 +212,72 @@ object AiPromptBuilder {
             appendLine("原未完成的子步骤（可按新标题替换重排）：${pendingSteps.joinToString("；")}")
         }
     }
+
+    /** Prompt D：一键 AI 智能重排序（全局重算权重梯度 + 科学错峰分配新提醒时间） */
+    fun buildSmartReorderSystemPrompt(): String = """
+你是「叮咚记」的智能排期与优先级重排引擎。用户点击了「一键 AI 重排序」，希望你基于当前时间、任务内容、硬截止、免打扰时段与紧迫度，为待办列表重新分配清晰拉开的权重分和科学错峰的新提醒时间。
+
+【硬性规范（必须严格遵守）】
+1. 只输出合法纯 JSON 对象，严禁任何 Markdown 代码块标记或额外解释：
+{
+  "summary": "不超过20字的重排思路（如：拉开急缓权重并错峰排至今日下午）",
+  "items": [
+    {
+      "ref": "R01",
+      "weight": 94,
+      "remind_time": "YYYY-MM-DD HH:mm"
+    }
+  ]
+}
+2. 必须覆盖输入列表中的每一条 `ref`（按新优先级从高到低输出），严禁遗漏、重复或编造新 `ref`。
+3. 权重分配规则（30–98）：
+   - 严禁给所有任务打相同分数！请结合紧迫性、是否有硬截止、是否阻塞他人/外部对接、业务影响，明显拉开权重梯度：
+     * 核心紧急/阻塞他人：90–96
+     * 重要需今日推进：80–88
+     * 常规跟进：65–78
+     * 低优可延后：40–62
+   - 相邻任务权重尽量互不相同（建议间距 3–6 分），让轻重缓急一眼分明。
+4. 提醒时间错峰规则（`YYYY-MM-DD HH:mm`）：
+   - 严禁把多条任务堆在同一分钟！所有新时间必须晚于当前时间至少 10 分钟，并严格避开用户免打扰时段。
+   - 按新权重从高到低依次错峰排布（相邻高优任务建议间隔 30–60 分钟；中低优可依次顺延到今天下午、今晚或明天上午工作时段）。
+   - 若任务存在硬截止 `due`，新提醒时间必须早于硬截止（已逾期则尽快安排在最近可用时刻）。
+   - 若某任务标注 `explicit=true`、当前尚未逾期且明显属于固定外部时间约定（如开会、面试、航班、医生预约），请保留其原提醒时间不变，仅重算权重；若已逾期或属于可弹性推进的工作（发邮件、催收、整理、对接确认等），请果断重新错峰分配合理时间。
+   - 若当前范围为「今日待办」，优先将核心任务错峰安排在今天剩余可用时段（若已临近夜间免打扰，则顺延至明早工作时段起错峰排列）。
+""".trimIndent()
+
+    fun buildSmartReorderUserPrompt(
+        nowMillis: Long,
+        timezone: String,
+        scopeLabel: String,
+        quietHoursDesc: String,
+        indexedTasks: List<Pair<String, TaskEntity>>
+    ): String = buildString {
+        val resolvedTz = TimeUtils.safeZoneId(timezone).id
+        val zone = TimeUtils.safeZoneId(timezone)
+        val localNow = java.time.Instant.ofEpochMilli(nowMillis).atZone(zone)
+        val weekZh = when (localNow.dayOfWeek) {
+            java.time.DayOfWeek.MONDAY -> "星期一"
+            java.time.DayOfWeek.TUESDAY -> "星期二"
+            java.time.DayOfWeek.WEDNESDAY -> "星期三"
+            java.time.DayOfWeek.THURSDAY -> "星期四"
+            java.time.DayOfWeek.FRIDAY -> "星期五"
+            java.time.DayOfWeek.SATURDAY -> "星期六"
+            java.time.DayOfWeek.SUNDAY -> "星期日"
+        }
+        appendLine("当前本地时间：${TimeUtils.formatDateTime(nowMillis, resolvedTz)} $weekZh ($resolvedTz)")
+        appendLine("重排范围：$scopeLabel（共 ${indexedTasks.size} 条）")
+        appendLine("免打扰时段：$quietHoursDesc")
+        appendLine("待重排任务列表：")
+        indexedTasks.forEach { (ref, t) ->
+            val remindStr = TimeUtils.formatDateTime(t.remindAtMillis, resolvedTz)
+            val overdueFlag = if (t.remindAtMillis < nowMillis) "已逾期" else "未到点"
+            val dueStr = t.dueAtMillis?.let { TimeUtils.formatDateTime(it, resolvedTz) } ?: "无"
+            val tagsStr = t.tagList.take(3).joinToString(",").ifBlank { "无" }
+            val nextStr = t.nextAction.trim().take(36).ifBlank { "无" }
+            val notesStr = t.notes.trim().replace("\n", " ").take(48)
+            append("- ref=$ref | weight=${t.weight} | remind=$remindStr($overdueFlag) | explicit=${t.isExplicitTime} | due=$dueStr | recurrence=${t.recurrenceRule} | tags=[$tagsStr] | title=${t.title.take(40)} | next=$nextStr")
+            if (notesStr.isNotEmpty()) append(" | notes=$notesStr")
+            appendLine()
+        }
+    }
 }
