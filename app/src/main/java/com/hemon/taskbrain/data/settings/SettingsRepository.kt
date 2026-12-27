@@ -677,25 +677,49 @@ class SettingsRepository(private val context: Context) {
         disableThinking: Boolean,
         overwriteProfileId: String? = null
     ): SavedAiProfile {
-        val cleanName = name.trim().ifEmpty {
-            "${AiProviderPreset.fromId(providerId).displayName.substringBefore(" /")} · ${model.trim().ifEmpty { "默认" }}"
-        }
+        val cleanBaseUrl = baseUrl.trim()
+        val cleanModel = model.trim()
+        val cleanApiKey = apiKey.trim()
+        val defaultAutoName = "${AiProviderPreset.fromId(providerId).displayName.substringBefore(" /")} · ${cleanModel.ifEmpty { "默认" }}"
         var saved: SavedAiProfile? = null
         context.settingsDataStore.edit { prefs ->
-            clearProviderDerivedCacheIfChanged(prefs, providerId, baseUrl)
+            clearProviderDerivedCacheIfChanged(prefs, providerId, cleanBaseUrl)
             val existing = decodeAiProfiles(prefs[Keys.SAVED_AI_PROFILES]).toMutableList()
-            val targetIdx = overwriteProfileId?.let { id -> existing.indexOfFirst { it.id == id } } ?: -1
+            val explicitIdx = overwriteProfileId?.let { id -> existing.indexOfFirst { it.id == id } } ?: -1
+            // 防重复克隆：新建模式下若已存在完全相同的厂商+地址+模型+Key，直接原地更新而非叠出重复胶囊
+            val dedupIdx = if (explicitIdx >= 0) {
+                explicitIdx
+            } else {
+                existing.indexOfFirst {
+                    it.providerId == providerId &&
+                        it.baseUrl.equals(cleanBaseUrl, ignoreCase = true) &&
+                        it.model.equals(cleanModel, ignoreCase = true) &&
+                        it.apiKey == cleanApiKey
+                }
+            }
+            val rawName = name.trim().ifEmpty { defaultAutoName }
+            val otherNames = existing
+                .filterIndexed { idx, _ -> idx != dedupIdx }
+                .map { it.name }
+                .toSet()
+            val uniqueName = if (rawName in otherNames) {
+                val keyTail = cleanApiKey.takeLast(4).takeIf { it.length >= 4 }
+                val candidate = if (keyTail != null) "$rawName · $keyTail" else "$rawName (2)"
+                if (candidate !in otherNames) candidate else "$rawName #${existing.size + 1}"
+            } else {
+                rawName
+            }
             val profile = SavedAiProfile(
-                id = if (targetIdx >= 0) existing[targetIdx].id else UUID.randomUUID().toString().take(8),
-                name = cleanName,
+                id = if (dedupIdx >= 0) existing[dedupIdx].id else UUID.randomUUID().toString().take(8),
+                name = uniqueName,
                 providerId = providerId,
-                baseUrl = baseUrl.trim(),
-                model = model.trim(),
-                apiKey = apiKey.trim(),
+                baseUrl = cleanBaseUrl,
+                model = cleanModel,
+                apiKey = cleanApiKey,
                 disableThinking = disableThinking
             )
-            if (targetIdx >= 0) {
-                existing[targetIdx] = profile
+            if (dedupIdx >= 0) {
+                existing[dedupIdx] = profile
             } else {
                 existing.add(profile)
             }
@@ -728,13 +752,56 @@ class SettingsRepository(private val context: Context) {
         return chosen
     }
 
-    suspend fun deleteAiProfile(profileId: String) {
+    /**
+     * 删除指定 AI 方案并返回被删快照（供 1-Tap 撤销恢复）：
+     * - 若删除的是当前激活方案且仍有剩余方案，自动无缝切到下一套并同步生效配置
+     * - 若已删除最后一套方案，同步清空激活态与旧 API Key，彻底杜绝残留鬼影配置
+     */
+    suspend fun deleteAiProfile(profileId: String): SavedAiProfile? {
+        var removed: SavedAiProfile? = null
         context.settingsDataStore.edit { prefs ->
-            val updated = decodeAiProfiles(prefs[Keys.SAVED_AI_PROFILES]).filterNot { it.id == profileId }
+            val existing = decodeAiProfiles(prefs[Keys.SAVED_AI_PROFILES])
+            removed = existing.firstOrNull { it.id == profileId } ?: return@edit
+            val updated = existing.filterNot { it.id == profileId }
             prefs[Keys.SAVED_AI_PROFILES] = encodeAiProfiles(updated)
-            if (prefs[Keys.ACTIVE_AI_PROFILE_ID] == profileId) {
-                prefs.remove(Keys.ACTIVE_AI_PROFILE_ID)
+            val wasActive = prefs[Keys.ACTIVE_AI_PROFILE_ID] == profileId || prefs[Keys.ACTIVE_AI_PROFILE_ID].isNullOrBlank()
+            if (wasActive) {
+                val next = updated.firstOrNull()
+                if (next != null) {
+                    clearProviderDerivedCacheIfChanged(prefs, next.providerId, next.baseUrl)
+                    prefs[Keys.ACTIVE_AI_PROFILE_ID] = next.id
+                    prefs[Keys.PROVIDER_ID] = next.providerId
+                    prefs[Keys.BASE_URL] = next.baseUrl
+                    prefs[Keys.MODEL] = next.model
+                    prefs[Keys.API_KEY] = next.apiKey
+                    prefs[Keys.DISABLE_THINKING] = next.disableThinking
+                } else {
+                    prefs.remove(Keys.ACTIVE_AI_PROFILE_ID)
+                    prefs.remove(Keys.API_KEY)
+                    prefs.remove(Keys.LAST_KNOWN_BALANCE)
+                    prefs.remove(Keys.DISCOVERED_MODELS)
+                    prefs.remove(Keys.PENDING_NEW_MODELS)
+                    prefs.remove(Keys.LAST_MODEL_PROBE_AT_MILLIS)
+                }
             }
+        }
+        return removed
+    }
+
+    /** 从撤销快照恢复刚删除的 AI 方案并重新激活 */
+    suspend fun restoreAiProfile(profile: SavedAiProfile) {
+        context.settingsDataStore.edit { prefs ->
+            val existing = decodeAiProfiles(prefs[Keys.SAVED_AI_PROFILES]).toMutableList()
+            val idx = existing.indexOfFirst { it.id == profile.id }
+            if (idx >= 0) existing[idx] = profile else existing.add(profile)
+            clearProviderDerivedCacheIfChanged(prefs, profile.providerId, profile.baseUrl)
+            prefs[Keys.SAVED_AI_PROFILES] = encodeAiProfiles(existing.takeLast(12))
+            prefs[Keys.ACTIVE_AI_PROFILE_ID] = profile.id
+            prefs[Keys.PROVIDER_ID] = profile.providerId
+            prefs[Keys.BASE_URL] = profile.baseUrl
+            prefs[Keys.MODEL] = profile.model
+            prefs[Keys.API_KEY] = profile.apiKey
+            prefs[Keys.DISABLE_THINKING] = profile.disableThinking
         }
     }
 

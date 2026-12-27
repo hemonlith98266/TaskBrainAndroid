@@ -18,6 +18,7 @@ import com.hemon.taskbrain.data.local.SubStepEntity
 import com.hemon.taskbrain.data.local.TaskEntity
 import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
+import com.hemon.taskbrain.data.repository.DoneResult
 import com.hemon.taskbrain.data.repository.TaskRepository
 import com.hemon.taskbrain.data.settings.CardQuickAction
 import com.hemon.taskbrain.data.settings.SettingsState
@@ -34,6 +35,7 @@ import com.hemon.taskbrain.util.TimeUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -95,6 +97,16 @@ data class RescueUiState(
     val empathyLine: String? = null,
     val isLoadingAi: Boolean = false,
     val deferrableIds: List<Long> = emptyList()
+)
+
+/** 一键 AI 重排完成后的轻量可视反馈（驱动列表顶部持久撤销条与卡片变动提示） */
+@Immutable
+data class AiReorderFeedbackUi(
+    val count: Int,
+    val summary: String,
+    val weightDeltas: Map<Long, Int> = emptyMap(),
+    val timeChangedIds: Set<Long> = emptySet(),
+    val snapshots: List<TaskRepository.AiReorderUndoSnapshot> = emptyList()
 )
 
 /** 在线更新检查与下载状态 */
@@ -252,6 +264,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     private var isCommittingBatch: Boolean = false
     private var rescueAiJob: Job? = null
     private var aiReorderJob: Job? = null
+    private var aiReorderFeedbackAutoClearJob: Job? = null
     private var startupAiChecksStarted: Boolean = false
 
     private val _rescueState = MutableStateFlow(RescueUiState())
@@ -265,6 +278,9 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _isAiReordering = MutableStateFlow(false)
     val isAiReordering: StateFlow<Boolean> = _isAiReordering.asStateFlow()
+
+    private val _aiReorderFeedback = MutableStateFlow<AiReorderFeedbackUi?>(null)
+    val aiReorderFeedback: StateFlow<AiReorderFeedbackUi?> = _aiReorderFeedback.asStateFlow()
 
     private val _pickTimeTargetTask = MutableStateFlow<TaskWithSubSteps?>(null)
     val pickTimeTargetTask: StateFlow<TaskWithSubSteps?> = _pickTimeTargetTask.asStateFlow()
@@ -702,10 +718,23 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    /** 显式放弃本次 AI 拆解结果 */
+    /** 显式放弃本次 AI 拆解结果（支持 5 秒内一键撤销恢复预览抽屉） */
     fun dismissBatchPreview() {
+        val dismissed = _batchPreviewItems.value
         _batchPreviewItems.value = emptyList()
         _isBatchPreviewMinimized.value = false
+        if (dismissed.isNotEmpty()) {
+            _messages.tryEmit(
+                ToastBannerMessage(
+                    text = "已放弃 ${dismissed.size} 条待确认拆解",
+                    actionLabel = "撤销",
+                    onAction = {
+                        _batchPreviewItems.value = dismissed
+                        _isBatchPreviewMinimized.value = false
+                    }
+                )
+            )
+        }
     }
 
     @Volatile
@@ -868,7 +897,8 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun openRescueMode() {
         val currentList = tasks.value
-        val localPlan = taskRepo.computeLocalRescuePlan(currentList)
+        val initialTz = settings.value.timezone
+        val localPlan = taskRepo.computeLocalRescuePlan(currentList, timezone = initialTz)
         if (localPlan.firefight == null && localPlan.warmup == null) {
             emitToast("当前没有待办任务，好好休息吧")
             return
@@ -902,8 +932,20 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                 val aiAlt = if (aiFireId != null) {
                     currentList.firstOrNull { it.task.id == aiFireId && it.task.status == TaskStatus.TODO }
                 } else null
+                val nextMorning = TimeUtils.computeNextMorning930(curSettings.timezone)
+                val safeDueCutoff = nextMorning + 2 * 3_600_000L
+                val todoMap = todos.associateBy { it.id }
                 val aiDeferIds = advice.deferrableIds.mapNotNull { it.toLongOrNull() }
-                    .filter { id -> id != localPlan.firefight?.task?.id && id != localPlan.warmup?.task?.id }
+                    .distinct()
+                    .filter { id ->
+                        val t = todoMap[id] ?: return@filter false
+                        id != localPlan.firefight?.task?.id &&
+                            id != localPlan.warmup?.task?.id &&
+                            !t.isPinned &&
+                            t.weight < 90 &&
+                            t.remindAtMillis < nextMorning &&
+                            (t.dueAtMillis == null || t.dueAtMillis > safeDueCutoff)
+                    }
 
                 _rescueState.update { st ->
                     if (!st.isVisible) st
@@ -976,13 +1018,13 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                     val done = taskRepo.markTaskDone(taskId, tz, curSettings.customHolidays.toSet())
                     clearTempFocusIfMatching(taskId)
                     _activeGuideTaskId.value = null
-                    emitDoneToast(done.taskTitle, done.nextRemindMillis, tz)
+                    emitDoneToast(done, tz)
                 }
             } else {
                 val done = taskRepo.markTaskDone(taskId, tz, curSettings.customHolidays.toSet())
                 clearTempFocusIfMatching(taskId)
                 _activeGuideTaskId.value = null
-                emitDoneToast(done.taskTitle, done.nextRemindMillis, tz)
+                emitDoneToast(done, tz)
             }
         }
     }
@@ -1309,7 +1351,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
             val res = taskRepo.markTaskDone(taskId, cur.timezone, cur.customHolidays.toSet())
             clearTempFocusIfMatching(taskId)
             if (res.wasUpdated) {
-                emitDoneToast(res.taskTitle, res.nextRemindMillis, cur.timezone)
+                emitDoneToast(res, cur.timezone)
             }
         }
     }
@@ -1374,7 +1416,14 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
             val all = tasks.value.map { it.task }
             val above = aboveId?.let { id -> all.firstOrNull { it.id == id } }
             val below = belowId?.let { id -> all.firstOrNull { it.id == id } }
-            val preservedExplicit = taskRepo.reorderTaskWithAutoRecalc(taskId, above, below)
+            val curSettings = settingsRepo.getCurrentSettings()
+            val preservedExplicit = taskRepo.reorderTaskWithAutoRecalc(
+                taskId = taskId,
+                aboveTask = above,
+                belowTask = below,
+                timezone = curSettings.timezone,
+                quietConfig = curSettings.quietHoursConfig
+            )
             emitToast(
                 if (preservedExplicit) "已调整顺序并重算权重（保留原定时间）"
                 else "已调整顺序，同步重算权重与建议提醒时间"
@@ -1382,8 +1431,37 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    /** 主动取消正在进行的 AI 一键重排（同步断开在途 HTTP 连接） */
+    fun cancelAiReorder() {
+        if (!_isAiReordering.value) return
+        aiReorderJob?.cancel()
+        aiReorderJob = null
+        _isAiReordering.value = false
+        emitToast("已取消 AI 重排")
+    }
+
+    /** 手动关闭列表顶部重排反馈胶囊与变动高亮 */
+    fun dismissAiReorderFeedback() {
+        aiReorderFeedbackAutoClearJob?.cancel()
+        aiReorderFeedbackAutoClearJob = null
+        _aiReorderFeedback.value = null
+    }
+
+    /** 一键撤销最近一次 AI 重排（从列表顶部持久胶囊触发） */
+    fun undoLastAiReorder() {
+        val feedback = _aiReorderFeedback.value ?: return
+        dismissAiReorderFeedback()
+        viewModelScope.launch {
+            val latestSettings = settingsRepo.getCurrentSettings()
+            val restored = taskRepo.restoreAiReorderSnapshots(feedback.snapshots, latestSettings)
+            if (restored > 0) {
+                emitToast("已撤销本次 AI 重排")
+            }
+        }
+    }
+
     /**
-     * 一键 AI 智能重排序：自动拉开权重梯度并错峰分配新提醒时间，支持 1 键撤销全部还原
+     * 一键 AI 智能重排序：自动拉开权重梯度并错峰分配新提醒时间，支持随时取消、变动高亮与 1 键撤销全部还原
      */
     fun aiReorderTasks(targetTaskIds: List<Long>, scopeLabel: String) {
         if (_isAiReordering.value) return
@@ -1398,12 +1476,17 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
             .asSequence()
             .filter { it.task.status == TaskStatus.TODO }
             .associateBy { it.task.id }
-        val candidates = idOrder.mapNotNull { liveById[it] }.take(28)
+        val allLiveCandidates = idOrder.mapNotNull { liveById[it] }
+        val candidates = allLiveCandidates.take(28)
         if (candidates.isEmpty()) {
             emitToast("当前列表没有可重排的待办")
             return
         }
+        if (allLiveCandidates.size > 28) {
+            emitToast("当前共 ${allLiveCandidates.size} 条待办，正在优先重排前 28 条")
+        }
 
+        dismissAiReorderFeedback()
         aiReorderJob?.cancel()
         aiReorderJob = viewModelScope.launch {
             _isAiReordering.value = true
@@ -1538,20 +1621,28 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                     return@launch
                 }
 
-                val summarySuffix = parsed.summary.takeIf { it.isNotBlank() }?.let { " · $it" } ?: ""
-                _messages.tryEmit(
-                    ToastBannerMessage(
-                        text = "AI已重排 ${undoSnapshots.size} 条$summarySuffix",
-                        actionLabel = "撤销",
-                        onAction = {
-                            viewModelScope.launch {
-                                val latestSettings = settingsRepo.getCurrentSettings()
-                                taskRepo.restoreAiReorderSnapshots(undoSnapshots, latestSettings)
-                                emitToast("已撤销本次 AI 重排")
-                            }
-                        }
-                    )
+                val patchById = patches.associateBy { it.taskId }
+                val weightDeltas = LinkedHashMap<Long, Int>()
+                val timeChangedIds = LinkedHashSet<Long>()
+                for (snap in undoSnapshots) {
+                    val p = patchById[snap.taskId] ?: continue
+                    val delta = p.newWeight - snap.oldWeight
+                    if (delta != 0) weightDeltas[snap.taskId] = delta
+                    if (p.newRemindAtMillis != snap.oldRemindAtMillis) timeChangedIds.add(snap.taskId)
+                }
+
+                _aiReorderFeedback.value = AiReorderFeedbackUi(
+                    count = undoSnapshots.size,
+                    summary = parsed.summary,
+                    weightDeltas = weightDeltas,
+                    timeChangedIds = timeChangedIds,
+                    snapshots = undoSnapshots
                 )
+                aiReorderFeedbackAutoClearJob?.cancel()
+                aiReorderFeedbackAutoClearJob = viewModelScope.launch {
+                    delay(15_000L)
+                    _aiReorderFeedback.value = null
+                }
             } finally {
                 _isAiReordering.value = false
             }
@@ -1565,7 +1656,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
             val res = taskRepo.markTaskDone(taskId, tz, cur.customHolidays.toSet())
             clearTempFocusIfMatching(taskId)
             if (res.wasUpdated) {
-                emitDoneToast(res.taskTitle, res.nextRemindMillis, tz)
+                emitDoneToast(res, tz)
             }
         }
     }
@@ -1616,7 +1707,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    /** 批量标记多条选中的备忘为已完成（单协程串联 + 单次汇总提示，避免刷爆 Toast 队列） */
+    /** 批量标记多条选中的备忘为已完成（单协程串联 + 汇总提示，支持一键撤销） */
     fun markTasksDone(taskIds: Collection<Long>) {
         val unique = taskIds.distinct()
         if (unique.isEmpty()) return
@@ -1624,25 +1715,52 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
             val cur = settingsRepo.getCurrentSettings()
             val tz = cur.timezone
             val holidays = cur.customHolidays.toSet()
-            var doneCount = 0
+            val doneResults = mutableListOf<DoneResult>()
             for (id in unique) {
                 val res = taskRepo.markTaskDone(id, tz, holidays)
-                if (res.wasUpdated) doneCount++
+                if (res.wasUpdated) doneResults.add(res)
             }
             clearTempFocusIfMatchingAny(unique)
-            if (doneCount > 0) {
-                emitToast("已完成 $doneCount 条备忘")
+            if (doneResults.isNotEmpty()) {
+                _messages.tryEmit(
+                    ToastBannerMessage(
+                        text = "已完成 ${doneResults.size} 条备忘",
+                        actionLabel = "撤销",
+                        onAction = {
+                            viewModelScope.launch {
+                                var restored = 0
+                                for (r in doneResults) {
+                                    if (taskRepo.undoMarkTaskDone(r)) restored++
+                                }
+                                if (restored > 0) emitToast("已撤销完成 $restored 条备忘")
+                            }
+                        }
+                    )
+                )
             }
         }
     }
 
-    /** 批量删除多条选中的备忘并同步取消闹钟与专注状态 */
+    /** 批量删除多条选中的备忘并同步取消闹钟与专注状态（支持一键撤销恢复全部快照） */
     fun deleteTasks(taskIds: Collection<Long>) {
         if (taskIds.isEmpty()) return
         viewModelScope.launch {
-            val count = taskRepo.deleteTasks(taskIds)
+            val snapshots = taskRepo.deleteTasksReturningSnapshots(taskIds)
             clearTempFocusIfMatchingAny(taskIds)
-            emitToast("已删除 $count 条备忘")
+            if (snapshots.isNotEmpty()) {
+                _messages.tryEmit(
+                    ToastBannerMessage(
+                        text = "已删除 ${snapshots.size} 条备忘",
+                        actionLabel = "撤销",
+                        onAction = {
+                            viewModelScope.launch {
+                                taskRepo.restoreTaskSnapshots(snapshots)
+                                emitToast("已恢复 ${snapshots.size} 条备忘")
+                            }
+                        }
+                    )
+                )
+            }
         }
     }
 
@@ -1782,21 +1900,35 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun selectAiProfile(profileId: String) {
         viewModelScope.launch {
-            val chosen = settingsRepo.selectAiProfile(profileId)
+            settingsRepo.selectAiProfile(profileId)
             _apiPingResult.value = null
             _balanceStatusMessage.value = null
             _modelProbeMessage.value = null
             _showLowBalanceDialog.value = false
-            if (chosen != null) {
-                emitToast("已切换至：${chosen.name}")
-            }
         }
     }
 
     fun deleteAiProfile(profileId: String) {
         viewModelScope.launch {
-            settingsRepo.deleteAiProfile(profileId)
-            emitToast("已删除该 AI 配置方案")
+            val removed = settingsRepo.deleteAiProfile(profileId)
+            _apiPingResult.value = null
+            _balanceStatusMessage.value = null
+            _modelProbeMessage.value = null
+            _showLowBalanceDialog.value = false
+            if (removed != null) {
+                _messages.tryEmit(
+                    ToastBannerMessage(
+                        text = "已删除方案「${removed.name}」",
+                        actionLabel = "撤销",
+                        onAction = {
+                            viewModelScope.launch {
+                                settingsRepo.restoreAiProfile(removed)
+                                emitToast("已恢复方案「${removed.name}」")
+                            }
+                        }
+                    )
+                )
+            }
         }
     }
 
@@ -2137,13 +2269,32 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    private fun emitDoneToast(title: String, nextRemindMillis: Long?, tz: String) {
+    private fun emitDoneToast(doneResult: DoneResult, tz: String) {
+        val shortTitle = doneResult.taskTitle.take(16)
+        val suffix = if (doneResult.taskTitle.length > 16) "…" else ""
+        val nextRemindMillis = doneResult.nextRemindMillis
         val text = if (nextRemindMillis != null) {
-            "已完成「$title」· 下期 ${TimeUtils.formatFriendly(nextRemindMillis, tz)}"
+            "已完成「$shortTitle$suffix」· 下期 ${TimeUtils.formatFriendly(nextRemindMillis, tz)}"
         } else {
-            "已完成「$title」"
+            "已完成「$shortTitle$suffix」"
         }
-        emitToast(text)
+        if (doneResult.previousTask != null) {
+            _messages.tryEmit(
+                ToastBannerMessage(
+                    text = text,
+                    actionLabel = "撤销",
+                    onAction = {
+                        viewModelScope.launch {
+                            if (taskRepo.undoMarkTaskDone(doneResult)) {
+                                emitToast("已撤销完成")
+                            }
+                        }
+                    }
+                )
+            )
+        } else {
+            emitToast(text)
+        }
     }
 
     private fun emitToast(text: String) {

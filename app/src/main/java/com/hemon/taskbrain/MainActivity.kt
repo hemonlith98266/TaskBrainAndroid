@@ -18,6 +18,7 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -27,10 +28,13 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -64,6 +68,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.Lifecycle
@@ -421,6 +426,7 @@ class MainActivity : ComponentActivity() {
         val searchQuery by viewModel.searchQuery.collectAsState()
         val pickTimeTarget by viewModel.pickTimeTargetTask.collectAsState()
         val isAiReordering by viewModel.isAiReordering.collectAsState()
+        val aiReorderFeedback by viewModel.aiReorderFeedback.collectAsState()
 
         FocusScreen(
             allTasks = tasks,
@@ -435,6 +441,10 @@ class MainActivity : ComponentActivity() {
             pickTimeTarget = pickTimeTarget,
             isAiReordering = isAiReordering,
             onAiReorder = viewModel::aiReorderTasks,
+            onCancelAiReorder = viewModel::cancelAiReorder,
+            aiReorderFeedback = aiReorderFeedback,
+            onUndoAiReorder = viewModel::undoLastAiReorder,
+            onDismissAiReorderFeedback = viewModel::dismissAiReorderFeedback,
             onSelectTopSection = viewModel::selectTopSection,
             onSelectTab = viewModel::selectTab,
             onToggleSort = viewModel::toggleSortMode,
@@ -645,6 +655,7 @@ class MainActivity : ComponentActivity() {
         )
     }
 
+    @OptIn(ExperimentalLayoutApi::class)
     @Composable
     private fun MainOverlaysHost(
         viewModel: TaskBrainViewModel,
@@ -665,26 +676,28 @@ class MainActivity : ComponentActivity() {
 
         LaunchedEffect(Unit) {
             var activeSnackJob: Job? = null
-            var activeHasAction = false
             viewModel.messages.collect { banner ->
                 if (activeSnackJob?.isActive == true) {
-                    if (!activeHasAction) {
-                        snackbarHostState.currentSnackbarData?.dismiss()
-                        activeSnackJob?.cancelAndJoin()
-                    } else {
-                        // 保留带「撤销」动作的 Snackbar，等待用户点击或自然结束后再展示下一条
-                        activeSnackJob?.join()
-                    }
+                    snackbarHostState.currentSnackbarData?.dismiss()
+                    activeSnackJob?.cancelAndJoin()
                 }
-                activeHasAction = banner.actionLabel != null
+                val hasAction = banner.actionLabel != null
                 activeSnackJob = launch {
-                    val res = snackbarHostState.showSnackbar(
-                        message = banner.text,
-                        actionLabel = banner.actionLabel,
-                        duration = if (banner.actionLabel != null) SnackbarDuration.Long else SnackbarDuration.Short
-                    )
-                    if (res == SnackbarResult.ActionPerformed) {
-                        banner.onAction?.invoke()
+                    val timeoutJob = launch {
+                        delay(if (hasAction) 5_500L else 2_400L)
+                        snackbarHostState.currentSnackbarData?.dismiss()
+                    }
+                    try {
+                        val res = snackbarHostState.showSnackbar(
+                            message = banner.text,
+                            actionLabel = banner.actionLabel,
+                            duration = SnackbarDuration.Indefinite
+                        )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            banner.onAction?.invoke()
+                        }
+                    } finally {
+                        timeoutJob.cancel()
                     }
                 }
             }
@@ -755,14 +768,33 @@ class MainActivity : ComponentActivity() {
                 onCommitSelected = viewModel::commitBatchPreview
             )
 
+            val isImeVisible = WindowInsets.isImeVisible
+            val hasMinimizedBatchBanner = batchPreviewItems.isNotEmpty() && isBatchPreviewMinimized && currentRoute == AppRoute.Focus
+            val minimizedBannerBottomPad by animateDpAsState(
+                targetValue = if (isImeVisible) 76.dp else 132.dp,
+                animationSpec = tween(durationMillis = TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut),
+                label = "minimizedBatchBannerBottom"
+            )
+            val snackbarBottomPad by animateDpAsState(
+                targetValue = when {
+                    currentRoute != AppRoute.Focus -> 20.dp
+                    isImeVisible -> if (hasMinimizedBatchBanner) 136.dp else 76.dp
+                    hasMinimizedBatchBanner -> 192.dp
+                    else -> 132.dp
+                },
+                animationSpec = tween(durationMillis = TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut),
+                label = "snackbarBottomPad"
+            )
+
             // 误触收起后的常驻恢复悬浮横条（避开双层底栏与软键盘，无灰闪按压 + 扩充关闭热区）
-            if (batchPreviewItems.isNotEmpty() && isBatchPreviewMinimized && currentRoute == AppRoute.Focus) {
+            if (hasMinimizedBatchBanner) {
                 Surface(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
+                        .zIndex(40f)
                         .navigationBarsPadding()
                         .imePadding()
-                        .padding(bottom = 132.dp, start = 16.dp, end = 16.dp)
+                        .padding(bottom = minimizedBannerBottomPad, start = 16.dp, end = 16.dp)
                         .fillMaxWidth()
                         .bounceClick(onClick = viewModel::restoreBatchPreview),
                     shape = RoundedCornerShape(18.dp),
@@ -806,15 +838,16 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // 悬浮于双层底栏上方的双主题 Snackbar（随软键盘抬升，支持 5 秒撤销按钮）
+            // 悬浮于所有抽屉与底栏之上的双主题 Snackbar（zIndex 60f 绝不被 BottomSheet 遮罩盖住，自动避让软键盘与最小化横条）
             SnackbarHost(
                 hostState = snackbarHostState,
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
+                    .zIndex(60f)
                     .navigationBarsPadding()
                     .imePadding()
                     .padding(
-                        bottom = if (currentRoute == AppRoute.Focus) 132.dp else 20.dp,
+                        bottom = snackbarBottomPad,
                         start = 14.dp,
                         end = 14.dp
                     )

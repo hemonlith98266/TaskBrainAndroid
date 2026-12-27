@@ -448,7 +448,53 @@ object TimeUtils {
             date.toString() in holidayDates
     }
 
-    /** 判断指定时间戳是否落在夜间免打扰区间内（自动区分工作日与周末/节假日） */
+    private data class QuietInterval(val startMillis: Long, val endMillis: Long)
+
+    /**
+     * 将 {anchorDate - 1, anchorDate, anchorDate + 1} 三日免打扰规则展开为半开瞬间区间 [start, end)
+     * 并排序合并重叠/相邻区间，保证跨午夜、工作日/周末不对称、停用单日与夏令时切换下数学严格一致：
+     * isInQuietHours(t) ==> !isInQuietHours(nextQuietEndMillis(t))
+     */
+    private fun buildMergedQuietIntervals(
+        anchorDate: LocalDate,
+        zone: ZoneId,
+        config: QuietHoursConfig
+    ): List<QuietInterval> {
+        if (!config.enabled) return emptyList()
+        val raw = ArrayList<QuietInterval>(3)
+        for (offset in -1L..1L) {
+            val date = anchorDate.plusDays(offset)
+            val rest = isRestDay(date, config.holidayDates)
+            val startMin = (if (rest) config.weekendStartMinutes else config.weekdayStartMinutes).coerceIn(0, 23 * 60 + 59)
+            val endMin = (if (rest) config.weekendEndMinutes else config.weekdayEndMinutes).coerceIn(0, 23 * 60 + 59)
+            if (startMin == endMin) continue
+            val startTime = LocalTime.of(startMin / 60, startMin % 60)
+            val endTime = LocalTime.of(endMin / 60, endMin % 60)
+            val endDate = if (endMin > startMin) date else date.plusDays(1)
+            val startMs = ZonedDateTime.of(date, startTime, zone).toInstant().toEpochMilli()
+            val endMs = ZonedDateTime.of(endDate, endTime, zone).toInstant().toEpochMilli()
+            if (endMs > startMs) {
+                raw.add(QuietInterval(startMs, endMs))
+            }
+        }
+        if (raw.isEmpty()) return emptyList()
+        raw.sortBy { it.startMillis }
+        val merged = ArrayList<QuietInterval>(raw.size)
+        var cur = raw[0]
+        for (i in 1 until raw.size) {
+            val nxt = raw[i]
+            if (nxt.startMillis <= cur.endMillis) {
+                cur = QuietInterval(cur.startMillis, maxOf(cur.endMillis, nxt.endMillis))
+            } else {
+                merged.add(cur)
+                cur = nxt
+            }
+        }
+        merged.add(cur)
+        return merged
+    }
+
+    /** 判断指定时间戳是否落在夜间免打扰区间内（统一区间合并，自动区分工作日与周末/节假日） */
     fun isInQuietHours(
         millis: Long,
         zoneIdStr: String,
@@ -456,65 +502,24 @@ object TimeUtils {
     ): Boolean {
         if (!config.enabled) return false
         val zone = safeZoneId(zoneIdStr)
-        val zdt = Instant.ofEpochMilli(millis).atZone(zone)
-        val today = zdt.toLocalDate()
-        val time = zdt.toLocalTime()
-
-        val todayRest = isRestDay(today, config.holidayDates)
-        val todayStartMin = (if (todayRest) config.weekendStartMinutes else config.weekdayStartMinutes).coerceIn(0, 23 * 60 + 59)
-        val todayEndMin = (if (todayRest) config.weekendEndMinutes else config.weekdayEndMinutes).coerceIn(0, 23 * 60 + 59)
-        if (todayStartMin == todayEndMin) return false
-
-        val todayStart = LocalTime.of(todayStartMin / 60, todayStartMin % 60)
-        val todayEnd = LocalTime.of(todayEndMin / 60, todayEndMin % 60)
-
-        // 1) 同日区间（如 00:00 – 10:00）
-        if (!todayStart.isAfter(todayEnd)) {
-            if (!time.isBefore(todayStart) && time.isBefore(todayEnd)) return true
-        } else {
-            // 2) 跨午夜区间的晚间段（如 >= 23:00）
-            if (!time.isBefore(todayStart)) return true
-            // 3) 跨午夜区间的清晨段（< 今天对应的结束时间）
-            if (time.isBefore(todayEnd)) return true
-        }
-
-        // 4) 兼容前一天跨午夜进入今天清晨（如周五 23:00 开始 -> 周六清晨；若今天是午间同日窗如 13:00–15:00，清晨止于昨天的结束时刻 yEnd）
-        val yesterday = today.minusDays(1)
-        val yRest = isRestDay(yesterday, config.holidayDates)
-        val yStartMin = (if (yRest) config.weekendStartMinutes else config.weekdayStartMinutes).coerceIn(0, 23 * 60 + 59)
-        val yEndMin = (if (yRest) config.weekendEndMinutes else config.weekdayEndMinutes).coerceIn(0, 23 * 60 + 59)
-        if (yStartMin > yEndMin) {
-            val yEnd = LocalTime.of(yEndMin / 60, yEndMin % 60)
-            val spilloverEnd = if (todayStartMin == 0 || todayStartMin > todayEndMin) todayEnd else yEnd
-            if (time.isBefore(spilloverEnd)) return true
-        }
-        return false
+        val anchorDate = Instant.ofEpochMilli(millis).atZone(zone).toLocalDate()
+        val intervals = buildMergedQuietIntervals(anchorDate, zone, config)
+        return intervals.any { millis >= it.startMillis && millis < it.endMillis }
     }
 
-    /** 计算下一次夜间免打扰结束的精确时间戳（按唤醒当天的工作日/周末节假日规则决定几点恢复） */
+    /** 计算当前或下一次免打扰窗口的精确结束时间戳（保证结束瞬间严格落在活跃时段内） */
     fun nextQuietEndMillis(
         nowMillis: Long,
         zoneIdStr: String,
         config: QuietHoursConfig
     ): Long {
+        if (!config.enabled) return nowMillis
         val zone = safeZoneId(zoneIdStr)
-        val zdt = Instant.ofEpochMilli(nowMillis).atZone(zone)
-        val today = zdt.toLocalDate()
-        val time = zdt.toLocalTime()
-
-        val todayRest = isRestDay(today, config.holidayDates)
-        val todayEndMin = (if (todayRest) config.weekendEndMinutes else config.weekdayEndMinutes).coerceIn(0, 23 * 60 + 59)
-        val todayEnd = LocalTime.of(todayEndMin / 60, todayEndMin % 60)
-
-        return if (time.isBefore(todayEnd)) {
-            ZonedDateTime.of(today, todayEnd, zone).toInstant().toEpochMilli()
-        } else {
-            val tomorrow = today.plusDays(1)
-            val tomorrowRest = isRestDay(tomorrow, config.holidayDates)
-            val tomorrowEndMin = (if (tomorrowRest) config.weekendEndMinutes else config.weekdayEndMinutes).coerceIn(0, 23 * 60 + 59)
-            val tomorrowEnd = LocalTime.of(tomorrowEndMin / 60, tomorrowEndMin % 60)
-            ZonedDateTime.of(tomorrow, tomorrowEnd, zone).toInstant().toEpochMilli()
-        }
+        val anchorDate = Instant.ofEpochMilli(nowMillis).atZone(zone).toLocalDate()
+        val intervals = buildMergedQuietIntervals(anchorDate, zone, config)
+        return intervals.firstOrNull { nowMillis >= it.startMillis && nowMillis < it.endMillis }?.endMillis
+            ?: intervals.firstOrNull { it.endMillis > nowMillis }?.endMillis
+            ?: nowMillis
     }
 
     /**

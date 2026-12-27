@@ -165,10 +165,11 @@ object AiPromptBuilder {
     ): String = buildString {
         val resolvedTimezone = TimeUtils.safeZoneId(timezone).id
         appendLine("当前时间：$nowFormatted ($resolvedTimezone)")
-        appendLine("待办列表：")
+        appendLine("待办列表（硬截止 due 在今晚或置顶项 pinned=true 不可推迟到明早）：")
         todos.take(25).forEach { t ->
+            val dueText = t.dueAtMillis?.let { TimeUtils.formatDateTime(it, resolvedTimezone) } ?: "无"
             appendLine(
-                "- id=${t.id} | weight=${t.weight} | remind=${TimeUtils.formatDateTime(t.remindAtMillis, resolvedTimezone)} | title=${t.title} | next=${t.nextAction}"
+                "- id=${t.id} | weight=${t.weight} | pinned=${t.isPinned} | remind=${TimeUtils.formatDateTime(t.remindAtMillis, resolvedTimezone)} | due=$dueText | title=${t.title} | next=${t.nextAction}"
             )
         }
     }

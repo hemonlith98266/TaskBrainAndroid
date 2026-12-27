@@ -64,12 +64,13 @@ data class BackupSubStepItem(
     val sortOrder: Int = 0
 )
 
-/** 幂等完成返回结果 */
+/** 幂等完成返回结果（携带原任务快照供 1-Tap 无损撤销） */
 data class DoneResult(
     val wasUpdated: Boolean,
     val taskTitle: String = "",
     val nextTaskId: Long? = null,
-    val nextRemindMillis: Long? = null
+    val nextRemindMillis: Long? = null,
+    val previousTask: TaskEntity? = null
 )
 
 /** 恢复完成返回结果 */
@@ -536,10 +537,15 @@ class TaskRepository(
                     wasUpdated = true,
                     taskTitle = existing.title,
                     nextTaskId = nextId,
-                    nextRemindMillis = nextAt
+                    nextRemindMillis = nextAt,
+                    previousTask = existing
                 )
             } else {
-                result = DoneResult(wasUpdated = true, taskTitle = existing.title)
+                result = DoneResult(
+                    wasUpdated = true,
+                    taskTitle = existing.title,
+                    previousTask = existing
+                )
             }
         }
 
@@ -549,6 +555,36 @@ class TaskRepository(
             scheduler.scheduleTask(result.nextTaskId!!, result.nextRemindMillis!!)
         }
         return result
+    }
+
+    /** 一键无损撤销「标记完成」：恢复原任务状态与原提醒时间，若曾自动生成未改动的下期周期任务则同步清理 */
+    suspend fun undoMarkTaskDone(doneResult: DoneResult): Boolean {
+        val prev = doneResult.previousTask ?: return false
+        var restored = false
+        var cancelledNextId: Long? = null
+        database.withTransaction {
+            val current = dao.getTaskById(prev.id) ?: return@withTransaction
+            if (current.status != TaskStatus.DONE) return@withTransaction
+            val nextId = doneResult.nextTaskId
+            if (nextId != null) {
+                val child = dao.getTaskById(nextId)
+                if (child != null && child.status == TaskStatus.TODO && child.updatedAtMillis == child.createdAtMillis) {
+                    dao.deleteTaskById(child.id)
+                    cancelledNextId = child.id
+                }
+            }
+            dao.updateTask(prev.copy(updatedAtMillis = System.currentTimeMillis()))
+            restored = true
+        }
+        cancelledNextId?.let {
+            scheduler.cancelTask(it)
+            notificationHelper.cancelNotification(it)
+        }
+        if (restored && prev.status == TaskStatus.TODO) {
+            val safeTarget = prev.remindAtMillis.coerceAtLeast(System.currentTimeMillis() + 15_000L)
+            scheduler.scheduleTask(prev.id, safeTarget)
+        }
+        return restored
     }
 
     /**
@@ -673,17 +709,51 @@ class TaskRepository(
     }
 
     /** 批量删除多条任务并同步取消对应闹钟与通知 */
-    suspend fun deleteTasks(taskIds: Collection<Long>): Int {
+    suspend fun deleteTasks(taskIds: Collection<Long>): Int =
+        deleteTasksReturningSnapshots(taskIds).size
+
+    /** 批量删除多条任务并返回完整快照列表，供 1-Tap 撤销还原 */
+    suspend fun deleteTasksReturningSnapshots(taskIds: Collection<Long>): List<TaskWithSubSteps> {
         val unique = taskIds.distinct()
-        if (unique.isEmpty()) return 0
+        if (unique.isEmpty()) return emptyList()
+        val snapshots = mutableListOf<TaskWithSubSteps>()
         database.withTransaction {
-            unique.forEach { id -> dao.deleteTaskById(id) }
+            unique.forEach { id ->
+                dao.getTaskWithSubStepsById(id)?.let { snapshots.add(it) }
+                dao.deleteTaskById(id)
+            }
         }
         unique.forEach { id ->
             scheduler.cancelTask(id)
             notificationHelper.cancelNotification(id)
         }
-        return unique.size
+        return snapshots
+    }
+
+    /** 从批量删除快照完整还原任务、子步骤与闹钟 */
+    suspend fun restoreTaskSnapshots(snapshots: List<TaskWithSubSteps>) {
+        if (snapshots.isEmpty()) return
+        database.withTransaction {
+            snapshots.forEach { snap ->
+                dao.insertTask(snap.task)
+                if (snap.subSteps.isNotEmpty()) {
+                    dao.insertSubSteps(snap.subSteps)
+                }
+            }
+        }
+        val now = System.currentTimeMillis()
+        var overdueIdx = 0
+        snapshots.forEach { snap ->
+            if (snap.task.status == TaskStatus.TODO) {
+                val target = if (snap.task.remindAtMillis > now + 10_000L) {
+                    snap.task.remindAtMillis
+                } else {
+                    overdueIdx += 1
+                    now + 10_000L + overdueIdx * 2_000L
+                }
+                scheduler.scheduleTask(snap.task.id, target)
+            }
+        }
     }
 
     /** 将所有「已完成」任务一键精简归档至档案库 */
@@ -794,17 +864,23 @@ class TaskRepository(
     }
 
     /**
-     * 傻瓜救场「一键视觉清场」：批量把指定低优任务顺延至明早 9:30，返回 (taskId -> 原提醒时间) 供 5 秒撤销
+     * 傻瓜救场「一键视觉清场」：仅顺延「本应早于明早 9:30、未置顶且不会撞穿今晚硬截止」的低优任务，
+     * 杜绝把下周/下月任务误提前到明天，返回 (taskId -> 原提醒时间) 供 5 秒撤销
      */
     suspend fun deferTasksToNextMorning(taskIds: List<Long>, timezone: String): List<Pair<Long, Long>> {
         if (taskIds.isEmpty()) return emptyList()
         val nextMorning = TimeUtils.computeNextMorning930(timezone)
+        val safeDueCutoff = nextMorning + 2 * 3_600_000L
         val snapshots = mutableListOf<Pair<Long, Long>>()
         database.withTransaction {
             val now = System.currentTimeMillis()
             for (id in taskIds) {
                 val t = dao.getTaskById(id) ?: continue
                 if (t.status != TaskStatus.TODO) continue
+                // 安全边界：绝不提前远期任务，绝不顺延置顶项或今晚硬截止项
+                if (t.isPinned || t.remindAtMillis >= nextMorning) continue
+                val due = t.dueAtMillis
+                if (due != null && due <= safeDueCutoff) continue
                 snapshots.add(t.id to t.remindAtMillis)
                 dao.updateTask(
                     t.copy(
@@ -892,46 +968,71 @@ class TaskRepository(
     }
 
     /**
-     * 0ms 本地确定性打分器：瞬间选出「救火项（Firefight）」与「热身项（Warmup）」二选一及可推迟列表
+     * 0ms 本地确定性打分器：瞬间选出「救火项（Firefight）」与「热身项（Warmup）」二选一及安全可推迟列表
+     * - 救火项复用 TaskWeightEngine 平滑紧迫度 + 置顶/近死线加成，避免陈年低优杂事压过 1 小时后硬截止
+     * - 热身项优先从今/逾期近期窗口内挑选易启动任务
+     * - 可推迟列表严格限定：非保留、权重<90、非置顶、原提醒早于明早 9:30、且不撞穿硬截止
      */
     fun computeLocalRescuePlan(
         allTasks: List<TaskWithSubSteps>,
+        timezone: String = TimeUtils.DEFAULT_TIMEZONE,
         nowMillis: Long = System.currentTimeMillis()
     ): LocalRescuePlan {
         val todos = allTasks.filter { it.task.status == TaskStatus.TODO }
         if (todos.isEmpty()) return LocalRescuePlan(null, null, emptyList())
 
-        // 卡 A：救火项（逾期优先 + 权重高 + 截止近）
+        val nextMorning = TimeUtils.computeNextMorning930(timezone, nowMillis)
+        val safeDueCutoff = nextMorning + 2 * 3_600_000L
+
+        // 卡 A：救火项（融合双轴实时评分 + 硬截止平滑紧迫度 + 置顶）
         val firefight = todos.maxByOrNull { item ->
             val t = item.task
-            var score = t.weight * 10L
+            val dynamicEval = TaskWeightEngine.evaluateTask(item, nowMillis, timezone)
+            var score = maxOf(t.weight, dynamicEval) * 10L + dynamicEval * 4L
             if (t.remindAtMillis < nowMillis) {
-                val overdueHours = ((nowMillis - t.remindAtMillis) / 3_600_000L).coerceAtMost(72)
-                score += 1000L + overdueHours * 25L
+                val overdueHours = ((nowMillis - t.remindAtMillis) / 3_600_000L).coerceAtMost(24)
+                score += 140L + overdueHours * 6L
             }
-            if (t.dueAtMillis != null && t.dueAtMillis < nowMillis + 24 * 3_600_000L) {
-                score += 600L
+            val due = t.dueAtMillis
+            if (due != null) {
+                val hoursToDue = (due - nowMillis) / 3_600_000L
+                score += when {
+                    hoursToDue <= 0L -> 380L
+                    hoursToDue <= 6L -> 300L
+                    hoursToDue <= 24L -> 180L
+                    hoursToDue <= 48L -> 70L
+                    else -> 0L
+                }
             }
-            if (t.isPinned) score += 300L
+            if (t.isPinned) score += 120L
             score
         }
 
-        // 卡 B：热身项（排除救火项，子步骤少/标题短/轻量易启动）
-        val warmup = todos
+        // 卡 B：热身项（排除救火项，优先今日/近期窗口内子步骤少、标题短、易启动的事项）
+        val warmupPool = todos
             .filter { it.task.id != firefight?.task?.id }
-            .maxByOrNull { item ->
-                val t = item.task
-                val undoneSteps = item.subSteps.count { !it.isDone }
-                var ease = 500L
-                ease -= undoneSteps * 80L
-                ease -= (t.title.length + t.nextAction.length).coerceAtMost(80) * 3L
-                if (t.weight in 60..88) ease += 120L
-                ease
-            }
+            .let { rest -> rest.filter { it.task.remindAtMillis < nextMorning }.ifEmpty { rest } }
+        val warmup = warmupPool.maxByOrNull { item ->
+            val t = item.task
+            val undoneSteps = item.subSteps.count { !it.isDone }
+            var ease = 500L
+            ease -= undoneSteps * 80L
+            ease -= (t.title.length + t.nextAction.length).coerceAtMost(80) * 3L
+            if (t.weight in 50..88) ease += 120L
+            if (t.remindAtMillis < nowMillis) ease += 40L
+            ease
+        }
 
         val keepIds = setOfNotNull(firefight?.task?.id, warmup?.task?.id)
         val deferrableIds = todos
-            .filter { it.task.id !in keepIds && it.task.weight < 90 }
+            .filter { item ->
+                val t = item.task
+                t.id !in keepIds &&
+                    t.weight < 90 &&
+                    !t.isPinned &&
+                    t.remindAtMillis < nextMorning &&
+                    (t.dueAtMillis == null || t.dueAtMillis > safeDueCutoff)
+            }
             .map { it.task.id }
 
         return LocalRescuePlan(firefight, warmup, deferrableIds)
@@ -1022,52 +1123,170 @@ class TaskRepository(
 
     /**
      * 两段长按拖拽排序后的自动重算（遵循 B 规则：显式时间绝不覆盖）：
+     * - 同组局部权重重平衡：当上下邻居同分或仅差 1 分时，在事务内微调相邻权重簇，彻底消除拖完弹回
+     * - 弹性时间安全中点：仅在双邻居均为未来且单调递增时插值，严格避开免打扰与硬截止，杜绝 1 分钟后误响
      * - 返回 true 表示任务含显式时间或硬截止，仅重算权重分
-     * - 返回 false 表示为 AI/弹性排期任务，同时重算权重分与建议提醒时间并同步闹钟
      */
     suspend fun reorderTaskWithAutoRecalc(
         taskId: Long,
         aboveTask: TaskEntity?,
-        belowTask: TaskEntity?
+        belowTask: TaskEntity?,
+        timezone: String = TimeUtils.DEFAULT_TIMEZONE,
+        quietConfig: QuietHoursConfig = QuietHoursConfig(enabled = false)
     ): Boolean {
-        val existing = dao.getTaskById(taskId) ?: return true
-        val newWeight = when {
-            aboveTask != null && belowTask != null -> {
-                val mid = (aboveTask.weight + belowTask.weight) / 2
-                if (mid == belowTask.weight && aboveTask.weight > belowTask.weight) {
-                    (belowTask.weight + 1).coerceAtMost(aboveTask.weight)
-                } else mid
-            }
-            aboveTask == null && belowTask != null -> (belowTask.weight + 5).coerceAtMost(100)
-            aboveTask != null && belowTask == null -> (aboveTask.weight - 5).coerceAtLeast(0)
-            else -> existing.weight
-        }.coerceIn(0, 100)
+        val now = System.currentTimeMillis()
+        var preserveExplicitTime = true
+        var finalRemindToSchedule: Long? = null
 
-        val preserveExplicitTime = existing.isExplicitTime || existing.dueAtMillis != null
-        val newRemindMillis = if (preserveExplicitTime) {
-            existing.remindAtMillis
-        } else {
-            val now = System.currentTimeMillis()
-            val candidate = when {
-                aboveTask != null && belowTask != null -> (aboveTask.remindAtMillis + belowTask.remindAtMillis) / 2L
-                aboveTask == null && belowTask != null -> (belowTask.remindAtMillis - 15 * 60_000L).coerceAtLeast(now + 5 * 60_000L)
-                aboveTask != null && belowTask == null -> aboveTask.remindAtMillis + 30 * 60_000L
-                else -> existing.remindAtMillis
+        database.withTransaction {
+            val existing = dao.getTaskById(taskId) ?: return@withTransaction
+            preserveExplicitTime = existing.isExplicitTime || existing.dueAtMillis != null
+
+            // 仅与同置顶组邻居比对权重，避免跨 isPinned 边界平均导致掉位
+            val sameGroupAbove = aboveTask?.takeIf { it.isPinned == existing.isPinned && it.id != existing.id }
+            val sameGroupBelow = belowTask?.takeIf { it.isPinned == existing.isPinned && it.id != existing.id }
+
+            var newWeight = when {
+                sameGroupAbove != null && sameGroupBelow != null -> {
+                    val hi = maxOf(sameGroupAbove.weight, sameGroupBelow.weight)
+                    val lo = minOf(sameGroupAbove.weight, sameGroupBelow.weight)
+                    if (hi - lo >= 2) (hi + lo) / 2 else lo
+                }
+                sameGroupAbove == null && sameGroupBelow != null -> (sameGroupBelow.weight + 4).coerceAtMost(100)
+                sameGroupAbove != null && sameGroupBelow == null -> (sameGroupAbove.weight - 4).coerceAtLeast(1)
+                else -> existing.weight
+            }.coerceIn(1, 100)
+
+            // 检测同分/差 1 分碰撞，若碰撞则在事务内对同组 TODO 做最小幅度局部重平衡
+            val needRebalance = when {
+                sameGroupAbove != null && sameGroupBelow != null ->
+                    sameGroupAbove.weight - sameGroupBelow.weight <= 1
+                sameGroupAbove == null && sameGroupBelow != null ->
+                    newWeight <= sameGroupBelow.weight
+                sameGroupAbove != null && sameGroupBelow == null ->
+                    newWeight >= sameGroupAbove.weight
+                else -> false
             }
-            candidate.coerceAtLeast(now + 60_000L)
+
+            if (needRebalance) {
+                val peers = dao.getAllTasksWithSubSteps()
+                    .asSequence()
+                    .map { it.task }
+                    .filter { it.status == TaskStatus.TODO && it.isPinned == existing.isPinned && it.id != existing.id }
+                    .sortedWith(compareByDescending<TaskEntity> { it.weight }.thenBy { it.remindAtMillis })
+                    .toMutableList()
+
+                val insertIdx = when {
+                    sameGroupAbove != null -> {
+                        val idx = peers.indexOfFirst { it.id == sameGroupAbove.id }
+                        if (idx >= 0) idx + 1 else 0
+                    }
+                    sameGroupBelow != null -> {
+                        val idx = peers.indexOfFirst { it.id == sameGroupBelow.id }
+                        if (idx >= 0) idx else peers.size
+                    }
+                    else -> 0
+                }.coerceIn(0, peers.size)
+
+                // 以目标槽位为中心构造严格递减权重序列：优先微抬上方、微降下方，仅写回真正改动的条目
+                val total = peers.size + 1
+                val weights = IntArray(total)
+                for (i in 0 until insertIdx) weights[i] = peers[i].weight.coerceIn(1, 100)
+                val seedW = when {
+                    insertIdx > 0 && insertIdx < peers.size ->
+                        ((peers[insertIdx - 1].weight + peers[insertIdx].weight) / 2).coerceIn(1, 100)
+                    insertIdx == 0 && peers.isNotEmpty() -> (peers[0].weight + 2).coerceAtMost(100)
+                    insertIdx > 0 -> (peers[insertIdx - 1].weight - 2).coerceAtLeast(1)
+                    else -> existing.weight.coerceIn(1, 100)
+                }
+                weights[insertIdx] = seedW
+                for (i in insertIdx until peers.size) weights[i + 1] = peers[i].weight.coerceIn(1, 100)
+
+                // 向上确保严格大于：weights[i] >= weights[i+1] + 1
+                for (i in insertIdx - 1 downTo 0) {
+                    if (weights[i] <= weights[i + 1]) {
+                        weights[i] = (weights[i + 1] + 1).coerceAtMost(100)
+                    }
+                }
+                // 向下确保严格小于：weights[i] <= weights[i-1] - 1
+                for (i in 1 until total) {
+                    if (weights[i] >= weights[i - 1]) {
+                        weights[i] = (weights[i - 1] - 1).coerceAtLeast(1)
+                    }
+                }
+                // 若底部触顶 1，反向从底部向上抬升确保插入项仍严保区分度
+                for (i in total - 2 downTo 0) {
+                    if (weights[i] <= weights[i + 1]) {
+                        weights[i] = (weights[i + 1] + 1).coerceAtMost(100)
+                    }
+                }
+
+                newWeight = weights[insertIdx]
+                for (i in 0 until insertIdx) {
+                    val p = peers[i]
+                    if (p.weight != weights[i]) {
+                        dao.updateTask(p.copy(weight = weights[i], updatedAtMillis = now))
+                    }
+                }
+                for (i in insertIdx until peers.size) {
+                    val p = peers[i]
+                    val targetPeerW = weights[i + 1]
+                    if (p.weight != targetPeerW) {
+                        dao.updateTask(p.copy(weight = targetPeerW, updatedAtMillis = now))
+                    }
+                }
+            }
+
+            val minSafeFuture = now + 10 * 60_000L
+            val newRemindMillis = if (preserveExplicitTime) {
+                existing.remindAtMillis
+            } else {
+                val aboveFuture = sameGroupAbove?.remindAtMillis?.takeIf { it > now }
+                val belowFuture = sameGroupBelow?.remindAtMillis?.takeIf { it > now }
+                var candidate = when {
+                    aboveFuture != null && belowFuture != null && aboveFuture < belowFuture ->
+                        (aboveFuture + belowFuture) / 2L
+                    sameGroupAbove == null && belowFuture != null ->
+                        (belowFuture - 20 * 60_000L).coerceAtLeast(minSafeFuture)
+                    sameGroupBelow == null && aboveFuture != null ->
+                        aboveFuture + 30 * 60_000L
+                    existing.remindAtMillis >= minSafeFuture ->
+                        existing.remindAtMillis
+                    aboveFuture != null ->
+                        aboveFuture + 20 * 60_000L
+                    belowFuture != null ->
+                        (belowFuture - 20 * 60_000L).coerceAtLeast(minSafeFuture)
+                    else -> existing.remindAtMillis
+                }
+                if (candidate != existing.remindAtMillis) {
+                    if (candidate < minSafeFuture) candidate = minSafeFuture
+                    if (quietConfig.enabled && TimeUtils.isInQuietHours(candidate, timezone, quietConfig)) {
+                        candidate = TimeUtils.nextQuietEndMillis(candidate, timezone, quietConfig)
+                    }
+                    val due = existing.dueAtMillis
+                    if (due != null && due > minSafeFuture && candidate >= due) {
+                        candidate = (due - 30 * 60_000L).coerceAtLeast(minSafeFuture)
+                    }
+                }
+                candidate
+            }
+
+            val remindChanged = !preserveExplicitTime && newRemindMillis != existing.remindAtMillis
+            val updated = existing.copy(
+                weight = newWeight,
+                remindAtMillis = newRemindMillis,
+                nagCount = if (remindChanged) 0 else existing.nagCount,
+                updatedAtMillis = now
+            )
+            dao.updateTask(updated)
+            if (remindChanged && updated.status == TaskStatus.TODO) {
+                finalRemindToSchedule = newRemindMillis
+            }
         }
 
-        val remindChanged = !preserveExplicitTime && newRemindMillis != existing.remindAtMillis
-        val updated = existing.copy(
-            weight = newWeight,
-            remindAtMillis = newRemindMillis,
-            nagCount = if (remindChanged) 0 else existing.nagCount,
-            updatedAtMillis = System.currentTimeMillis()
-        )
-        dao.updateTask(updated)
-        if (remindChanged && updated.status == TaskStatus.TODO) {
+        finalRemindToSchedule?.let { target ->
             notificationHelper.cancelNotification(taskId)
-            scheduler.scheduleTask(taskId, newRemindMillis)
+            scheduler.scheduleTask(taskId, target)
         }
         return preserveExplicitTime
     }

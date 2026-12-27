@@ -53,12 +53,12 @@ import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.Tune
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -94,6 +94,7 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -122,6 +123,7 @@ import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
 import com.hemon.taskbrain.ui.components.ObsidianInWindowBottomSheet
 import com.hemon.taskbrain.ui.components.ObsidianTextField
 import com.hemon.taskbrain.ui.components.TaskBrainMotion
+import com.hemon.taskbrain.ui.components.TopViewSegmentedSwitcher
 import com.hemon.taskbrain.ui.components.bounceClick
 import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
 import com.hemon.taskbrain.ui.components.rememberReduceMotion
@@ -218,8 +220,8 @@ fun SettingsScreen(
     var isCreatingNewProfile by remember { mutableStateOf(false) }
     var showAdvancedAiOptions by remember { mutableStateOf(false) }
 
-    // 每次重新打开 AI 抽屉或切换已保存方案时，以已落盘配置为准同步草稿
-    LaunchedEffect(showAiConfigDrawer, settings.activeAiProfileId) {
+    // 每次重新打开 AI 抽屉、切换或删除已保存方案时，以已落盘配置为准同步草稿
+    LaunchedEffect(showAiConfigDrawer, settings.activeAiProfileId, settings.savedAiProfiles.size) {
         if (!showAiConfigDrawer) {
             onClearDraftFetchedModels()
         } else if (!isCreatingNewProfile) {
@@ -2020,6 +2022,31 @@ fun SettingsScreen(
             }
             var modelMenuExpanded by remember { mutableStateOf(false) }
 
+            val providerPresets = AiProviderPreset.entries
+            val providerLabels = remember { providerPresets.map { compactPresetLabel(it) } }
+            val selectedPresetIndex = remember(draftProviderId) {
+                providerPresets.indexOfFirst { it.id == draftProviderId }.coerceAtLeast(0)
+            }
+            val duplicateProfileNames = remember(settings.savedAiProfiles) {
+                settings.savedAiProfiles.groupingBy { it.name }.eachCount().filterValues { it > 1 }.keys
+            }
+            val hasUnsavedChanges = remember(
+                isCreatingNewProfile,
+                activeProfile,
+                draftProviderId,
+                baseUrl,
+                model,
+                apiKey,
+                profileNameInput
+            ) {
+                isCreatingNewProfile || activeProfile == null ||
+                    draftProviderId != activeProfile.providerId ||
+                    baseUrl.trim() != activeProfile.baseUrl.trim() ||
+                    model.trim() != activeProfile.model.trim() ||
+                    apiKey.trim() != activeProfile.apiKey.trim() ||
+                    (profileNameInput.trim().isNotEmpty() && profileNameInput.trim() != activeProfile.name.trim())
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2028,7 +2055,7 @@ fun SettingsScreen(
                     .padding(horizontal = 18.dp, vertical = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                // 极简顶栏：标题 + 按需「+ 新建」+ 关闭
+                // 极简顶栏：标题 + 新建/取消新建切换 + 关闭
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -2044,7 +2071,31 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        if (!isCreatingNewProfile && settings.savedAiProfiles.isNotEmpty()) {
+                        if (isCreatingNewProfile) {
+                            Surface(
+                                modifier = Modifier.bounceClick {
+                                    isCreatingNewProfile = false
+                                    onClearDraftFetchedModels()
+                                    draftProviderId = settings.providerId
+                                    baseUrl = settings.baseUrl
+                                    model = settings.model
+                                    apiKey = settings.apiKey
+                                    profileNameInput = activeProfile?.name.orEmpty()
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                color = tokens.surfaceSubtle,
+                                border = BorderStroke(0.65.dp, tokens.rimBorderStrong),
+                                tonalElevation = 0.dp
+                            ) {
+                                Text(
+                                    text = "取消新建",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.textSecondary,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        } else if (settings.savedAiProfiles.isNotEmpty()) {
                             Surface(
                                 modifier = Modifier.bounceClick {
                                     isCreatingNewProfile = true
@@ -2086,85 +2137,119 @@ fun SettingsScreen(
                     }
                 }
 
-                // 仅存在 >= 2 套已保存方案时才展示顶部方案快切条，避免单方案重复显示
-                if (settings.savedAiProfiles.size >= 2) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                // 已保存方案快切与直删条：只要存在 >=1 套方案即清晰可见，胶囊内置 × 直删 + 底部 5.5s 撤销兜底
+                if (settings.savedAiProfiles.isNotEmpty()) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        contentPadding = PaddingValues(horizontal = 1.dp)
+                    ) {
                         items(settings.savedAiProfiles, key = { it.id }) { profile ->
                             val selected = !isCreatingNewProfile && profile.id == settings.activeAiProfileId
+                            val pillBg by animateColorAsState(
+                                targetValue = if (selected) {
+                                    tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.22f else 0.13f)
+                                } else tokens.surfaceSubtle,
+                                animationSpec = tween(TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut),
+                                label = "aiProfileBg_${profile.id}"
+                            )
+                            val pillBorder by animateColorAsState(
+                                targetValue = if (selected) tokens.accentBlue else tokens.rimBorder,
+                                animationSpec = tween(TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut),
+                                label = "aiProfileBorder_${profile.id}"
+                            )
+                            val displayLabel = remember(profile.name, profile.apiKey, duplicateProfileNames) {
+                                if (profile.name in duplicateProfileNames && profile.apiKey.length >= 4) {
+                                    "${profile.name} · ${profile.apiKey.takeLast(4)}"
+                                } else profile.name
+                            }
                             Surface(
-                                modifier = Modifier.bounceClick {
-                                    isCreatingNewProfile = false
-                                    onSelectAiProfile(profile.id)
-                                },
                                 shape = RoundedCornerShape(999.dp),
-                                color = if (selected) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.24f else 0.14f) else tokens.surfaceSubtle,
-                                border = BorderStroke(0.8.dp, if (selected) tokens.accentBlue else tokens.rimBorder),
+                                color = pillBg,
+                                border = BorderStroke(if (selected) 0.9.dp else 0.65.dp, pillBorder),
                                 tonalElevation = 0.dp
                             ) {
-                                Text(
-                                    text = profile.name,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) tokens.accentBlue else tokens.textPrimary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(999.dp))
+                                            .bounceClick {
+                                                isCreatingNewProfile = false
+                                                if (profile.id != settings.activeAiProfileId) {
+                                                    onSelectAiProfile(profile.id)
+                                                }
+                                            }
+                                            .padding(vertical = 3.dp, horizontal = 2.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                    ) {
+                                        if (selected) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(tokens.accentBlue)
+                                            )
+                                        }
+                                        Text(
+                                            text = displayLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (selected) tokens.accentBlue else tokens.textPrimary,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Box(
+                                        modifier = Modifier
+                                            .size(22.dp)
+                                            .clip(CircleShape)
+                                            .bounceClick {
+                                                if (profile.id == settings.activeAiProfileId) {
+                                                    isCreatingNewProfile = false
+                                                }
+                                                onDeleteAiProfile(profile.id)
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Close,
+                                            contentDescription = "删除方案 ${profile.name}",
+                                            tint = if (selected) tokens.accentBlue.copy(alpha = 0.85f) else tokens.textMuted,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
 
-                // 服务商一行 4 选 1 紧凑分段（零手风琴、零冗余副文案）
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    AiProviderPreset.entries.forEach { preset ->
-                        val selected = draftProviderId == preset.id
-                        Surface(
-                            modifier = Modifier
-                                .weight(1f)
-                                .bounceClick {
-                                    val prevPreset = AiProviderPreset.fromId(draftProviderId)
-                                    val prevModel = model.ifBlank { "默认" }
-                                    val prevAutoName = "${shortPresetTitle(prevPreset)} · $prevModel"
-                                    val prevShortAuto = "${prevPreset.displayName.substringBefore(" /")} · $prevModel"
-                                    draftProviderId = preset.id
-                                    onClearDraftFetchedModels()
-                                    if (preset != AiProviderPreset.CUSTOM) {
-                                        baseUrl = preset.baseUrl
-                                        model = preset.defaultModel
-                                    }
-                                    // 若方案名称是旧自动命名则清空，保存时自动按新厂商与模型命名
-                                    if (profileNameInput == prevAutoName || profileNameInput == prevShortAuto) {
-                                        profileNameInput = ""
-                                    }
-                                },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (selected) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.22f else 0.13f) else tokens.surfaceSubtle,
-                            border = BorderStroke(
-                                if (selected) 1.dp else 0.65.dp,
-                                if (selected) tokens.accentBlue else tokens.rimBorder
-                            ),
-                            tonalElevation = 0.dp
-                        ) {
-                            Box(
-                                modifier = Modifier.padding(vertical = 9.dp, horizontal = 4.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Text(
-                                    text = compactPresetLabel(preset),
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) tokens.accentBlue else tokens.textSecondary,
-                                    maxLines = 1,
-                                    softWrap = false
-                                )
-                            }
+                // 服务商一体化液态玻璃 4 段切换轨（与上方独立方案胶囊清晰区分层级，自带平滑过渡与减弱动效）
+                TopViewSegmentedSwitcher(
+                    labels = providerLabels,
+                    selectedIndex = selectedPresetIndex,
+                    onSelect = { idx ->
+                        val preset = providerPresets[idx]
+                        val prevPreset = AiProviderPreset.fromId(draftProviderId)
+                        val prevModel = model.ifBlank { "默认" }
+                        val prevAutoName = "${shortPresetTitle(prevPreset)} · $prevModel"
+                        val prevShortAuto = "${prevPreset.displayName.substringBefore(" /")} · $prevModel"
+                        draftProviderId = preset.id
+                        onClearDraftFetchedModels()
+                        if (preset != AiProviderPreset.CUSTOM) {
+                            baseUrl = preset.baseUrl
+                            model = preset.defaultModel
                         }
-                    }
-                }
+                        if (profileNameInput == prevAutoName || profileNameInput == prevShortAuto) {
+                            profileNameInput = ""
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
 
                 // 仅自定义厂商或手动改过中转站地址时，才在首屏直接展示 Base URL
                 if (showBaseUrlPrimary) {
@@ -2205,7 +2290,7 @@ fun SettingsScreen(
                         ObsidianTextField(
                             value = model,
                             onValueChange = { model = it },
-                            label = "模型名称（可点选或手动修改）",
+                            label = "模型名称",
                             keyboardOptions = KeyboardOptions(
                                 keyboardType = KeyboardType.Text,
                                 autoCorrectEnabled = false,
@@ -2285,7 +2370,7 @@ fun SettingsScreen(
                                 )
                             }
                             Text(
-                                text = if (isProbingModels) "拉取中" else "拉取模型",
+                                text = if (isProbingModels) "拉取中" else "拉取",
                                 style = MaterialTheme.typography.labelSmall,
                                 fontWeight = FontWeight.SemiBold,
                                 color = tokens.accentBlue,
@@ -2296,8 +2381,22 @@ fun SettingsScreen(
                     }
                 }
 
-                // 拉取到可用模型后直接展示可点选列表，点选后仍可在上方输入框手动微调
-                if (draftFetchedModels.isNotEmpty()) {
+                // 拉取到可用模型后平滑展开可点选列表，点选后仍可在上方输入框手动微调
+                AnimatedVisibility(
+                    visible = draftFetchedModels.isNotEmpty(),
+                    enter = if (reduceMotion) {
+                        fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut))
+                    } else {
+                        expandVertically(tween(TaskBrainMotion.TAB_ENTER_MS, easing = TaskBrainMotion.EaseOut)) +
+                            fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut))
+                    },
+                    exit = if (reduceMotion) {
+                        fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut))
+                    } else {
+                        shrinkVertically(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut)) +
+                            fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut))
+                    }
+                ) {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         items(draftFetchedModels, key = { it }) { fetchedModel ->
                             val selected = model.trim() == fetchedModel
@@ -2414,6 +2513,11 @@ fun SettingsScreen(
                         }
                     }
 
+                    val saveBtnContainer by animateColorAsState(
+                        targetValue = if (hasUnsavedChanges) tokens.accentBlue else tokens.accentBlue.copy(alpha = 0.72f),
+                        animationSpec = tween(TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut),
+                        label = "aiSaveBtnContainer"
+                    )
                     Button(
                         onClick = {
                             val targetId = if (isCreatingNewProfile) null else activeProfile?.id
@@ -2431,14 +2535,18 @@ fun SettingsScreen(
                             showAiConfigDrawer = false
                         },
                         shape = RoundedCornerShape(999.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = tokens.accentBlue, contentColor = tokens.onAccent),
+                        colors = ButtonDefaults.buttonColors(containerColor = saveBtnContainer, contentColor = tokens.onAccent),
                         contentPadding = PaddingValues(vertical = 11.dp, horizontal = 10.dp),
                         modifier = Modifier.weight(1f)
                     ) {
                         Icon(Icons.Default.Check, null, modifier = Modifier.size(15.dp))
                         Spacer(modifier = Modifier.width(5.dp))
                         Text(
-                            text = if (isCreatingNewProfile) "保存新方案" else "保存",
+                            text = when {
+                                isCreatingNewProfile -> "保存新方案"
+                                hasUnsavedChanges && activeProfile != null -> "保存修改"
+                                else -> "保存"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.Bold,
                             maxLines = 1,
@@ -2524,11 +2632,21 @@ fun SettingsScreen(
                                     color = tokens.textSecondary
                                 )
                             }
+                            val advChevronRot by animateFloatAsState(
+                                targetValue = if (showAdvancedAiOptions) 180f else 0f,
+                                animationSpec = tween(
+                                    durationMillis = if (reduceMotion) 0 else TaskBrainMotion.MICRO_MS,
+                                    easing = TaskBrainMotion.EaseOut
+                                ),
+                                label = "aiAdvancedChevronRot"
+                            )
                             Icon(
-                                imageVector = if (showAdvancedAiOptions) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                contentDescription = "展开更多选项",
+                                imageVector = Icons.Default.KeyboardArrowDown,
+                                contentDescription = if (showAdvancedAiOptions) "收起更多选项" else "展开更多选项",
                                 tint = tokens.textSecondary,
-                                modifier = Modifier.size(18.dp)
+                                modifier = Modifier
+                                    .size(18.dp)
+                                    .graphicsLayer { rotationZ = advChevronRot }
                             )
                         }
                     }

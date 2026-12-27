@@ -5,7 +5,10 @@ import com.hemon.taskbrain.data.local.TaskWithSubSteps
 import com.hemon.taskbrain.data.settings.SettingsState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
@@ -20,12 +23,14 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.asRequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import java.io.File
 import java.io.IOException
 import java.util.Locale
@@ -557,7 +562,7 @@ class AiClient {
         DISABLED
     }
 
-    private fun executeChatCompletion(
+    private suspend fun executeChatCompletion(
         settings: SettingsState,
         systemPrompt: String,
         userText: String,
@@ -645,7 +650,7 @@ class AiClient {
 
     private data class HttpReply(val code: Int, val body: String)
 
-    private fun postJson(
+    private suspend fun postJson(
         url: String,
         apiKey: String,
         jsonBody: String,
@@ -662,14 +667,42 @@ class AiClient {
         if (trackAsParseCall) {
             activeParseCall.getAndSet(call)?.cancel()
         }
-        try {
-            call.execute().use { response ->
-                return HttpReply(response.code, response.body?.string().orEmpty())
+        return suspendCancellableCoroutine { cont ->
+            cont.invokeOnCancellation {
+                call.cancel()
+                if (trackAsParseCall) {
+                    activeParseCall.compareAndSet(call, null)
+                }
             }
-        } finally {
-            if (trackAsParseCall) {
-                activeParseCall.compareAndSet(call, null)
-            }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    if (trackAsParseCall) {
+                        activeParseCall.compareAndSet(call, null)
+                    }
+                    if (cont.isActive) {
+                        cont.resumeWithException(e)
+                    }
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    try {
+                        val reply = response.use { resp ->
+                            HttpReply(resp.code, resp.body?.string().orEmpty())
+                        }
+                        if (cont.isActive) {
+                            cont.resume(reply)
+                        }
+                    } catch (e: Exception) {
+                        if (cont.isActive) {
+                            cont.resumeWithException(e)
+                        }
+                    } finally {
+                        if (trackAsParseCall) {
+                            activeParseCall.compareAndSet(call, null)
+                        }
+                    }
+                }
+            })
         }
     }
 

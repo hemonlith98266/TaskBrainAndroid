@@ -166,6 +166,7 @@ import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
 import com.hemon.taskbrain.ui.components.liquidGlassSurface
 import com.hemon.taskbrain.ui.components.rememberReduceMotion
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
+import com.hemon.taskbrain.ui.viewmodel.AiReorderFeedbackUi
 import com.hemon.taskbrain.ui.viewmodel.CalendarIndex
 import com.hemon.taskbrain.ui.viewmodel.FocusTab
 import com.hemon.taskbrain.ui.viewmodel.TaskSortMode
@@ -201,6 +202,10 @@ fun FocusScreen(
     pickTimeTarget: TaskWithSubSteps?,
     isAiReordering: Boolean = false,
     onAiReorder: (List<Long>, String) -> Unit = { _, _ -> },
+    onCancelAiReorder: () -> Unit = {},
+    aiReorderFeedback: AiReorderFeedbackUi? = null,
+    onUndoAiReorder: () -> Unit = {},
+    onDismissAiReorderFeedback: () -> Unit = {},
     onSelectTopSection: (TopSection) -> Unit,
     onSelectTab: (FocusTab) -> Unit,
     onToggleSort: () -> Unit,
@@ -678,6 +683,10 @@ fun FocusScreen(
                     onToggleSort = onToggleSort,
                     isAiReordering = isAiReordering,
                     onAiReorder = onAiReorder,
+                    onCancelAiReorder = onCancelAiReorder,
+                    aiReorderFeedback = aiReorderFeedback,
+                    onUndoAiReorder = onUndoAiReorder,
+                    onDismissAiReorderFeedback = onDismissAiReorderFeedback,
                     overdueLowPriorityCount = overdueLowPriorityCount,
                     onOpenArchiveOverdue = {
                         if (overdueLowPriorityCount > 0) {
@@ -1062,6 +1071,10 @@ private fun ListSectionContent(
     onToggleSort: () -> Unit,
     isAiReordering: Boolean,
     onAiReorder: (List<Long>, String) -> Unit,
+    onCancelAiReorder: () -> Unit,
+    aiReorderFeedback: AiReorderFeedbackUi?,
+    onUndoAiReorder: () -> Unit,
+    onDismissAiReorderFeedback: () -> Unit,
     overdueLowPriorityCount: Int,
     onOpenArchiveOverdue: () -> Unit,
     onOpenTagSheet: () -> Unit,
@@ -1242,10 +1255,14 @@ private fun ListSectionContent(
                         val canReorder = reorderTargetIds.isNotEmpty()
                         val scopeLabel = if (selectedTab == FocusTab.TODAY_AND_OVERDUE) "今日待办" else "全部待办"
                         Surface(
-                            modifier = Modifier.bounceClick(enabled = !isAiReordering && canReorder) {
+                            modifier = Modifier.bounceClick(enabled = isAiReordering || canReorder) {
                                 listView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                onClearFocus()
-                                onAiReorder(reorderTargetIds, scopeLabel)
+                                if (isAiReordering) {
+                                    onCancelAiReorder()
+                                } else {
+                                    onClearFocus()
+                                    onAiReorder(reorderTargetIds, scopeLabel)
+                                }
                             },
                             shape = RoundedCornerShape(999.dp),
                             color = when {
@@ -1281,13 +1298,21 @@ private fun ListSectionContent(
                                     )
                                 }
                                 Text(
-                                    text = if (isAiReordering) "重排中" else "AI重排",
+                                    text = if (isAiReordering) "重排中 · 取消" else "AI重排",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = if (canReorder || isAiReordering) tokens.accentBlue else tokens.textMuted,
                                     maxLines = 1,
                                     softWrap = false
                                 )
+                                if (isAiReordering) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = "取消 AI 重排",
+                                        tint = tokens.accentBlue,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1407,6 +1432,88 @@ private fun ListSectionContent(
             }
         }
 
+        // 一键 AI 重排完成后的持久可视反馈胶囊（15s 自动收起，随时一键撤销，零遮挡）
+        AnimatedVisibility(
+            visible = aiReorderFeedback != null && selectedTab != FocusTab.DONE_AND_ARCHIVED,
+            enter = if (reduceMotion) {
+                fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut))
+            } else {
+                expandVertically(tween(TaskBrainMotion.TAB_ENTER_MS, easing = TaskBrainMotion.EaseOut)) +
+                    fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut))
+            },
+            exit = if (reduceMotion) {
+                fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut))
+            } else {
+                shrinkVertically(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut)) +
+                    fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut))
+            }
+        ) {
+            aiReorderFeedback?.let { fb ->
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.16f else 0.10f),
+                    border = BorderStroke(0.75.dp, tokens.accentBlue.copy(alpha = 0.42f)),
+                    tonalElevation = 0.dp
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 11.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.AutoAwesome,
+                            contentDescription = null,
+                            tint = tokens.accentBlue,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = buildString {
+                                append("AI 已重排 ${fb.count} 条")
+                                if (fb.summary.isNotBlank()) append(" · ${fb.summary}")
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = FontWeight.Medium,
+                            color = tokens.textPrimary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Surface(
+                            modifier = Modifier.bounceClick(onClick = onUndoAiReorder),
+                            shape = RoundedCornerShape(999.dp),
+                            color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.28f else 0.18f),
+                            tonalElevation = 0.dp
+                        ) {
+                            Text(
+                                text = "撤销",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.accentBlue,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                                .bounceClick(onClick = onDismissAiReorderFeedback),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "关闭重排提示",
+                                tint = tokens.textSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // 三态 Tab 常驻保活 + 纯 GPU 交叉淡入/微位移：首次访问后保留各自 LazyListState 滚动位，切换 0ms 不再重建列表树
         var mountedTabs by remember { mutableStateOf(setOf(selectedTab)) }
         LaunchedEffect(selectedTab) {
@@ -1488,6 +1595,7 @@ private fun ListSectionContent(
                         onReopenTask = onReopenTask,
                         onDeleteTask = onDeleteTask,
                         onReorderTask = onReorderTask,
+                        aiReorderFeedback = aiReorderFeedback,
                         modifier = Modifier
                             .fillMaxSize()
                             .zIndex(if (tabActive) 1f else 0f)
@@ -1844,6 +1952,7 @@ private fun FocusTabTaskList(
     onReopenTask: (Long) -> Unit,
     onDeleteTask: (Long) -> Unit,
     onReorderTask: (Long, Long?, Long?) -> Unit,
+    aiReorderFeedback: AiReorderFeedbackUi? = null,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalTaskBrainTokens.current
@@ -2494,40 +2603,80 @@ private fun FocusTabTaskList(
                             if (shouldExitSelection) { onExitMultiSelect() }
                         }
                     ) {
-                        CustomizableTaskTicketCard(
-                            item = item,
-                            timezone = settings.timezone,
-                            isFocused = isItemFocused,
-                            isDimmed = isItemDimmed,
-                            slot2Action = settings.cardSlot2,
-                            slot3Action = settings.cardSlot3,
-                            onToggleFocus = { onToggleFocus(item.task.id) },
-                            onClick = { onOpenTaskDetail(item.task.id) },
-                            onDone = { onMarkDone(item.task.id) },
-                            onExecuteCustomAction = { action -> onExecuteCustomAction(item, action) },
-                            onToggleSubStep = onToggleSubStep,
-                            onReopen = { onReopenTask(item.task.id) },
-                            onDelete = { onDeleteTask(item.task.id) },
-                            onLongPress = if (canReorderInList) null else { { onEnterMultiSelect(item.task.id) } },
-                            isTempFocus = false,
-                            onKeycapDoubleTap = { onActivateTempFocus(item.task.id, null) },
-                            enableRightSwipe = allowRightSwipeComplete,
-                            enableLeftSwipe = tab != FocusTab.DONE_AND_ARCHIVED,
-                            flyOutOnDefer = tab == FocusTab.TODAY_AND_OVERDUE,
-                            todayLeftSwipeAction = if (tab != FocusTab.DONE_AND_ARCHIVED) effectiveLeftAction else TodayLeftSwipeAction.DISABLED,
-                            leftSwipeWheelEnabled = settings.leftSwipeWheelEnabled,
-                            leftSwipeWheelSlots = effectiveWheelSlots,
-                            onTodayLeftSwipeAction = if (tab != FocusTab.DONE_AND_ARCHIVED) {
-                                { action ->
-                                    onClearFocus()
-                                    onTodayLeftSwipe(item, action)
+                        val deltaW = aiReorderFeedback?.weightDeltas?.get(item.task.id)
+                        val timeMoved = aiReorderFeedback?.timeChangedIds?.contains(item.task.id) == true
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            CustomizableTaskTicketCard(
+                                item = item,
+                                timezone = settings.timezone,
+                                isFocused = isItemFocused,
+                                isDimmed = isItemDimmed,
+                                slot2Action = settings.cardSlot2,
+                                slot3Action = settings.cardSlot3,
+                                onToggleFocus = { onToggleFocus(item.task.id) },
+                                onClick = { onOpenTaskDetail(item.task.id) },
+                                onDone = { onMarkDone(item.task.id) },
+                                onExecuteCustomAction = { action -> onExecuteCustomAction(item, action) },
+                                onToggleSubStep = onToggleSubStep,
+                                onReopen = { onReopenTask(item.task.id) },
+                                onDelete = { onDeleteTask(item.task.id) },
+                                onLongPress = if (canReorderInList) null else { { onEnterMultiSelect(item.task.id) } },
+                                isTempFocus = false,
+                                onKeycapDoubleTap = { onActivateTempFocus(item.task.id, null) },
+                                enableRightSwipe = allowRightSwipeComplete,
+                                enableLeftSwipe = tab != FocusTab.DONE_AND_ARCHIVED,
+                                flyOutOnDefer = tab == FocusTab.TODAY_AND_OVERDUE,
+                                todayLeftSwipeAction = if (tab != FocusTab.DONE_AND_ARCHIVED) effectiveLeftAction else TodayLeftSwipeAction.DISABLED,
+                                leftSwipeWheelEnabled = settings.leftSwipeWheelEnabled,
+                                leftSwipeWheelSlots = effectiveWheelSlots,
+                                onTodayLeftSwipeAction = if (tab != FocusTab.DONE_AND_ARCHIVED) {
+                                    { action ->
+                                        onClearFocus()
+                                        onTodayLeftSwipe(item, action)
+                                    }
+                                } else null,
+                                weightPyramidEnabled = sortMode == TaskSortMode.WEIGHT_DESC && tab != FocusTab.DONE_AND_ARCHIVED && !isSelectionMode,
+                                tagColorConfigs = settings.tagColorConfigs,
+                                nagIntervalMinutes = settings.nagIntervalMinutes,
+                                quietHoursConfig = settings.quietHoursConfig
+                            )
+                            if ((deltaW != null || timeMoved) && tab != FocusTab.DONE_AND_ARCHIVED && !isSelectionMode) {
+                                val deltaLabel = buildString {
+                                    if (deltaW != null && deltaW > 0) append("↑+$deltaW")
+                                    else if (deltaW != null && deltaW < 0) append("↓$deltaW")
+                                    if (timeMoved) {
+                                        if (isNotEmpty()) append(" · ")
+                                        append("已错峰")
+                                    }
                                 }
-                            } else null,
-                            weightPyramidEnabled = sortMode == TaskSortMode.WEIGHT_DESC && tab != FocusTab.DONE_AND_ARCHIVED && !isSelectionMode,
-                            tagColorConfigs = settings.tagColorConfigs,
-                            nagIntervalMinutes = settings.nagIntervalMinutes,
-                            quietHoursConfig = settings.quietHoursConfig
-                        )
+                                val badgeColor = when {
+                                    deltaW != null && deltaW > 0 -> tokens.semanticUrgent
+                                    deltaW != null && deltaW < 0 -> tokens.semanticGreen
+                                    else -> tokens.accentBlue
+                                }
+                                Surface(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .zIndex(2f)
+                                        .padding(top = 5.dp, end = 82.dp),
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = badgeColor.copy(alpha = if (tokens.isDark) 0.24f else 0.14f),
+                                    border = BorderStroke(0.6.dp, badgeColor.copy(alpha = 0.50f)),
+                                    tonalElevation = 0.dp
+                                ) {
+                                    Text(
+                                        text = deltaLabel,
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.sp,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        fontWeight = FontWeight.Bold,
+                                        color = badgeColor,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.5.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }
