@@ -4,6 +4,7 @@ import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -68,7 +69,9 @@ import com.hemon.taskbrain.data.local.TaskWithSubSteps
 import com.hemon.taskbrain.ui.components.ObsidianCard
 import com.hemon.taskbrain.ui.components.ObsidianGlassCircleButton
 import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
+import com.hemon.taskbrain.ui.components.TaskBrainMotion
 import com.hemon.taskbrain.ui.components.bounceClick
+import com.hemon.taskbrain.ui.components.rememberReduceMotion
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.util.TimeUtils
 
@@ -389,6 +392,7 @@ fun FullScreenStepGuideOverlay(
     onExitWithoutSuspend: () -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
+    val reduceMotion = rememberReduceMotion()
     val view = LocalView.current
     val task = taskWithSubSteps.task
     val orderedSteps = taskWithSubSteps.orderedSubSteps
@@ -464,12 +468,17 @@ fun FullScreenStepGuideOverlay(
                 AnimatedContent(
                     targetState = currentSubStep?.id to currentStepText,
                     transitionSpec = {
-                        (slideInVertically(spring(0.76f, 380f)) { it / 3 } +
-                            scaleIn(spring(0.78f, 400f), initialScale = 0.92f) +
-                            fadeIn()) togetherWith
-                            (slideOutVertically(spring(0.85f, 440f)) { -it / 3 } +
-                                scaleOut(targetScale = 0.95f) +
-                                fadeOut())
+                        if (reduceMotion) {
+                            fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut)) togetherWith
+                                fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut))
+                        } else {
+                            (slideInVertically(spring(0.76f, 380f)) { it / 3 } +
+                                scaleIn(spring(0.78f, 400f), initialScale = 0.92f) +
+                                fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut))) togetherWith
+                                (slideOutVertically(spring(0.85f, 440f)) { -it / 3 } +
+                                    scaleOut(targetScale = 0.95f) +
+                                    fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut)))
+                        }
                     },
                     label = "guideStepFlip"
                 ) { (_, stepText) ->

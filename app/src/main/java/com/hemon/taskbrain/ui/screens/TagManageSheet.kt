@@ -2,17 +2,12 @@ package com.hemon.taskbrain.ui.screens
 
 import android.view.HapticFeedbackConstants
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutLinearInEasing
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,14 +17,11 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -61,7 +53,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -73,15 +64,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.zIndex
 import com.hemon.taskbrain.data.settings.TagCeramicPalette
 import com.hemon.taskbrain.data.settings.TagColorConfig
 import com.hemon.taskbrain.data.settings.TagColorSpectrum
 import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
+import com.hemon.taskbrain.ui.components.ObsidianInWindowBottomSheet
 import com.hemon.taskbrain.ui.components.ObsidianTextField
-import com.hemon.taskbrain.ui.components.TaskBrainMotion
 import com.hemon.taskbrain.ui.components.bounceClick
-import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 
 /**
@@ -110,9 +99,7 @@ fun TagManageSheet(
 ) {
     val tokens = LocalTaskBrainTokens.current
     val view = LocalView.current
-    val scrimColor = MaterialTheme.colorScheme.scrim
 
-    val progress = remember { Animatable(0f) }
     val isClosingState = remember { mutableStateOf(false) }
     val afterDismissActionState = remember { mutableStateOf<(() -> Unit)?>(null) }
     val displayedSelectedTagState = remember { mutableStateOf(selectedTag) }
@@ -163,24 +150,8 @@ fun TagManageSheet(
                 afterDismissActionState.value = null
                 pending()
             }
-            progress.animateTo(1f, tween(durationMillis = 190, easing = TaskBrainMotion.EaseOut))
-        } else if (isClosingState.value || progress.value > 0.001f) {
-            progress.animateTo(0f, tween(durationMillis = 150, easing = FastOutLinearInEasing))
-            isClosingState.value = false
-            val action = afterDismissActionState.value
-            afterDismissActionState.value = null
-            action?.invoke()
         }
     }
-
-    val shouldRender = visible || isClosingState.value || progress.value > 0.001f
-    BackHandler(enabled = shouldRender) {
-        if (!isClosingState.value) {
-            if (isManageMode) isManageMode = false else requestCloseAction(null)
-        }
-    }
-
-    if (!shouldRender) return
 
     val customSet = remember(customTags) { customTags.toSet() }
     val allMergedTags = remember(customTags, legacyTags, taskCountByTag) {
@@ -192,86 +163,32 @@ fun TagManageSheet(
             )
     }
 
-    val sheetShape = remember { RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp) }
     val pillShape = remember { RoundedCornerShape(999.dp) }
-    val scrimInteraction = remember { MutableInteractionSource() }
-    val panelBackgroundInteraction = remember { MutableInteractionSource() }
-    val handleDragThresholdPx = with(LocalDensity.current) { 42.dp.toPx() }
-    var panelHeightPx by remember { mutableIntStateOf(1200) }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .zIndex(50f),
-        contentAlignment = Alignment.BottomCenter
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .drawBehind { drawRect(color = scrimColor, alpha = progress.value.coerceIn(0f, 1f)) }
-                .clickable(interactionSource = scrimInteraction, indication = null) {
-                    if (!isClosingState.value) requestCloseAction(null)
-                }
-        )
-
-        Surface(
+    ObsidianInWindowBottomSheet(
+        visible = visible,
+        onDismiss = { requestCloseAction(null) },
+        onDismissFinished = {
+            isClosingState.value = false
+            val action = afterDismissActionState.value
+            afterDismissActionState.value = null
+            action?.invoke()
+        },
+        containerColor = tokens.bgCanvas,
+        fillMaxHeight = true,
+        maxHeightFraction = 0.78f
+    ) { _ ->
+        BackHandler(enabled = visible && isManageMode) {
+            isManageMode = false
+        }
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
-                .fillMaxHeight(0.78f)
-                .onSizeChanged { panelHeightPx = it.height.coerceAtLeast(1) }
-                .graphicsLayer {
-                    val p = progress.value
-                    translationY = (1f - p) * panelHeightPx
-                    alpha = (p * 1.5f).coerceIn(0f, 1f)
-                }
-                .clickable(interactionSource = panelBackgroundInteraction, indication = null) {},
-            color = tokens.bgCanvas,
-            shape = sheetShape,
-            tonalElevation = 0.dp,
-            shadowElevation = 0.dp
+                .weight(1f)
+                .navigationBarsPadding()
+                .padding(horizontal = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .fillMaxHeight()
-                    .clearFocusOnTapOutside()
-                    .navigationBarsPadding()
-                    .imePadding()
-                    .padding(horizontal = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                // 顶部下拉关闭手柄
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(24.dp)
-                        .pointerInput(handleDragThresholdPx) {
-                            var dragY = 0f
-                            detectVerticalDragGestures(
-                                onDragStart = { dragY = 0f },
-                                onVerticalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    dragY += dragAmount
-                                    if (dragY > handleDragThresholdPx) {
-                                        dragY = 0f
-                                        requestCloseAction(null)
-                                    }
-                                },
-                                onDragEnd = { dragY = 0f },
-                                onDragCancel = { dragY = 0f }
-                            )
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .width(38.dp)
-                            .height(4.dp)
-                            .clip(CircleShape)
-                            .background(tokens.textMuted.copy(alpha = 0.34f))
-                    )
-                }
 
                 // 头部：标题 + 「筛选 / 管理」极简两态分段切换 + 关闭
                 Row(
@@ -661,7 +578,6 @@ fun TagManageSheet(
                     }
                 }
             }
-        }
     }
 }
 

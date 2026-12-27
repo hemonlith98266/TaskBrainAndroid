@@ -5,7 +5,6 @@ import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
@@ -103,6 +102,8 @@ fun PrismaticPullToScoreBadge(
     val scope = rememberCoroutineScope()
     val view = LocalView.current
     val density = LocalDensity.current
+    val reduceMotion = rememberReduceMotion()
+    val latestReduceMotion by rememberUpdatedState(reduceMotion)
 
     val stepPx = with(density) { 28.dp.toPx() }
     val latestScore by rememberUpdatedState(score)
@@ -117,22 +118,26 @@ fun PrismaticPullToScoreBadge(
     val maxPulseProgress = remember { Animatable(0f) }
     val shimmerPhase = remember { Animatable(0f) }
 
-    LaunchedEffect(score) {
+    LaunchedEffect(score, reduceMotion) {
         if (!isDragging) {
             continuousScore.animateTo(
                 targetValue = score.toFloat(),
-                animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f)
+                animationSpec = if (reduceMotion) {
+                    tween(durationMillis = TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut)
+                } else {
+                    spring(dampingRatio = 0.78f, stiffness = 420f)
+                }
             )
         }
     }
 
-    LaunchedEffect(isDragging, score) {
-        if (isDragging || score == maxScore) {
+    LaunchedEffect(isDragging, reduceMotion) {
+        if (isDragging && !reduceMotion) {
             shimmerPhase.animateTo(
                 targetValue = 1f,
                 animationSpec = infiniteRepeatable(
                     animation = tween(
-                        durationMillis = if (score == maxScore) 1200 else 1900,
+                        durationMillis = 1600,
                         easing = LinearEasing
                     ),
                     repeatMode = RepeatMode.Restart
@@ -152,8 +157,12 @@ fun PrismaticPullToScoreBadge(
     }
 
     val badgeScale by animateFloatAsState(
-        targetValue = if (isDragging) 1.14f + normalizedProgress * 0.06f else 1f,
-        animationSpec = spring(dampingRatio = 0.68f, stiffness = 460f),
+        targetValue = if (isDragging && !reduceMotion) 1.14f + normalizedProgress * 0.06f else 1f,
+        animationSpec = if (reduceMotion) {
+            tween(durationMillis = TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut)
+        } else {
+            spring(dampingRatio = 0.68f, stiffness = 460f)
+        },
         label = "badgeScale"
     )
 
@@ -162,9 +171,9 @@ fun PrismaticPullToScoreBadge(
     Box(
         modifier = modifier
             .graphicsLayer {
-                scaleX = badgeScale
-                scaleY = badgeScale
-                translationX = rubberOffsetX.value
+                scaleX = if (reduceMotion) 1f else badgeScale
+                scaleY = if (reduceMotion) 1f else badgeScale
+                translationX = if (reduceMotion) 0f else rubberOffsetX.value
             }
             .drawBehind {
                 val radiusPx = cornerRadiusDp.toPx()
@@ -250,7 +259,9 @@ fun PrismaticPullToScoreBadge(
 
                         scope.launch {
                             continuousScore.snapTo(clampedFloat)
-                            rubberOffsetX.snapTo(overflowPx * 0.22f)
+                            if (!latestReduceMotion) {
+                                rubberOffsetX.snapTo(overflowPx * 0.22f)
+                            }
                         }
 
                         if (snapped != lastScore) {
@@ -258,12 +269,14 @@ fun PrismaticPullToScoreBadge(
                             latestOnScoreChange(snapped)
 
                             if (snapped == maxScore) {
-                                scope.launch {
-                                    maxPulseProgress.snapTo(0f)
-                                    maxPulseProgress.animateTo(
-                                        targetValue = 1f,
-                                        animationSpec = tween(420, easing = FastOutSlowInEasing)
-                                    )
+                                if (!latestReduceMotion) {
+                                    scope.launch {
+                                        maxPulseProgress.snapTo(0f)
+                                        maxPulseProgress.animateTo(
+                                            targetValue = 1f,
+                                            animationSpec = tween(240, easing = TaskBrainMotion.EaseOut)
+                                        )
+                                    }
                                 }
                                 val fb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                     HapticFeedbackConstants.CONFIRM
@@ -278,26 +291,54 @@ fun PrismaticPullToScoreBadge(
                     },
                     onDragEnd = {
                         isDragging = false
+                        val reduced = latestReduceMotion
                         scope.launch {
                             launch {
                                 continuousScore.animateTo(
                                     targetValue = lastScore.toFloat(),
-                                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 460f)
+                                    animationSpec = if (reduced) {
+                                        tween(TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut)
+                                    } else {
+                                        spring(dampingRatio = 0.72f, stiffness = 460f)
+                                    }
                                 )
                             }
                             launch {
-                                rubberOffsetX.animateTo(
-                                    targetValue = 0f,
-                                    animationSpec = spring(dampingRatio = 0.62f, stiffness = 480f)
-                                )
+                                if (reduced) {
+                                    rubberOffsetX.snapTo(0f)
+                                } else {
+                                    rubberOffsetX.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = spring(dampingRatio = 0.62f, stiffness = 480f)
+                                    )
+                                }
                             }
                         }
                     },
                     onDragCancel = {
                         isDragging = false
+                        val reduced = latestReduceMotion
                         scope.launch {
-                            continuousScore.animateTo(lastScore.toFloat())
-                            rubberOffsetX.animateTo(0f)
+                            launch {
+                                continuousScore.animateTo(
+                                    targetValue = lastScore.toFloat(),
+                                    animationSpec = if (reduced) {
+                                        tween(TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut)
+                                    } else {
+                                        spring(dampingRatio = 0.72f, stiffness = 460f)
+                                    }
+                                )
+                            }
+                            launch {
+                                if (reduced) {
+                                    rubberOffsetX.snapTo(0f)
+                                } else {
+                                    rubberOffsetX.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = spring(dampingRatio = 0.62f, stiffness = 480f)
+                                    )
+                                }
+                            }
                         }
                     }
                 )
@@ -311,8 +352,18 @@ fun PrismaticPullToScoreBadge(
         ) {
             AnimatedVisibility(
                 visible = isDragging,
-                enter = expandHorizontally(spring(0.78f, 440f)) + fadeIn(),
-                exit = shrinkHorizontally(spring(0.85f, 480f)) + fadeOut()
+                enter = if (reduceMotion) {
+                    fadeIn(tween(TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut))
+                } else {
+                    expandHorizontally(spring(0.78f, 440f)) +
+                        fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut))
+                },
+                exit = if (reduceMotion) {
+                    fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut))
+                } else {
+                    shrinkHorizontally(spring(0.85f, 480f)) +
+                        fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut))
+                }
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -321,8 +372,16 @@ fun PrismaticPullToScoreBadge(
                     for (tick in minScore..maxScore) {
                         val distance = abs(continuousScore.value - tick)
                         val barHeight by animateDpAsState(
-                            targetValue = (13f - (distance * 4.5f).coerceAtMost(8.5f)).dp,
-                            animationSpec = spring(dampingRatio = 0.75f, stiffness = 520f),
+                            targetValue = if (reduceMotion) {
+                                9.dp
+                            } else {
+                                (13f - (distance * 4.5f).coerceAtMost(8.5f)).dp
+                            },
+                            animationSpec = if (reduceMotion) {
+                                tween(TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut)
+                            } else {
+                                spring(dampingRatio = 0.75f, stiffness = 520f)
+                            },
                             label = "barH_$tick"
                         )
                         val tickColor = samplePrioritySpectrum(
@@ -356,13 +415,20 @@ fun PrismaticPullToScoreBadge(
             AnimatedContent(
                 targetState = score to (if (isDragging) null else exactWeight),
                 transitionSpec = {
-                    val dir = when {
-                        targetState.first != initialState.first -> if (targetState.first > initialState.first) 1 else -1
-                        (targetState.second ?: 0) >= (initialState.second ?: 0) -> 1
-                        else -> -1
+                    if (reduceMotion) {
+                        fadeIn(tween(TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut)) togetherWith
+                            fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut))
+                    } else {
+                        val dir = when {
+                            targetState.first != initialState.first -> if (targetState.first > initialState.first) 1 else -1
+                            (targetState.second ?: 0) >= (initialState.second ?: 0) -> 1
+                            else -> -1
+                        }
+                        (slideInVertically(spring(0.75f, 500f)) { it * dir / 2 } +
+                            fadeIn(tween(TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut))) togetherWith
+                            (slideOutVertically(spring(0.8f, 500f)) { -it * dir / 2 } +
+                                fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut)))
                     }
-                    (slideInVertically(spring(0.75f, 500f)) { it * dir / 2 } + fadeIn()) togetherWith
-                        (slideOutVertically(spring(0.8f, 500f)) { -it * dir / 2 } + fadeOut())
                 },
                 label = "scoreDigit"
             ) { (displayScore, displayWeight) ->

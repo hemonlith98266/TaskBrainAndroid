@@ -16,9 +16,9 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
 import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
-import androidx.compose.animation.core.FastOutLinearInEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -42,7 +42,6 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.nativeCanvas
-import androidx.compose.ui.layout.onSizeChanged
 import com.hemon.taskbrain.data.settings.TagColorConfig
 import com.hemon.taskbrain.ui.theme.LocalAuroraAccentState
 import com.hemon.taskbrain.ui.theme.LocalAuroraBreathState
@@ -246,6 +245,9 @@ object TaskBrainMotion {
     const val TAB_EXIT_MS = 110
     const val ROUTE_ENTER_MS = 220
     const val ROUTE_EXIT_MS = 150
+
+    /** 任务卡滑动归位统一弹簧（兼顾手势初速度与利落落位） */
+    val SwipeSnapSpring = spring<Float>(dampingRatio = 0.72f, stiffness = 460f)
 
     /** WWDC Fluid Interfaces 精确指数衰减动量投影：由释放速度预测落点 */
     fun projectMomentum(velocityPxPerSec: Float, decelerationRate: Float = 0.992f): Float =
@@ -935,7 +937,7 @@ private fun AuroraShaderBackdrop(
  * 全局唯一单实例背景极光舞台（仅挂载于 MainActivity 最外层，切页不断层、零双倍过绘）
  * - Android 13+ (MagicOS 主力机)：AGSL 单 Pass 原生 VSync 零节流丝滑渲染，彻底消灭 120Hz 跳帧卡顿
  * - 正常待机如水面缓慢波动，AI 识别开始或聚焦状态时平滑提速至 2.65x，结束后 1.25s 温柔回归水面慢波
- * - 前景按钮图标按真实坐标严格同色，并限频至 ~12fps（每步色相变化 <0.4%），释放主线程与离屏 FBO 开销
+ * - 前景按钮图标按真实坐标严格同色，待机水面慢波态限频至 ~15fps（单步色相变化 <0.5%），活跃加速态 1:1 原生满刷，释放主线程与离屏 FBO 开销
  */
 @Composable
 fun TaskBrainCanvas(
@@ -983,6 +985,7 @@ fun TaskBrainCanvas(
         val useAgsl = agslRenderer != null
         var lastFrameNanos = 0L
         var frameIndex = 0L
+        var fgSyncAcc = 0f
         var flowAcc = bgFlowState.floatValue
         var hueAcc = bgHueState.floatValue
         var breathAcc = bgBreathState.floatValue
@@ -1016,8 +1019,10 @@ fun TaskBrainCanvas(
                         bgBreathState.floatValue = breathAcc
                         bgEnergyState.floatValue = energyAcc
                     }
-                    // 前景图标与卡片同步：活跃加速态 1:1 满刷，待机水面慢波态精确整数半刷（120Hz->60fps/144Hz->72fps，零跳帧）
-                    if (energyAcc > 0.08f || (frameIndex and 1L) == 0L) {
+                    // 前景图标与卡片同步：活跃加速态 1:1 原生满刷，待机水面慢波态限频至 ~15fps（单步色相变化 <0.5%，降 75% 待机前景 FBO 重绘）
+                    fgSyncAcc += dtSec
+                    if (energyAcc > 0.08f || fgSyncAcc >= 0.066f) {
+                        fgSyncAcc = 0f
                         iconPhaseState.floatValue = hueAcc
                         cardBreathState.floatValue = 0.5f + 0.5f * sin(breathAcc)
                     }
@@ -1622,6 +1627,11 @@ fun TopViewSegmentedSwitcher(
             Row(modifier = Modifier.fillMaxSize()) {
                 labels.forEachIndexed { idx, label ->
                     val active = idx == selectedIndex
+                    val labelColor by animateColorAsState(
+                        targetValue = if (active) tokens.textPrimary else tokens.textSecondary,
+                        animationSpec = tween(durationMillis = TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut),
+                        label = "segLabelColor_$idx"
+                    )
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -1642,7 +1652,7 @@ fun TopViewSegmentedSwitcher(
                             text = label,
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                            color = if (active) tokens.textPrimary else tokens.textSecondary,
+                            color = labelColor,
                             maxLines = 1,
                             softWrap = false
                         )
@@ -1710,9 +1720,9 @@ fun MetallicSpotlightTaskCard(
         )
     } else null
 
-    val focusAlpha by animateFloatAsState(
+    val focusAlphaState = animateFloatAsState(
         targetValue = if (isDimmed) 0.58f else 1f,
-        animationSpec = tween(durationMillis = 150),
+        animationSpec = tween(durationMillis = TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut),
         label = "metalFocusAlpha"
     )
 
@@ -1732,6 +1742,10 @@ fun MetallicSpotlightTaskCard(
     val density = LocalDensity.current
     val scope = rememberCoroutineScope()
     val swipeOffsetX = remember(task.id) { Animatable(0f) }
+    val tearAlpha = remember(task.id) { Animatable(1f) }
+    val cardWidthPx = remember(task.id) { mutableFloatStateOf(0f) }
+    val isDraggingSwipe = remember(task.id) { mutableStateOf(false) }
+    val dragVisualX = remember(task.id) { mutableFloatStateOf(0f) }
     val swipeThresholdPx = with(density) { 96.dp.toPx() }
     val wheelEngagePx = with(density) { 42.dp.toPx() }
     val wheelMaxPullPx = with(density) { 112.dp.toPx() }
@@ -1751,8 +1765,10 @@ fun MetallicSpotlightTaskCard(
     val leftSwipeAccent = leftSwipeActionAccent(todayLeftSwipeAction, tokens)
     val leftSwipeIcon = leftSwipeActionIcon(todayLeftSwipeAction)
 
-    val wheelTiltDeg by animateFloatAsState(
-        targetValue = when (activeWheelSlot) {
+    fun currentSwipeX(): Float = if (isDraggingSwipe.value) dragVisualX.floatValue else swipeOffsetX.value
+
+    val wheelTiltDegState = animateFloatAsState(
+        targetValue = if (reduceMotion) 0f else when (activeWheelSlot) {
             0 -> -2.4f
             2 -> 2.4f
             else -> 0f
@@ -1760,8 +1776,8 @@ fun MetallicSpotlightTaskCard(
         animationSpec = spring(dampingRatio = 0.56f, stiffness = 460f),
         label = "spotWheelTilt"
     )
-    val wheelShiftY by animateFloatAsState(
-        targetValue = when (activeWheelSlot) {
+    val wheelShiftYState = animateFloatAsState(
+        targetValue = if (reduceMotion) 0f else when (activeWheelSlot) {
             0 -> with(density) { -6.dp.toPx() }
             2 -> with(density) { 6.dp.toPx() }
             else -> 0f
@@ -1770,57 +1786,74 @@ fun MetallicSpotlightTaskCard(
         label = "spotWheelShiftY"
     )
 
+    val swipeBackdropMode by remember(task.id) {
+        derivedStateOf {
+            val sx = currentSwipeX()
+            when {
+                sx > 12f -> 1
+                sx < -12f -> -1
+                else -> 0
+            }
+        }
+    }
+    val pastRightThreshold by remember(task.id, swipeThresholdPx) {
+        derivedStateOf { currentSwipeX() >= swipeThresholdPx }
+    }
+    val pastLeftThreshold by remember(task.id, swipeThresholdPx) {
+        derivedStateOf { -currentSwipeX() >= swipeThresholdPx }
+    }
+
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .zIndex(if (activeWheelSlot >= 0 || swipeOffsetX.value < -12f) 14f else if (isFocused) 2f else 0f)
+            .zIndex(if (activeWheelSlot >= 0 || swipeBackdropMode == -1) 14f else if (isFocused) 2f else 0f)
     ) {
-        if (swipeOffsetX.value > 12f) {
+        if (swipeBackdropMode == 1) {
             Row(
                 modifier = Modifier
                     .matchParentSize()
                     .clip(RoundedCornerShape(22.dp))
-                    .background(
-                        tokens.semanticGreen.copy(
-                            alpha = (swipeOffsetX.value / swipeThresholdPx).coerceIn(0.14f, 0.30f)
-                        )
-                    )
+                    .drawBehind {
+                        val ratio = (currentSwipeX() / swipeThresholdPx).coerceIn(0.14f, 0.30f)
+                        drawRect(color = tokens.semanticGreen, alpha = ratio)
+                    }
                     .padding(start = 22.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(Icons.Default.Check, null, tint = tokens.semanticGreen, modifier = Modifier.size(18.dp))
                 Text(
-                    text = if (swipeOffsetX.value >= swipeThresholdPx) "松手完成" else "右滑完成",
+                    text = if (pastRightThreshold) "松手完成" else "右滑完成",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = tokens.semanticGreen
                 )
             }
-        } else if (canLeftSwipe && swipeOffsetX.value < -12f) {
+        } else if (canLeftSwipe && swipeBackdropMode == -1) {
             if (useWheel) {
-                val bloomProgress = ((-swipeOffsetX.value - 12f) / (wheelMaxPullPx * 0.72f)).coerceIn(0f, 1f)
                 LeftSwipeThumbWheelOverlay(
                     slots = wheelSlots,
                     activeSlotIndex = activeWheelSlot,
-                    progress = bloomProgress,
+                    progressProvider = { ((-currentSwipeX() - 12f) / (wheelMaxPullPx * 0.72f)).coerceIn(0f, 1f) },
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .padding(end = 4.dp)
                 )
             } else {
-                val leftRatio = (-swipeOffsetX.value / swipeThresholdPx).coerceIn(0.14f, 0.30f)
                 Row(
                     modifier = Modifier
                         .matchParentSize()
                         .clip(RoundedCornerShape(22.dp))
-                        .background(leftSwipeAccent.copy(alpha = leftRatio))
+                        .drawBehind {
+                            val ratio = (-currentSwipeX() / swipeThresholdPx).coerceIn(0.14f, 0.30f)
+                            drawRect(color = leftSwipeAccent, alpha = ratio)
+                        }
                         .padding(end = 22.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
                 ) {
                     Text(
-                        text = if (-swipeOffsetX.value >= swipeThresholdPx) todayLeftSwipeAction.releaseHint else todayLeftSwipeAction.swipeHint,
+                        text = if (pastLeftThreshold) todayLeftSwipeAction.releaseHint else todayLeftSwipeAction.swipeHint,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = leftSwipeAccent
@@ -1834,37 +1867,44 @@ fun MetallicSpotlightTaskCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer {
-                    translationX = swipeOffsetX.value
-                    translationY = wheelShiftY
-                    rotationZ = if (useWheel && swipeOffsetX.value < 0f) {
-                        wheelTiltDeg + (swipeOffsetX.value / 190f).coerceIn(-1.2f, 0f)
+                    cardWidthPx.floatValue = size.width
+                    val sx = currentSwipeX()
+                    translationX = sx
+                    translationY = if (reduceMotion) 0f else wheelShiftYState.value
+                    rotationZ = if (reduceMotion) 0f else if (useWheel && sx < 0f) {
+                        wheelTiltDegState.value + (sx / 190f).coerceIn(-1.2f, 0f)
                     } else {
-                        (swipeOffsetX.value / 130f).coerceIn(-3.2f, 3.2f)
+                        (sx / 130f).coerceIn(-3.2f, 3.2f)
                     }
-                    alpha = focusAlpha
+                    alpha = tearAlpha.value * focusAlphaState.value
                 }
                 .then(
                     if (enableRightSwipe || canLeftSwipe) {
                         Modifier.pointerInput(task.id, isSwipingDone, enableRightSwipe, canLeftSwipe, useWheel, todayLeftSwipeAction) {
+                            val velocityTracker = VelocityTracker()
                             val deadZonePx = with(density) { 10.dp.toPx() }
+                            val rubberDim = swipeThresholdPx * 1.4f
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 if (isSwipingDone) return@awaitEachGesture
-                                var dragX = 0f
+                                velocityTracker.resetTracking()
+                                var dragX = swipeOffsetX.value
                                 var dragY = 0f
                                 var allowGesture = false
                                 val slop = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
                                     val canDir = (over > 0f && enableRightSwipe) || (over < 0f && canLeftSwipe)
                                     if (canDir) {
                                         change.consume()
-                                        dragX = over
+                                        dragX += over
                                         allowGesture = true
                                     }
                                 }
                                 if (slop == null || !allowGesture) return@awaitEachGesture
 
-                                triggeredThresholdHaptic = false
+                                triggeredThresholdHaptic = abs(dragX) >= swipeThresholdPx
                                 activeWheelSlot = -1
+                                dragVisualX.floatValue = swipeOffsetX.value
+                                isDraggingSwipe.value = true
                                 scope.launch { swipeOffsetX.stop() }
 
                                 var cancelled = false
@@ -1878,6 +1918,7 @@ fun MetallicSpotlightTaskCard(
                                     if (!ch.pressed) break
                                     val delta = ch.positionChange()
                                     ch.consume()
+                                    velocityTracker.addPosition(ch.uptimeMillis, ch.position)
                                     dragX = when {
                                         !enableRightSwipe -> (dragX + delta.x).coerceAtMost(0f)
                                         !canLeftSwipe -> (dragX + delta.x).coerceAtLeast(0f)
@@ -1894,7 +1935,7 @@ fun MetallicSpotlightTaskCard(
                                             } else {
                                                 wheelMaxPullPx * 0.90f + TaskBrainMotion.rubberband(pull - wheelMaxPullPx, wheelMaxPullPx * 0.55f)
                                             }
-                                            scope.launch { swipeOffsetX.snapTo(-visualLeft) }
+                                            dragVisualX.floatValue = -visualLeft
                                             if (visualLeft >= wheelEngagePx) {
                                                 val targetSlot = when {
                                                     dragY < -wheelVerticalStepPx -> 0
@@ -1912,26 +1953,41 @@ fun MetallicSpotlightTaskCard(
                                         } else {
                                             if (activeWheelSlot != -1) activeWheelSlot = -1
                                             val sign = if (dragX >= 0f) 1f else -1f
-                                            val next = sign * ((absRaw - deadZonePx) * 0.9f).coerceIn(0f, swipeThresholdPx * 1.45f)
-                                            scope.launch { swipeOffsetX.snapTo(next) }
-                                            if (abs(next) >= swipeThresholdPx && !triggeredThresholdHaptic) {
+                                            val pull = absRaw - deadZonePx
+                                            val visualX = if (pull <= swipeThresholdPx) {
+                                                sign * pull * 0.92f
+                                            } else {
+                                                sign * (swipeThresholdPx * 0.92f + TaskBrainMotion.rubberband(pull - swipeThresholdPx, rubberDim))
+                                            }
+                                            dragVisualX.floatValue = visualX
+                                            if (abs(visualX) >= swipeThresholdPx && !triggeredThresholdHaptic) {
                                                 triggeredThresholdHaptic = true
                                                 view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                            } else if (abs(next) < swipeThresholdPx * 0.85f && triggeredThresholdHaptic) {
+                                            } else if (abs(visualX) < swipeThresholdPx * 0.85f && triggeredThresholdHaptic) {
                                                 triggeredThresholdHaptic = false
                                             }
                                         }
                                     } else {
                                         if (activeWheelSlot != -1) activeWheelSlot = -1
-                                        if (swipeOffsetX.value != 0f) scope.launch { swipeOffsetX.snapTo(0f) }
+                                        if (dragVisualX.floatValue != 0f) dragVisualX.floatValue = 0f
                                     }
                                 }
 
                                 val chosenSlot = activeWheelSlot
                                 activeWheelSlot = -1
-                                val current = swipeOffsetX.value
+                                val vx = if (cancelled) 0f else velocityTracker.calculateVelocity().x
+                                val current = dragVisualX.floatValue
+                                val projectedX = current + TaskBrainMotion.projectMomentum(vx, decelerationRate = 0.990f)
+                                val flyTargetPx = (cardWidthPx.floatValue.takeIf { it > 1f } ?: 1080f) * 1.15f
+                                val flyDur = if (reduceMotion) 120 else 200
+                                val fadeDur = if (reduceMotion) 110 else 180
+                                val rightCommit = enableRightSwipe && vx >= -220f &&
+                                    (current >= swipeThresholdPx || (current > deadZonePx && vx > 110f && projectedX >= swipeThresholdPx * 1.15f))
+                                val leftSingleCommit = canLeftSwipe && !useWheel && vx <= 220f &&
+                                    (current <= -swipeThresholdPx || (current < -deadZonePx && vx < -110f && projectedX <= -swipeThresholdPx * 1.15f))
+
                                 if (!cancelled && !isSwipingDone) {
-                                    if (enableRightSwipe && current >= swipeThresholdPx) {
+                                    if (rightCommit) {
                                         isSwipingDone = true
                                         val fb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                             HapticFeedbackConstants.CONFIRM
@@ -1940,11 +1996,15 @@ fun MetallicSpotlightTaskCard(
                                         }
                                         view.performHapticFeedback(fb)
                                         scope.launch {
-                                            swipeOffsetX.animateTo(560f, tween(200))
+                                            swipeOffsetX.snapTo(current)
+                                            isDraggingSwipe.value = false
+                                            launch { swipeOffsetX.animateTo(flyTargetPx, tween(flyDur, easing = TaskBrainMotion.EaseOut)) }
+                                            tearAlpha.animateTo(0f, tween(fadeDur, easing = TaskBrainMotion.EaseOut))
                                             latestOnDone()
                                             // 安全复位兜底：若卡片未立即移出组合（如周期任务或撤销），防止永久停留在屏外
                                             delay(450L)
                                             swipeOffsetX.snapTo(0f)
+                                            tearAlpha.snapTo(1f)
                                             isSwipingDone = false
                                         }
                                     } else if (canLeftSwipe && useWheel && chosenSlot in 0..2) {
@@ -1961,20 +2021,26 @@ fun MetallicSpotlightTaskCard(
                                         if (shouldFlyOut) {
                                             isSwipingDone = true
                                             scope.launch {
-                                                swipeOffsetX.animateTo(-560f, tween(200))
+                                                swipeOffsetX.snapTo(current)
+                                                isDraggingSwipe.value = false
+                                                launch { swipeOffsetX.animateTo(-flyTargetPx, tween(flyDur, easing = TaskBrainMotion.EaseOut)) }
+                                                tearAlpha.animateTo(0f, tween(fadeDur, easing = TaskBrainMotion.EaseOut))
                                                 latestOnTodayLeftSwipeAction?.invoke(chosenAction)
                                                 // 若动作未使卡片移出当前列表（如撤销删除/周六延周末等），自动复位防止永久隐身
                                                 delay(450L)
                                                 swipeOffsetX.snapTo(0f)
+                                                tearAlpha.snapTo(1f)
                                                 isSwipingDone = false
                                             }
                                         } else {
                                             latestOnTodayLeftSwipeAction?.invoke(chosenAction)
                                             scope.launch {
-                                                swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.62f, stiffness = 440f))
+                                                swipeOffsetX.snapTo(current)
+                                                isDraggingSwipe.value = false
+                                                swipeOffsetX.animateTo(0f, TaskBrainMotion.SwipeSnapSpring, initialVelocity = vx)
                                             }
                                         }
-                                    } else if (canLeftSwipe && !useWheel && current <= -swipeThresholdPx) {
+                                    } else if (leftSingleCommit) {
                                         val fb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                             HapticFeedbackConstants.CONFIRM
                                         } else {
@@ -1987,26 +2053,36 @@ fun MetallicSpotlightTaskCard(
                                         if (shouldFlyOut) {
                                             isSwipingDone = true
                                             scope.launch {
-                                                swipeOffsetX.animateTo(-560f, tween(200))
+                                                swipeOffsetX.snapTo(current)
+                                                isDraggingSwipe.value = false
+                                                launch { swipeOffsetX.animateTo(-flyTargetPx, tween(flyDur, easing = TaskBrainMotion.EaseOut)) }
+                                                tearAlpha.animateTo(0f, tween(fadeDur, easing = TaskBrainMotion.EaseOut))
                                                 latestOnTodayLeftSwipeAction?.invoke(todayLeftSwipeAction)
                                                 delay(450L)
                                                 swipeOffsetX.snapTo(0f)
+                                                tearAlpha.snapTo(1f)
                                                 isSwipingDone = false
                                             }
                                         } else {
                                             latestOnTodayLeftSwipeAction?.invoke(todayLeftSwipeAction)
                                             scope.launch {
-                                                swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.66f, stiffness = 460f))
+                                                swipeOffsetX.snapTo(current)
+                                                isDraggingSwipe.value = false
+                                                swipeOffsetX.animateTo(0f, TaskBrainMotion.SwipeSnapSpring, initialVelocity = vx)
                                             }
                                         }
                                     } else {
                                         scope.launch {
-                                            swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.64f, stiffness = 460f))
+                                            swipeOffsetX.snapTo(current)
+                                            isDraggingSwipe.value = false
+                                            swipeOffsetX.animateTo(0f, TaskBrainMotion.SwipeSnapSpring, initialVelocity = vx)
                                         }
                                     }
                                 } else {
                                     scope.launch {
-                                        swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.70f, stiffness = 480f))
+                                        swipeOffsetX.snapTo(current)
+                                        isDraggingSwipe.value = false
+                                        swipeOffsetX.animateTo(0f, TaskBrainMotion.SwipeSnapSpring)
                                     }
                                 }
                             }
@@ -2243,11 +2319,21 @@ fun MetallicSpotlightTaskCard(
             }
             }
 
-            // 聚焦态卡内无缝延展：丝滑弹簧物理曲线（消除僵硬卡顿）
+            // 聚焦态卡内无缝延展：与常规票据卡统一强 ease-out 节奏（减弱动效仅纯淡入淡出）
             AnimatedVisibility(
                 visible = isFocused,
-                enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = 460f)) + fadeIn(tween(150)),
-                exit = shrinkVertically(spring(dampingRatio = 0.90f, stiffness = 520f)) + fadeOut(tween(110))
+                enter = if (reduceMotion) {
+                    fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut))
+                } else {
+                    expandVertically(tween(200, easing = TaskBrainMotion.EaseOut)) +
+                        fadeIn(tween(140, easing = TaskBrainMotion.EaseOut))
+                },
+                exit = if (reduceMotion) {
+                    fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut))
+                } else {
+                    shrinkVertically(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut)) +
+                        fadeOut(tween(100, easing = TaskBrainMotion.EaseOut))
+                }
             ) {
                 Column(
                     modifier = Modifier
@@ -2510,13 +2596,14 @@ private fun leftSwipeActionIcon(action: TodayLeftSwipeAction): ImageVector = whe
 private fun LeftSwipeThumbWheelOverlay(
     slots: List<TodayLeftSwipeAction>,
     activeSlotIndex: Int,
-    progress: Float,
+    progressProvider: () -> Float,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalTaskBrainTokens.current
     val density = LocalDensity.current
+    val reduceMotion = rememberReduceMotion()
     val pillShape = remember { RoundedCornerShape(999.dp) }
-    val clampedProgress = progress.coerceIn(0f, 1f)
+    val slideStartPx = remember(density) { with(density) { 18.dp.toPx() } }
 
     Column(
         modifier = modifier,
@@ -2528,12 +2615,11 @@ private fun LeftSwipeThumbWheelOverlay(
             val accent = leftSwipeActionAccent(action, tokens)
             val icon = leftSwipeActionIcon(action)
 
-            // 中槽先绽放、上下两槽微滞后交错弹入
+            // 中槽先绽放、上下两槽微滞后交错弹入（仅在 graphicsLayer 读取 progressProvider，拖动手势全程零重组）
             val staggerOffset = if (idx == 1) 0f else 0.14f
-            val slotReveal = ((clampedProgress - staggerOffset) / (1f - staggerOffset)).coerceIn(0f, 1f)
 
-            val slotScale by animateFloatAsState(
-                targetValue = when {
+            val slotScaleState = animateFloatAsState(
+                targetValue = if (reduceMotion) 1f else when {
                     selected -> 1.13f
                     activeSlotIndex >= 0 -> 0.88f
                     else -> 0.94f
@@ -2542,10 +2628,10 @@ private fun LeftSwipeThumbWheelOverlay(
                 label = "wheelSlotScale_$idx"
             )
             // 右手大拇指自然弧线 `(`：上下两槽微左偏形成包覆弧度，选中时再微向左磁吸靠近卡片
-            val baseArcOffsetDp = if (idx == 1) 0.dp else (-7).dp
-            val activePullDp = if (selected) (-5).dp else 0.dp
-            val slotShiftX by animateDpAsState(
-                targetValue = baseArcOffsetDp + activePullDp,
+            val baseArcOffsetPx = remember(density, idx) { with(density) { (if (idx == 1) 0.dp else (-7).dp).toPx() } }
+            val activePullPx = remember(density) { with(density) { (-5).dp.toPx() } }
+            val slotShiftXPxState = animateFloatAsState(
+                targetValue = if (reduceMotion) 0f else baseArcOffsetPx + (if (selected) activePullPx else 0f),
                 animationSpec = spring(dampingRatio = 0.56f, stiffness = 480f),
                 label = "wheelSlotShiftX_$idx"
             )
@@ -2553,13 +2639,21 @@ private fun LeftSwipeThumbWheelOverlay(
             Surface(
                 modifier = Modifier
                     .graphicsLayer {
-                        val pop = (0.55f + 0.45f * slotReveal) * slotScale
-                        val revealSqueeze = kotlin.math.sin(slotReveal * kotlin.math.PI).toFloat()
-                        transformOrigin = TransformOrigin(1f, 0.5f)
-                        scaleX = (pop * (1f + revealSqueeze * 0.08f)).coerceIn(0.45f, 1.24f)
-                        scaleY = (pop * (1f - revealSqueeze * 0.06f) * if (selected) 0.96f else 1f).coerceIn(0.45f, 1.18f)
+                        val clampedProgress = progressProvider().coerceIn(0f, 1f)
+                        val slotReveal = ((clampedProgress - staggerOffset) / (1f - staggerOffset)).coerceIn(0f, 1f)
                         alpha = (slotReveal * if (selected) 1f else if (activeSlotIndex >= 0) 0.72f else 0.88f).coerceIn(0f, 1f)
-                        translationX = with(density) { slotShiftX.toPx() } + (1f - slotReveal) * with(density) { 18.dp.toPx() }
+                        if (reduceMotion) {
+                            scaleX = 1f
+                            scaleY = 1f
+                            translationX = 0f
+                        } else {
+                            val pop = (0.55f + 0.45f * slotReveal) * slotScaleState.value
+                            val revealSqueeze = kotlin.math.sin(slotReveal * kotlin.math.PI).toFloat()
+                            transformOrigin = TransformOrigin(1f, 0.5f)
+                            scaleX = (pop * (1f + revealSqueeze * 0.08f)).coerceIn(0.45f, 1.24f)
+                            scaleY = (pop * (1f - revealSqueeze * 0.06f) * if (selected) 0.96f else 1f).coerceIn(0.45f, 1.18f)
+                            translationX = slotShiftXPxState.value + (1f - slotReveal) * slideStartPx
+                        }
                     },
                 shape = pillShape,
                 color = if (selected) {
@@ -2652,30 +2746,27 @@ fun CustomizableTaskTicketCard(
     val scope = rememberCoroutineScope()
 
     val task = item.task
+    val reduceMotion = rememberReduceMotion()
     val isTodo = task.status == TaskStatus.TODO
     val isDone = task.status == TaskStatus.DONE
     val isOverdue = isTodo && task.remindAtMillis < System.currentTimeMillis()
 
-    // 倒金字塔权重排版：高权重满宽标准卡，低权重克制内收与紧凑密度；使用无过冲临界阻尼并强夹紧 >=0.dp，彻底杜绝负 padding 崩溃
+    // 倒金字塔权重排版：水平内收改为纯 GPU graphicsLayer.scaleX 驱动（零 LazyColumn 布局重排），垂直内距静态分档
     val pyramidWeightFactor = ((task.weight.coerceIn(45, 90) - 45f) / 45f)
     val applyPyramid = weightPyramidEnabled && isTodo && !isFocused && !isTempFocus
-    val pyramidSideInset by animateDpAsState(
-        targetValue = if (applyPyramid) ((1f - pyramidWeightFactor) * 12f).dp else 0.dp,
+    val pyramidScaleXState = animateFloatAsState(
+        targetValue = if (applyPyramid && !reduceMotion) (0.945f + pyramidWeightFactor * 0.055f) else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 480f),
-        label = "pyramidSideInset"
+        label = "pyramidScaleX"
     )
-    val pyramidVerticalPad by animateDpAsState(
-        targetValue = if (applyPyramid) (9.5f + pyramidWeightFactor * 3.5f).dp else 13.dp,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 480f),
-        label = "pyramidVerticalPad"
-    )
+    val cardVerticalPad = if (applyPyramid) (10.5f + pyramidWeightFactor * 2.5f).dp else 13.dp
     val pyramidTitleSp = if (applyPyramid) (14.5f + pyramidWeightFactor * 1.5f).sp else 16.sp
     val pyramidCompactKeycap = applyPyramid && task.weight < 75
     val pyramidAlphaTarget = if (applyPyramid) (0.88f + pyramidWeightFactor * 0.12f) else 1f
 
-    val focusAlpha by animateFloatAsState(
+    val focusAlphaState = animateFloatAsState(
         targetValue = if (isDimmed) 0.58f else pyramidAlphaTarget,
-        animationSpec = tween(durationMillis = 150),
+        animationSpec = tween(durationMillis = TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut),
         label = "ticketFocusAlpha"
     )
 
@@ -2683,6 +2774,9 @@ fun CustomizableTaskTicketCard(
     var isCompleting by remember(task.id, task.status) { mutableStateOf(false) }
     val swipeOffsetX = remember(task.id, task.status) { Animatable(0f) }
     val tearAlpha = remember(task.id, task.status) { Animatable(1f) }
+    val cardWidthPx = remember(task.id, task.status) { mutableFloatStateOf(0f) }
+    val isDraggingSwipe = remember(task.id, task.status) { mutableStateOf(false) }
+    val dragVisualX = remember(task.id, task.status) { mutableFloatStateOf(0f) }
     val tearThresholdPx = with(density) { 88.dp.toPx() }
     val wheelEngagePx = with(density) { 42.dp.toPx() }
     val wheelMaxPullPx = with(density) { 112.dp.toPx() }
@@ -2703,8 +2797,10 @@ fun CustomizableTaskTicketCard(
     val todoLeftAccent = leftSwipeActionAccent(todayLeftSwipeAction, tokens)
     val todoLeftIcon = leftSwipeActionIcon(todayLeftSwipeAction)
 
-    val wheelTiltDeg by animateFloatAsState(
-        targetValue = when (activeWheelSlot) {
+    fun currentSwipeX(): Float = if (isDraggingSwipe.value) dragVisualX.floatValue else swipeOffsetX.value
+
+    val wheelTiltDegState = animateFloatAsState(
+        targetValue = if (reduceMotion) 0f else when (activeWheelSlot) {
             0 -> -2.6f
             2 -> 2.6f
             else -> 0f
@@ -2712,8 +2808,8 @@ fun CustomizableTaskTicketCard(
         animationSpec = spring(dampingRatio = 0.56f, stiffness = 460f),
         label = "ticketWheelTilt"
     )
-    val wheelShiftY by animateFloatAsState(
-        targetValue = when (activeWheelSlot) {
+    val wheelShiftYState = animateFloatAsState(
+        targetValue = if (reduceMotion) 0f else when (activeWheelSlot) {
             0 -> with(density) { -6.dp.toPx() }
             2 -> with(density) { 6.dp.toPx() }
             else -> 0f
@@ -2721,6 +2817,23 @@ fun CustomizableTaskTicketCard(
         animationSpec = spring(dampingRatio = 0.58f, stiffness = 460f),
         label = "ticketWheelShiftY"
     )
+
+    val swipeBackdropMode by remember(task.id, task.status) {
+        derivedStateOf {
+            val sx = currentSwipeX()
+            when {
+                sx > 12f -> 1
+                sx < -12f -> -1
+                else -> 0
+            }
+        }
+    }
+    val pastRightThreshold by remember(task.id, task.status, tearThresholdPx) {
+        derivedStateOf { currentSwipeX() >= tearThresholdPx }
+    }
+    val pastLeftThreshold by remember(task.id, task.status, tearThresholdPx) {
+        derivedStateOf { -currentSwipeX() >= tearThresholdPx }
+    }
 
     val smartLabel = remember(timezone) { TimeUtils.computeSmartSnooze(timezone).first }
 
@@ -2744,13 +2857,20 @@ fun CustomizableTaskTicketCard(
         view.performHapticFeedback(fb)
     }
 
-    fun triggerTearComplete() {
+    fun resolveFlyOutPx(): Float = (cardWidthPx.floatValue.takeIf { it > 1f } ?: 1080f) * 1.15f
+
+    fun triggerTearComplete(startX: Float) {
         if (isCompleting) return
         isCompleting = true
         triggerConfirmHaptic()
+        val targetX = resolveFlyOutPx()
+        val flyDur = if (reduceMotion) 120 else 200
+        val fadeDur = if (reduceMotion) 110 else 180
         scope.launch {
-            launch { swipeOffsetX.animateTo(560f, tween(220)) }
-            tearAlpha.animateTo(0f, tween(200))
+            swipeOffsetX.snapTo(startX)
+            isDraggingSwipe.value = false
+            launch { swipeOffsetX.animateTo(targetX, tween(flyDur, easing = TaskBrainMotion.EaseOut)) }
+            tearAlpha.animateTo(0f, tween(fadeDur, easing = TaskBrainMotion.EaseOut))
             latestOnDone()
             delay(450L)
             swipeOffsetX.snapTo(0f)
@@ -2759,13 +2879,18 @@ fun CustomizableTaskTicketCard(
         }
     }
 
-    fun triggerSwipeReopen() {
+    fun triggerSwipeReopen(startX: Float) {
         if (isCompleting) return
         isCompleting = true
         triggerConfirmHaptic()
+        val targetX = resolveFlyOutPx()
+        val flyDur = if (reduceMotion) 120 else 200
+        val fadeDur = if (reduceMotion) 110 else 180
         scope.launch {
-            launch { swipeOffsetX.animateTo(560f, tween(220)) }
-            tearAlpha.animateTo(0f, tween(200))
+            swipeOffsetX.snapTo(startX)
+            isDraggingSwipe.value = false
+            launch { swipeOffsetX.animateTo(targetX, tween(flyDur, easing = TaskBrainMotion.EaseOut)) }
+            tearAlpha.animateTo(0f, tween(fadeDur, easing = TaskBrainMotion.EaseOut))
             latestOnReopen()
             delay(450L)
             swipeOffsetX.snapTo(0f)
@@ -2774,13 +2899,18 @@ fun CustomizableTaskTicketCard(
         }
     }
 
-    fun triggerSwipeDelete() {
+    fun triggerSwipeDelete(startX: Float) {
         if (isCompleting) return
         isCompleting = true
         triggerConfirmHaptic()
+        val targetX = -resolveFlyOutPx()
+        val flyDur = if (reduceMotion) 120 else 200
+        val fadeDur = if (reduceMotion) 110 else 180
         scope.launch {
-            launch { swipeOffsetX.animateTo(-560f, tween(220)) }
-            tearAlpha.animateTo(0f, tween(200))
+            swipeOffsetX.snapTo(startX)
+            isDraggingSwipe.value = false
+            launch { swipeOffsetX.animateTo(targetX, tween(flyDur, easing = TaskBrainMotion.EaseOut)) }
+            tearAlpha.animateTo(0f, tween(fadeDur, easing = TaskBrainMotion.EaseOut))
             latestOnDelete()
             delay(450L)
             swipeOffsetX.snapTo(0f)
@@ -2789,7 +2919,7 @@ fun CustomizableTaskTicketCard(
         }
     }
 
-    fun triggerTodoLeftSwipe(chosenAction: TodayLeftSwipeAction) {
+    fun triggerTodoLeftSwipe(chosenAction: TodayLeftSwipeAction, startX: Float, releaseVx: Float) {
         if (isCompleting || !canTodoLeftSwipe || chosenAction == TodayLeftSwipeAction.DISABLED) return
         triggerConfirmHaptic()
         val shouldFlyOut = chosenAction == TodayLeftSwipeAction.DELETE ||
@@ -2797,9 +2927,14 @@ fun CustomizableTaskTicketCard(
             (latestFlyOutOnDefer && chosenAction.removesFromToday)
         if (shouldFlyOut) {
             isCompleting = true
+            val targetX = -resolveFlyOutPx()
+            val flyDur = if (reduceMotion) 120 else 200
+            val fadeDur = if (reduceMotion) 110 else 180
             scope.launch {
-                launch { swipeOffsetX.animateTo(-560f, tween(220)) }
-                tearAlpha.animateTo(0f, tween(200))
+                swipeOffsetX.snapTo(startX)
+                isDraggingSwipe.value = false
+                launch { swipeOffsetX.animateTo(targetX, tween(flyDur, easing = TaskBrainMotion.EaseOut)) }
+                tearAlpha.animateTo(0f, tween(fadeDur, easing = TaskBrainMotion.EaseOut))
                 latestOnTodayLeftSwipeAction?.invoke(chosenAction)
                 // 安全复位兜底：若该项未移出列表（如撤销删除或周六顺延仍在今日），避免永久卡死在屏外
                 delay(450L)
@@ -2810,7 +2945,9 @@ fun CustomizableTaskTicketCard(
         } else {
             latestOnTodayLeftSwipeAction?.invoke(chosenAction)
             scope.launch {
-                swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.62f, stiffness = 440f))
+                swipeOffsetX.snapTo(startX)
+                isDraggingSwipe.value = false
+                swipeOffsetX.animateTo(0f, TaskBrainMotion.SwipeSnapSpring, initialVelocity = releaseVx)
             }
         }
     }
@@ -2818,51 +2955,54 @@ fun CustomizableTaskTicketCard(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = pyramidSideInset.coerceAtLeast(0.dp))
-            .zIndex(if (activeWheelSlot >= 0 || swipeOffsetX.value < -12f) 14f else if (isFocused) 2f else 0f)
+            .zIndex(if (activeWheelSlot >= 0 || swipeBackdropMode == -1) 14f else if (isFocused) 2f else 0f)
     ) {
-        if (isTodo && enableRightSwipe && swipeOffsetX.value > 12f) {
+        if (isTodo && enableRightSwipe && swipeBackdropMode == 1) {
             Row(
                 modifier = Modifier
                     .matchParentSize()
                     .clip(RoundedCornerShape(18.dp))
-                    .background(tokens.semanticGreen.copy(alpha = (swipeOffsetX.value / tearThresholdPx).coerceIn(0.08f, 0.22f)))
+                    .drawBehind {
+                        val ratio = (currentSwipeX() / tearThresholdPx).coerceIn(0.08f, 0.22f)
+                        drawRect(color = tokens.semanticGreen, alpha = ratio)
+                    }
                     .padding(start = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(Icons.Default.Check, null, tint = tokens.semanticGreen, modifier = Modifier.size(18.dp))
                 Text(
-                    text = if (swipeOffsetX.value >= tearThresholdPx) "松手撕票完成" else "右滑撕票完成",
+                    text = if (pastRightThreshold) "松手撕票完成" else "右滑撕票完成",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = tokens.semanticGreen
                 )
             }
-        } else if (canTodoLeftSwipe && swipeOffsetX.value < -12f) {
+        } else if (canTodoLeftSwipe && swipeBackdropMode == -1) {
             if (useWheel) {
-                val bloomProgress = ((-swipeOffsetX.value - 12f) / (wheelMaxPullPx * 0.72f)).coerceIn(0f, 1f)
                 LeftSwipeThumbWheelOverlay(
                     slots = wheelSlots,
                     activeSlotIndex = activeWheelSlot,
-                    progress = bloomProgress,
+                    progressProvider = { ((-currentSwipeX() - 12f) / (wheelMaxPullPx * 0.72f)).coerceIn(0f, 1f) },
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .padding(end = 4.dp)
                 )
             } else {
-                val leftRatio = (-swipeOffsetX.value / tearThresholdPx).coerceIn(0.10f, 0.26f)
                 Row(
                     modifier = Modifier
                         .matchParentSize()
                         .clip(RoundedCornerShape(18.dp))
-                        .background(todoLeftAccent.copy(alpha = leftRatio))
+                        .drawBehind {
+                            val ratio = (-currentSwipeX() / tearThresholdPx).coerceIn(0.10f, 0.26f)
+                            drawRect(color = todoLeftAccent, alpha = ratio)
+                        }
                         .padding(end = 20.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
                 ) {
                     Text(
-                        text = if (-swipeOffsetX.value >= tearThresholdPx) todayLeftSwipeAction.releaseHint else todayLeftSwipeAction.swipeHint,
+                        text = if (pastLeftThreshold) todayLeftSwipeAction.releaseHint else todayLeftSwipeAction.swipeHint,
                         style = MaterialTheme.typography.labelMedium,
                         fontWeight = FontWeight.Bold,
                         color = todoLeftAccent
@@ -2870,37 +3010,42 @@ fun CustomizableTaskTicketCard(
                     Icon(todoLeftIcon, null, tint = todoLeftAccent, modifier = Modifier.size(18.dp))
                 }
             }
-        } else if (isDone && swipeOffsetX.value > 12f) {
+        } else if (isDone && swipeBackdropMode == 1) {
             Row(
                 modifier = Modifier
                     .matchParentSize()
                     .clip(RoundedCornerShape(18.dp))
-                    .background(tokens.accentBlue.copy(alpha = (swipeOffsetX.value / tearThresholdPx).coerceIn(0.08f, 0.24f)))
+                    .drawBehind {
+                        val ratio = (currentSwipeX() / tearThresholdPx).coerceIn(0.08f, 0.24f)
+                        drawRect(color = tokens.accentBlue, alpha = ratio)
+                    }
                     .padding(start = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Icon(Icons.Default.Restore, null, tint = tokens.accentBlue, modifier = Modifier.size(18.dp))
                 Text(
-                    text = if (swipeOffsetX.value >= tearThresholdPx) "松手恢复到今日" else "右滑恢复待办",
+                    text = if (pastRightThreshold) "松手恢复到今日" else "右滑恢复待办",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = tokens.accentBlue
                 )
             }
-        } else if (isDone && swipeOffsetX.value < -12f) {
-            val leftRatio = (-swipeOffsetX.value / tearThresholdPx).coerceIn(0.10f, 0.26f)
+        } else if (isDone && swipeBackdropMode == -1) {
             Row(
                 modifier = Modifier
                     .matchParentSize()
                     .clip(RoundedCornerShape(18.dp))
-                    .background(tokens.semanticUrgent.copy(alpha = leftRatio))
+                    .drawBehind {
+                        val ratio = (-currentSwipeX() / tearThresholdPx).coerceIn(0.10f, 0.26f)
+                        drawRect(color = tokens.semanticUrgent, alpha = ratio)
+                    }
                     .padding(end = 20.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.End)
             ) {
                 Text(
-                    text = if (-swipeOffsetX.value >= tearThresholdPx) "松手删除" else "左滑删除",
+                    text = if (pastLeftThreshold) "松手删除" else "左滑删除",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = tokens.semanticUrgent
@@ -2914,14 +3059,18 @@ fun CustomizableTaskTicketCard(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer {
-                    translationX = swipeOffsetX.value
-                    translationY = wheelShiftY
-                    rotationZ = if (useWheel && swipeOffsetX.value < 0f) {
-                        wheelTiltDeg + (swipeOffsetX.value / 190f).coerceIn(-1.2f, 0f)
+                    cardWidthPx.floatValue = size.width
+                    val sx = currentSwipeX()
+                    transformOrigin = TransformOrigin.Center
+                    scaleX = pyramidScaleXState.value
+                    translationX = sx
+                    translationY = if (reduceMotion) 0f else wheelShiftYState.value
+                    rotationZ = if (reduceMotion) 0f else if (useWheel && sx < 0f) {
+                        wheelTiltDegState.value + (sx / 190f).coerceIn(-1.2f, 0f)
                     } else {
-                        (swipeOffsetX.value / 110f).coerceIn(-3.0f, 3.6f)
+                        (sx / 110f).coerceIn(-3.0f, 3.6f)
                     }
-                    alpha = tearAlpha.value * focusAlpha
+                    alpha = tearAlpha.value * focusAlphaState.value
                 }
                 .then(
                     if ((isTodo && (enableRightSwipe || canTodoLeftSwipe)) || isDone) {
@@ -2951,6 +3100,8 @@ fun CustomizableTaskTicketCard(
                                 }
                                 if (slop == null || !allowGesture) return@awaitEachGesture
 
+                                dragVisualX.floatValue = swipeOffsetX.value
+                                isDraggingSwipe.value = true
                                 scope.launch { swipeOffsetX.stop() }
                                 triggeredThresholdHaptic = abs(rawDragX) >= tearThresholdPx
                                 activeWheelSlot = -1
@@ -2986,7 +3137,7 @@ fun CustomizableTaskTicketCard(
                                             } else {
                                                 wheelMaxPullPx * 0.90f + TaskBrainMotion.rubberband(pull - wheelMaxPullPx, wheelMaxPullPx * 0.55f)
                                             }
-                                            scope.launch { swipeOffsetX.snapTo(-visualLeft) }
+                                            dragVisualX.floatValue = -visualLeft
                                             if (visualLeft >= wheelEngagePx) {
                                                 val targetSlot = when {
                                                     rawDragY < -wheelVerticalStepPx -> 0
@@ -3009,7 +3160,7 @@ fun CustomizableTaskTicketCard(
                                             } else {
                                                 sign * (tearThresholdPx * 0.92f + TaskBrainMotion.rubberband(absRaw - tearThresholdPx, rubberDim))
                                             }
-                                            scope.launch { swipeOffsetX.snapTo(visualX) }
+                                            dragVisualX.floatValue = visualX
                                             if (abs(visualX) >= tearThresholdPx && !triggeredThresholdHaptic) {
                                                 triggeredThresholdHaptic = true
                                                 view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
@@ -3019,38 +3170,47 @@ fun CustomizableTaskTicketCard(
                                         }
                                     } else {
                                         if (activeWheelSlot != -1) activeWheelSlot = -1
-                                        if (swipeOffsetX.value != 0f) scope.launch { swipeOffsetX.snapTo(0f) }
+                                        if (dragVisualX.floatValue != 0f) dragVisualX.floatValue = 0f
                                     }
                                 }
 
                                 val chosenSlot = activeWheelSlot
                                 activeWheelSlot = -1
-                                val vx = velocityTracker.calculateVelocity().x
-                                val currentX = swipeOffsetX.value
+                                val vx = if (cancelled) 0f else velocityTracker.calculateVelocity().x
+                                val currentX = dragVisualX.floatValue
                                 val projectedX = currentX + TaskBrainMotion.projectMomentum(vx, decelerationRate = 0.990f)
+                                val rightTriggered = vx >= -220f &&
+                                    (currentX >= tearThresholdPx || (currentX > deadZonePx && vx > 110f && projectedX >= tearThresholdPx * 1.15f))
+                                val leftTriggered = vx <= 220f &&
+                                    (currentX <= -tearThresholdPx || (currentX < -deadZonePx && vx < -110f && projectedX <= -tearThresholdPx * 1.15f))
+
                                 if (!cancelled) {
                                     when {
-                                        isTodo && enableRightSwipe && (currentX >= tearThresholdPx || (currentX > deadZonePx && projectedX >= tearThresholdPx * 1.15f)) ->
-                                            triggerTearComplete()
+                                        isTodo && enableRightSwipe && rightTriggered ->
+                                            triggerTearComplete(currentX)
                                         canTodoLeftSwipe && useWheel && chosenSlot in 0..2 ->
-                                            triggerTodoLeftSwipe(latestWheelSlots[chosenSlot])
-                                        canTodoLeftSwipe && !useWheel && (currentX <= -tearThresholdPx || (currentX < -deadZonePx && projectedX <= -tearThresholdPx * 1.15f)) ->
-                                            triggerTodoLeftSwipe(todayLeftSwipeAction)
-                                        isDone && (currentX >= tearThresholdPx || (currentX > deadZonePx && projectedX >= tearThresholdPx * 1.15f)) ->
-                                            triggerSwipeReopen()
-                                        isDone && (currentX <= -tearThresholdPx || (currentX < -deadZonePx && projectedX <= -tearThresholdPx * 1.15f)) ->
-                                            triggerSwipeDelete()
+                                            triggerTodoLeftSwipe(latestWheelSlots[chosenSlot], currentX, vx)
+                                        canTodoLeftSwipe && !useWheel && leftTriggered ->
+                                            triggerTodoLeftSwipe(todayLeftSwipeAction, currentX, vx)
+                                        isDone && rightTriggered ->
+                                            triggerSwipeReopen(currentX)
+                                        isDone && leftTriggered ->
+                                            triggerSwipeDelete(currentX)
                                         else -> scope.launch {
+                                            swipeOffsetX.snapTo(currentX)
+                                            isDraggingSwipe.value = false
                                             swipeOffsetX.animateTo(
                                                 targetValue = 0f,
-                                                animationSpec = spring(dampingRatio = 0.64f, stiffness = 440f),
+                                                animationSpec = TaskBrainMotion.SwipeSnapSpring,
                                                 initialVelocity = vx
                                             )
                                         }
                                     }
                                 } else {
                                     scope.launch {
-                                        swipeOffsetX.animateTo(0f, spring(dampingRatio = 0.72f, stiffness = 480f))
+                                        swipeOffsetX.snapTo(currentX)
+                                        isDraggingSwipe.value = false
+                                        swipeOffsetX.animateTo(0f, TaskBrainMotion.SwipeSnapSpring)
                                     }
                                 }
                             }
@@ -3132,8 +3292,8 @@ fun CustomizableTaskTicketCard(
                         .padding(
                             start = 16.dp,
                             end = 12.dp,
-                            top = pyramidVerticalPad.coerceAtLeast(0.dp),
-                            bottom = pyramidVerticalPad.coerceAtLeast(0.dp)
+                            top = cardVerticalPad,
+                            bottom = cardVerticalPad
                         ),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -3272,11 +3432,10 @@ fun CustomizableTaskTicketCard(
             }
 
             // 下半部：强 ease-out 克制展开/收起（减弱动效时仅纯淡入淡出）
-            val reduceMotion = rememberReduceMotion()
             AnimatedVisibility(
                 visible = isFocused,
-                enter = if (reduceMotion) fadeIn(tween(TaskBrainMotion.MICRO_MS)) else expandVertically(tween(200, easing = TaskBrainMotion.EaseOut)) + fadeIn(tween(140, easing = TaskBrainMotion.EaseOut)),
-                exit = if (reduceMotion) fadeOut(tween(110)) else shrinkVertically(tween(160, easing = TaskBrainMotion.EaseOut)) + fadeOut(tween(100, easing = TaskBrainMotion.EaseOut))
+                enter = if (reduceMotion) fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut)) else expandVertically(tween(200, easing = TaskBrainMotion.EaseOut)) + fadeIn(tween(140, easing = TaskBrainMotion.EaseOut)),
+                exit = if (reduceMotion) fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut)) else shrinkVertically(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut)) + fadeOut(tween(100, easing = TaskBrainMotion.EaseOut))
             ) {
                 Column(
                     modifier = Modifier
@@ -3914,16 +4073,22 @@ fun PermanentQuickCaptureBar(
 
             Layout(
                 content = {
-                    // Child 0: 展开键盘时的「+」收起钮（承接液滴融合后的横向压扁再饱满回弹）
+                    // Child 0: 展开键盘时的「+」收起钮（承接液滴融合后的横向压扁再饱满回弹；减弱动效时原地纯淡入淡出）
                     Box(
                         modifier = Modifier.graphicsLayer {
                             val plusVis = (1f - toolsExpandProgress * 1.95f).coerceIn(0f, 1f)
-                            val mergeBulge = kotlin.math.sin(plusVis * kotlin.math.PI).toFloat()
                             alpha = plusVis
-                            transformOrigin = TransformOrigin(0.5f, 0.5f)
-                            scaleX = (0.58f + 0.42f * plusVis - mergeBulge * 0.10f).coerceIn(0.45f, 1.15f)
-                            scaleY = (0.72f + 0.28f * plusVis + mergeBulge * 0.14f).coerceIn(0.55f, 1.18f)
-                            rotationZ = (1f - plusVis) * 45f
+                            if (reduceMotionBar) {
+                                scaleX = 1f
+                                scaleY = 1f
+                                rotationZ = 0f
+                            } else {
+                                val mergeBulge = kotlin.math.sin(plusVis * kotlin.math.PI).toFloat()
+                                transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                scaleX = (0.58f + 0.42f * plusVis - mergeBulge * 0.10f).coerceIn(0.45f, 1.15f)
+                                scaleY = (0.72f + 0.28f * plusVis + mergeBulge * 0.14f).coerceIn(0.55f, 1.18f)
+                                rotationZ = (1f - plusVis) * 45f
+                            }
                         }
                     ) {
                         DetachedGlassIconCircle(
@@ -3938,7 +4103,7 @@ fun PermanentQuickCaptureBar(
                         )
                     }
 
-                    // Child 1: 拍照 / 相册 / 附件三枚图标（向右壁贴边液态挤压：横向受压变窄、纵向体积守恒微鼓）
+                    // Child 1: 拍照 / 相册 / 附件三枚图标（向右壁贴边液态挤压；减弱动效时原地纯淡入淡出）
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -3949,12 +4114,18 @@ fun PermanentQuickCaptureBar(
                             modifier = Modifier.graphicsLayer {
                                 val p = ((toolsExpandProgress - 0.12f) / 0.88f).coerceIn(0f, 1.14f)
                                 val clamped = p.coerceIn(0f, 1f)
-                                val bulge = kotlin.math.sin((1f - clamped) * kotlin.math.PI).toFloat()
                                 alpha = clamped
-                                transformOrigin = TransformOrigin(1f, 0.5f)
-                                scaleX = (0.36f + 0.64f * p).coerceIn(0.32f, 1.10f)
-                                scaleY = (0.76f + 0.24f * clamped + bulge * 0.17f - (p - clamped) * 0.35f).coerceIn(0.68f, 1.18f)
-                                translationX = (1f - p.coerceIn(0f, 1.06f)) * iconGlidePx * 1.45f
+                                if (reduceMotionBar) {
+                                    scaleX = 1f
+                                    scaleY = 1f
+                                    translationX = 0f
+                                } else {
+                                    val bulge = kotlin.math.sin((1f - clamped) * kotlin.math.PI).toFloat()
+                                    transformOrigin = TransformOrigin(1f, 0.5f)
+                                    scaleX = (0.36f + 0.64f * p).coerceIn(0.32f, 1.10f)
+                                    scaleY = (0.76f + 0.24f * clamped + bulge * 0.17f - (p - clamped) * 0.35f).coerceIn(0.68f, 1.18f)
+                                    translationX = (1f - p.coerceIn(0f, 1.06f)) * iconGlidePx * 1.45f
+                                }
                             }
                         ) {
                             DetachedGlassIconCircle(
@@ -3974,12 +4145,18 @@ fun PermanentQuickCaptureBar(
                             modifier = Modifier.graphicsLayer {
                                 val p = ((toolsExpandProgress - 0.06f) / 0.94f).coerceIn(0f, 1.14f)
                                 val clamped = p.coerceIn(0f, 1f)
-                                val bulge = kotlin.math.sin((1f - clamped) * kotlin.math.PI).toFloat()
                                 alpha = clamped
-                                transformOrigin = TransformOrigin(1f, 0.5f)
-                                scaleX = (0.40f + 0.60f * p).coerceIn(0.36f, 1.10f)
-                                scaleY = (0.78f + 0.22f * clamped + bulge * 0.15f - (p - clamped) * 0.32f).coerceIn(0.70f, 1.16f)
-                                translationX = (1f - p.coerceIn(0f, 1.06f)) * iconGlidePx
+                                if (reduceMotionBar) {
+                                    scaleX = 1f
+                                    scaleY = 1f
+                                    translationX = 0f
+                                } else {
+                                    val bulge = kotlin.math.sin((1f - clamped) * kotlin.math.PI).toFloat()
+                                    transformOrigin = TransformOrigin(1f, 0.5f)
+                                    scaleX = (0.40f + 0.60f * p).coerceIn(0.36f, 1.10f)
+                                    scaleY = (0.78f + 0.22f * clamped + bulge * 0.15f - (p - clamped) * 0.32f).coerceIn(0.70f, 1.16f)
+                                    translationX = (1f - p.coerceIn(0f, 1.06f)) * iconGlidePx
+                                }
                             }
                         ) {
                             DetachedGlassIconCircle(
@@ -3999,12 +4176,18 @@ fun PermanentQuickCaptureBar(
                             modifier = Modifier.graphicsLayer {
                                 val p = (toolsExpandProgress * 1.08f).coerceIn(0f, 1.14f)
                                 val clamped = p.coerceIn(0f, 1f)
-                                val bulge = kotlin.math.sin((1f - clamped) * kotlin.math.PI).toFloat()
                                 alpha = clamped
-                                transformOrigin = TransformOrigin(1f, 0.5f)
-                                scaleX = (0.46f + 0.54f * p).coerceIn(0.42f, 1.10f)
-                                scaleY = (0.80f + 0.20f * clamped + bulge * 0.12f - (p - clamped) * 0.28f).coerceIn(0.72f, 1.14f)
-                                translationX = (1f - p.coerceIn(0f, 1.06f)) * iconGlidePx * 0.6f
+                                if (reduceMotionBar) {
+                                    scaleX = 1f
+                                    scaleY = 1f
+                                    translationX = 0f
+                                } else {
+                                    val bulge = kotlin.math.sin((1f - clamped) * kotlin.math.PI).toFloat()
+                                    transformOrigin = TransformOrigin(1f, 0.5f)
+                                    scaleX = (0.46f + 0.54f * p).coerceIn(0.42f, 1.10f)
+                                    scaleY = (0.80f + 0.20f * clamped + bulge * 0.12f - (p - clamped) * 0.28f).coerceIn(0.72f, 1.14f)
+                                    translationX = (1f - p.coerceIn(0f, 1.06f)) * iconGlidePx * 0.6f
+                                }
                             }
                         ) {
                             DetachedGlassIconCircle(
@@ -5225,39 +5408,51 @@ fun ObsidianInWindowBottomSheet(
     fillMaxHeight: Boolean = false,
     showDragHandle: Boolean = true,
     enableDragToDismiss: Boolean = true,
+    onDismissFinished: (() -> Unit)? = null,
     content: @Composable ColumnScope.(requestClose: () -> Unit) -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
     val reduceMotion = rememberReduceMotion()
     val scrimColor = MaterialTheme.colorScheme.scrim
     val latestOnDismiss by rememberUpdatedState(onDismiss)
+    val latestOnDismissFinished by rememberUpdatedState(onDismissFinished)
 
     var isRendered by remember { mutableStateOf(visible) }
     val progress = remember { Animatable(if (visible) 1f else 0f) }
     val dragExtraOffsetPx = remember { Animatable(0f) }
+    val isDraggingHandle = remember { mutableStateOf(false) }
+    val dragVisualOffsetY = remember { mutableFloatStateOf(0f) }
+    val measuredHeightPx = remember { mutableFloatStateOf(0f) }
     val scope = rememberCoroutineScope()
+
+    fun currentDragExtraY(): Float = if (isDraggingHandle.value) dragVisualOffsetY.floatValue else dragExtraOffsetPx.value
 
     LaunchedEffect(visible) {
         if (visible) {
             isRendered = true
+            isDraggingHandle.value = false
+            dragVisualOffsetY.floatValue = 0f
             dragExtraOffsetPx.snapTo(0f)
             progress.animateTo(
                 targetValue = 1f,
                 animationSpec = tween(
-                    durationMillis = if (reduceMotion) 100 else 210,
-                    easing = TaskBrainMotion.EaseDrawer
+                    durationMillis = if (reduceMotion) TaskBrainMotion.PRESS_MS else 240,
+                    easing = if (reduceMotion) TaskBrainMotion.EaseOut else TaskBrainMotion.EaseDrawer
                 )
             )
         } else if (isRendered) {
             progress.animateTo(
                 targetValue = 0f,
                 animationSpec = tween(
-                    durationMillis = if (reduceMotion) 80 else 155,
-                    easing = FastOutLinearInEasing
+                    durationMillis = if (reduceMotion) 90 else TaskBrainMotion.TAB_ENTER_MS,
+                    easing = TaskBrainMotion.EaseOut
                 )
             )
+            isDraggingHandle.value = false
+            dragVisualOffsetY.floatValue = 0f
             dragExtraOffsetPx.snapTo(0f)
             isRendered = false
+            latestOnDismissFinished?.invoke()
         }
     }
 
@@ -5270,8 +5465,10 @@ fun ObsidianInWindowBottomSheet(
     val sheetShape = remember { RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp) }
     val scrimInteraction = remember { MutableInteractionSource() }
     val panelInteraction = remember { MutableInteractionSource() }
-    val dismissThresholdPx = with(LocalDensity.current) { 56.dp.toPx() }
-    var panelHeightPx by remember { mutableIntStateOf(1400) }
+    val density = LocalDensity.current
+    val dismissThresholdPx = with(density) { 72.dp.toPx() }
+    val fastDismissMinDragPx = with(density) { 12.dp.toPx() }
+    val rubberUpDimPx = with(density) { 48.dp.toPx() }
     val requestClose: () -> Unit = remember { { latestOnDismiss() } }
 
     Box(
@@ -5280,12 +5477,15 @@ fun ObsidianInWindowBottomSheet(
             .zIndex(50f),
         contentAlignment = Alignment.BottomCenter
     ) {
-        // 遮罩：drawBehind 直接读取动画进度，不分配额外全屏离屏缓冲
+        // 遮罩：drawBehind 直接读取动画进度与下拉拖拽联动，零离屏缓冲分配
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .drawBehind {
-                    val alpha = progress.value.coerceIn(0f, 1f)
+                    val dragFrac = if (!reduceMotion && measuredHeightPx.floatValue > 1f) {
+                        (currentDragExtraY() / measuredHeightPx.floatValue).coerceIn(0f, 1f)
+                    } else 0f
+                    val alpha = (progress.value * (1f - dragFrac)).coerceIn(0f, 1f)
                     if (alpha > 0.001f) {
                         drawRect(color = scrimColor, alpha = alpha)
                     }
@@ -5298,7 +5498,7 @@ fun ObsidianInWindowBottomSheet(
                 }
         )
 
-    val screenMaxHeight = (LocalConfiguration.current.screenHeightDp * maxHeightFraction).dp
+        val screenMaxHeight = (LocalConfiguration.current.screenHeightDp * maxHeightFraction).dp
 
         Surface(
             modifier = Modifier
@@ -5308,11 +5508,18 @@ fun ObsidianInWindowBottomSheet(
                     if (fillMaxHeight) Modifier.fillMaxHeight(maxHeightFraction)
                     else Modifier.heightIn(max = screenMaxHeight)
                 )
-                .onSizeChanged { panelHeightPx = it.height.coerceAtLeast(1) }
                 .graphicsLayer {
                     val p = progress.value
-                    translationY = ((1f - p) * panelHeightPx) + dragExtraOffsetPx.value
-                    alpha = (p * 1.6f).coerceIn(0f, 1f)
+                    measuredHeightPx.floatValue = size.height
+                    if (reduceMotion) {
+                        translationY = 0f
+                        alpha = p.coerceIn(0f, 1f)
+                    } else {
+                        val dragExtra = currentDragExtraY()
+                        // 退出时随 p 连续衔接当前下拉位置滑出底边，零跳变
+                        translationY = ((1f - p) * size.height) + dragExtra * p
+                        alpha = (p * 1.6f).coerceIn(0f, 1f)
+                    }
                 }
                 .clickable(
                     interactionSource = panelInteraction,
@@ -5337,35 +5544,62 @@ fun ObsidianInWindowBottomSheet(
                             .height(26.dp)
                             .then(
                                 if (enableDragToDismiss) {
-                                    Modifier.pointerInput(dismissThresholdPx) {
-                                        var dragY = 0f
+                                    Modifier.pointerInput(dismissThresholdPx, rubberUpDimPx) {
+                                        val velocityTracker = VelocityTracker()
+                                        var rawDragY = 0f
                                         detectVerticalDragGestures(
-                                            onDragStart = { dragY = 0f },
+                                            onDragStart = {
+                                                velocityTracker.resetTracking()
+                                                val liveY = dragExtraOffsetPx.value
+                                                rawDragY = liveY
+                                                dragVisualOffsetY.floatValue = liveY
+                                                isDraggingHandle.value = true
+                                                scope.launch { dragExtraOffsetPx.stop() }
+                                            },
                                             onVerticalDrag = { change, dragAmount ->
                                                 change.consume()
-                                                dragY = (dragY + dragAmount).coerceAtLeast(0f)
-                                                scope.launch { dragExtraOffsetPx.snapTo(dragY * 0.72f) }
+                                                velocityTracker.addPosition(change.uptimeMillis, change.position)
+                                                rawDragY += dragAmount
+                                                dragVisualOffsetY.floatValue = if (rawDragY >= 0f) {
+                                                    rawDragY
+                                                } else {
+                                                    -TaskBrainMotion.rubberband(-rawDragY, rubberUpDimPx, constant = 0.55f)
+                                                }
                                             },
                                             onDragEnd = {
-                                                if (dragY >= dismissThresholdPx) {
-                                                    dragY = 0f
+                                                val vy = velocityTracker.calculateVelocity().y
+                                                val releaseY = dragVisualOffsetY.floatValue
+                                                val flickedBackUp = vy < -220f
+                                                val fastDownFlick = (vy >= 110f && rawDragY > fastDismissMinDragPx) || vy >= 500f
+                                                val shouldDismiss = !flickedBackUp && (rawDragY >= dismissThresholdPx || fastDownFlick)
+                                                rawDragY = 0f
+                                                if (shouldDismiss) {
+                                                    scope.launch {
+                                                        dragExtraOffsetPx.snapTo(releaseY.coerceAtLeast(0f))
+                                                        isDraggingHandle.value = false
+                                                    }
                                                     latestOnDismiss()
                                                 } else {
-                                                    dragY = 0f
                                                     scope.launch {
+                                                        dragExtraOffsetPx.snapTo(releaseY)
+                                                        isDraggingHandle.value = false
                                                         dragExtraOffsetPx.animateTo(
-                                                            0f,
-                                                            spring(dampingRatio = 0.82f, stiffness = 520f)
+                                                            targetValue = 0f,
+                                                            animationSpec = spring(dampingRatio = 0.84f, stiffness = 520f),
+                                                            initialVelocity = vy
                                                         )
                                                     }
                                                 }
                                             },
                                             onDragCancel = {
-                                                dragY = 0f
+                                                val releaseY = dragVisualOffsetY.floatValue
+                                                rawDragY = 0f
                                                 scope.launch {
+                                                    dragExtraOffsetPx.snapTo(releaseY)
+                                                    isDraggingHandle.value = false
                                                     dragExtraOffsetPx.animateTo(
-                                                        0f,
-                                                        spring(dampingRatio = 0.82f, stiffness = 520f)
+                                                        targetValue = 0f,
+                                                        animationSpec = spring(dampingRatio = 0.84f, stiffness = 520f)
                                                     )
                                                 }
                                             }

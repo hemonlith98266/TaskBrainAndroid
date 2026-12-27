@@ -14,8 +14,10 @@ import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.updateTransition
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
@@ -87,6 +89,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -462,13 +465,14 @@ fun FocusScreen(
                 verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                val headerTitleKey = if (topSection == TopSection.CALENDAR) -1 else selectedTab.ordinal
+                val headerTitleKey = if (topSection == TopSection.CALENDAR) 3 else selectedTab.ordinal
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     AnimatedContent(
                         targetState = headerTitleKey,
                         transitionSpec = {
                             if (reduceMotion) {
-                                fadeIn(tween(120)) togetherWith fadeOut(tween(90))
+                                fadeIn(tween(TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut)) togetherWith
+                                    fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut))
                             } else {
                                 val dir = if (targetState > initialState) 1 else -1
                                 (fadeIn(tween(TaskBrainMotion.TAB_ENTER_MS, easing = TaskBrainMotion.EaseOut)) +
@@ -480,7 +484,7 @@ fun FocusScreen(
                         label = "headerTitleSwitch"
                     ) { key ->
                         val titleText = when (key) {
-                            -1 -> "日历"
+                            3 -> "日历"
                             0 -> "今天"
                             1 -> "全部"
                             else -> "已完成"
@@ -526,7 +530,25 @@ fun FocusScreen(
                 }
             }
 
-            AnimatedVisibility(visible = searchActive) {
+            AnimatedVisibility(
+                visible = searchActive,
+                enter = if (reduceMotion) {
+                    fadeIn(tween(TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut))
+                } else {
+                    expandVertically(
+                        animationSpec = tween(TaskBrainMotion.TAB_ENTER_MS, easing = TaskBrainMotion.EaseOut),
+                        expandFrom = Alignment.Top
+                    ) + fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut))
+                },
+                exit = if (reduceMotion) {
+                    fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut))
+                } else {
+                    shrinkVertically(
+                        animationSpec = tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut),
+                        shrinkTowards = Alignment.Top
+                    ) + fadeOut(tween(90, easing = TaskBrainMotion.EaseOut))
+                }
+            ) {
                 ObsidianTextField(
                     value = searchQuery,
                     onValueChange = onSearchQueryChange,
@@ -597,16 +619,25 @@ fun FocusScreen(
                             if (focusedTaskId == id) focusedTaskId = null
                             onDeleteTask(id)
                         },
-                        modifier = remember(calActive, stageSlidePx) {
+                        modifier = remember(calActive, stageSlidePx, reduceMotion) {
                             Modifier
                                 .zIndex(if (calActive) 1f else 0f)
                                 .graphicsLayer {
                                     val p = calendarFractionState.value
-                                    alpha = p
+                                    val shapedAlpha = if (calActive) {
+                                        if (reduceMotion) ((p - 0.15f) / 0.85f).coerceIn(0f, 1f)
+                                        else ((p - 0.22f) / 0.78f).coerceIn(0f, 1f)
+                                    } else {
+                                        if (reduceMotion) (p * 1.5f - 0.5f).coerceIn(0f, 1f)
+                                        else (p * 1.6f - 0.6f).coerceIn(0f, 1f)
+                                    }
+                                    alpha = shapedAlpha
                                     translationX = (1f - p) * stageSlidePx
                                 }
                                 .drawWithContent {
-                                    if (calendarFractionState.value > 0.001f) drawContent()
+                                    val p = calendarFractionState.value
+                                    val visibleAlpha = if (calActive) p else (p * 1.6f - 0.6f)
+                                    if (visibleAlpha > 0.001f) drawContent()
                                 }
                                 .blockInactiveSection(!calActive)
                                 .then(if (calActive) Modifier else Modifier.clearAndSetSemantics {})
@@ -677,16 +708,26 @@ fun FocusScreen(
                         onDeleteTask(id)
                     },
                     onReorderTask = onReorderTask,
-                    modifier = remember(listActive, stageSlidePx) {
+                    modifier = remember(listActive, stageSlidePx, reduceMotion) {
                         Modifier
                             .zIndex(if (listActive) 1f else 0f)
                             .graphicsLayer {
                                 val p = calendarFractionState.value
-                                alpha = 1f - p
+                                val listP = 1f - p
+                                val shapedAlpha = if (listActive) {
+                                    if (reduceMotion) ((listP - 0.15f) / 0.85f).coerceIn(0f, 1f)
+                                    else ((listP - 0.22f) / 0.78f).coerceIn(0f, 1f)
+                                } else {
+                                    if (reduceMotion) (listP * 1.5f - 0.5f).coerceIn(0f, 1f)
+                                    else (listP * 1.6f - 0.6f).coerceIn(0f, 1f)
+                                }
+                                alpha = shapedAlpha
                                 translationX = -p * stageSlidePx
                             }
                             .drawWithContent {
-                                if (1f - calendarFractionState.value > 0.001f) drawContent()
+                                val listP = 1f - calendarFractionState.value
+                                val visibleAlpha = if (listActive) listP else (listP * 1.6f - 0.6f)
+                                if (visibleAlpha > 0.001f) drawContent()
                             }
                             .blockInactiveSection(!listActive)
                             .then(if (listActive) Modifier else Modifier.clearAndSetSemantics {})
@@ -1094,7 +1135,7 @@ private fun ListSectionContent(
     val tabHintMaxPx = remember(listDensity) { with(listDensity) { 18.dp.toPx() } }
     val reduceMotion = rememberReduceMotion()
     var tabSwipeAccum by remember { mutableFloatStateOf(0f) }
-    val tabCapsuleHintX by animateFloatAsState(
+    val tabCapsuleHintXState = animateFloatAsState(
         targetValue = if (reduceMotion || tabSwipeAccum == 0f) 0f
         else TaskBrainMotion.rubberband(tabSwipeAccum * 0.25f, tabHintMaxPx, constant = 0.55f),
         animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 560f),
@@ -1380,8 +1421,14 @@ private fun ListSectionContent(
                     val tabActive = selectedTab == tab
                     val tabAlphaState = tabTransition.animateFloat(
                         transitionSpec = {
+                            val isEntering = targetState == tab
                             tween(
-                                durationMillis = if (reduceMotion) 100 else TaskBrainMotion.TAB_ENTER_MS,
+                                durationMillis = if (reduceMotion) {
+                                    if (isEntering) TaskBrainMotion.TAB_EXIT_MS else 80
+                                } else {
+                                    if (isEntering) TaskBrainMotion.TAB_ENTER_MS else TaskBrainMotion.TAB_EXIT_MS
+                                },
+                                delayMillis = if (!reduceMotion && isEntering) 28 else 0,
                                 easing = TaskBrainMotion.EaseOut
                             )
                         },
@@ -1446,7 +1493,7 @@ private fun ListSectionContent(
                             .zIndex(if (tabActive) 1f else 0f)
                             .graphicsLayer {
                                 alpha = tabAlphaState.value
-                                val dragHint = if (tabActive) tabCapsuleHintX * 0.85f else 0f
+                                val dragHint = if (tabActive) tabCapsuleHintXState.value * 0.85f else 0f
                                 translationX = if (reduceMotion) 0f else (tabOffsetState.value * tabSlidePx + dragHint)
                             }
                             .drawWithContent {
@@ -1466,7 +1513,7 @@ private fun ListSectionContent(
                 counts = tabCounts,
                 selectedTab = selectedTab,
                 reduceMotion = reduceMotion,
-                externalHintX = tabCapsuleHintX,
+                externalHintXProvider = { tabCapsuleHintXState.value },
                 onSelectTab = { next ->
                     onClearFocus()
                     onSelectTab(next)
@@ -1490,7 +1537,7 @@ private fun DraggableFocusTabBar(
     counts: List<Int>,
     selectedTab: FocusTab,
     reduceMotion: Boolean,
-    externalHintX: Float,
+    externalHintXProvider: () -> Float = { 0f },
     onSelectTab: (FocusTab) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1502,6 +1549,7 @@ private fun DraggableFocusTabBar(
 
     val sliderPos = remember { Animatable(selectedTab.ordinal.toFloat()) }
     var isDragging by remember { mutableStateOf(false) }
+    var dragCommittedTab by remember { mutableStateOf<FocusTab?>(null) }
     var lastHapticIdx by remember { mutableIntStateOf(selectedTab.ordinal) }
     val latestSelectedTab by rememberUpdatedState(selectedTab)
     val latestOnSelectTab by rememberUpdatedState(onSelectTab)
@@ -1509,6 +1557,11 @@ private fun DraggableFocusTabBar(
     LaunchedEffect(selectedTab) {
         if (!isDragging) {
             lastHapticIdx = selectedTab.ordinal
+            if (dragCommittedTab == selectedTab) {
+                dragCommittedTab = null
+                return@LaunchedEffect
+            }
+            dragCommittedTab = null
             val target = selectedTab.ordinal.toFloat()
             if (kotlin.math.abs(sliderPos.value - target) > 0.005f) {
                 if (reduceMotion) {
@@ -1526,13 +1579,13 @@ private fun DraggableFocusTabBar(
         }
     }
 
-    // 拖动时微妙 Q 弹果冻形变（横向略微拉长、纵向略压扁，松手弹性回正）
-    val jellyScaleX by animateFloatAsState(
+    // 拖动时微妙 Q 弹果冻形变（横向略微拉长、纵向略压扁，松手弹性回正；仅在 graphicsLayer 延迟读取，零重组）
+    val jellyScaleXState = animateFloatAsState(
         targetValue = if (isDragging && !reduceMotion) 1.05f else 1f,
         animationSpec = spring(dampingRatio = 0.48f, stiffness = 460f),
         label = "tabJellyScaleX"
     )
-    val jellyScaleY by animateFloatAsState(
+    val jellyScaleYState = animateFloatAsState(
         targetValue = if (isDragging && !reduceMotion) 0.94f else 1f,
         animationSpec = spring(dampingRatio = 0.48f, stiffness = 460f),
         label = "tabJellyScaleY"
@@ -1541,20 +1594,22 @@ private fun DraggableFocusTabBar(
     BoxWithConstraints(
         modifier = modifier
             .graphicsLayer {
+                val extHint = externalHintXProvider()
                 if (!reduceMotion) {
                     val rawPos = sliderPos.value
-                    // 页面向右拖(externalHintX > 0)对应滑块向左壁推挤，反之对应向右壁推挤
-                    val hintSlots = (-externalHintX / 120f).coerceIn(-0.32f, 0.32f)
+                    val trackSlotW = (size.width / count.toFloat()).coerceAtLeast(1f)
+                    // 页面向右拖(extHint > 0)对应滑块向左壁推挤，反之对应向右壁推挤
+                    val hintSlots = (-extHint / trackSlotW).coerceIn(-0.32f, 0.32f)
                     val combinedPos = rawPos + hintSlots
                     val leftOver = (-combinedPos).coerceIn(0f, 0.42f)
                     val rightOver = (combinedPos - maxIdx).coerceIn(0f, 0.42f)
                     val edgeHit = maxOf(leftOver, rightOver)
-                    translationX = externalHintX * 0.25f + (rightOver - leftOver) * 6.dp.toPx()
+                    translationX = extHint * 0.25f + (rightOver - leftOver) * 6.dp.toPx()
                     // 外层液态玻璃轨道吸收撞壁冲击：极轻柔横向收紧 + 纵向微弹
                     scaleX = 1f - edgeHit * 0.032f
                     scaleY = 1f + edgeHit * 0.048f
                 } else {
-                    translationX = externalHintX
+                    translationX = extHint
                 }
             }
             .liquidGlassSurface(
@@ -1578,6 +1633,7 @@ private fun DraggableFocusTabBar(
                     detectHorizontalDragGestures(
                         onDragStart = { startOffset ->
                             velocityTracker.resetTracking()
+                            dragCommittedTab = null
                             isDragging = true
                             scope.launch { sliderPos.stop() }
                             val tappedSlot = ((startOffset.x / slotWidthPx) - 0.5f).coerceIn(0f, maxIdx)
@@ -1614,8 +1670,11 @@ private fun DraggableFocusTabBar(
                             isDragging = false
                             val finalTab = tabs[projected]
                             if (finalTab != latestSelectedTab) {
+                                dragCommittedTab = finalTab
                                 view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                 latestOnSelectTab(finalTab)
+                            } else {
+                                dragCommittedTab = null
                             }
                             scope.launch {
                                 if (reduceMotion) {
@@ -1633,6 +1692,7 @@ private fun DraggableFocusTabBar(
                             }
                         },
                         onDragCancel = {
+                            dragCommittedTab = null
                             isDragging = false
                             scope.launch {
                                 if (reduceMotion) {
@@ -1654,7 +1714,8 @@ private fun DraggableFocusTabBar(
                     .width(pillWidthDp)
                     .fillMaxHeight()
                     .graphicsLayer {
-                        val hintSlots = if (slotWidthPx > 1f) (-externalHintX / slotWidthPx).coerceIn(-0.35f, 0.35f) else 0f
+                        val extHint = externalHintXProvider()
+                        val hintSlots = if (slotWidthPx > 1f) (-extHint / slotWidthPx).coerceIn(-0.35f, 0.35f) else 0f
                         val effectivePos = sliderPos.value + hintSlots
                         val clampedPos = effectivePos.coerceIn(0f, maxIdx)
                         val leftOver = (-effectivePos).coerceIn(0f, 0.45f)
@@ -1678,8 +1739,8 @@ private fun DraggableFocusTabBar(
                                 else -> {
                                     val speedStretch = (kotlin.math.abs(sliderPos.velocity) * 0.014f).coerceIn(0f, 0.13f)
                                     transformOrigin = TransformOrigin.Center
-                                    scaleX = jellyScaleX * (1f + speedStretch)
-                                    scaleY = jellyScaleY * (1f - speedStretch * 0.52f)
+                                    scaleX = jellyScaleXState.value * (1f + speedStretch)
+                                    scaleY = jellyScaleYState.value * (1f - speedStretch * 0.52f)
                                 }
                             }
                         }
@@ -1699,14 +1760,16 @@ private fun DraggableFocusTabBar(
                     )
             )
 
-            // 2. 前景三态文字层（点击依然支持秒切并触发 Q 弹滑移）
+            // 2. 前景三态文字层（仅在跨过槽位中线时才触发一次文字高亮重组，拖动全程零每帧重组）
+            val visualActiveIdx by remember(count) {
+                derivedStateOf { sliderPos.value.roundToInt().coerceIn(0, count - 1) }
+            }
             Row(
                 modifier = Modifier.fillMaxSize(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 tabs.forEachIndexed { idx, tab ->
-                    val proximity = (1f - kotlin.math.abs(sliderPos.value - idx)).coerceIn(0f, 1f)
-                    val active = idx == selectedTab.ordinal || proximity > 0.55f
+                    val active = if (isDragging) idx == visualActiveIdx else (idx == selectedTab.ordinal || idx == visualActiveIdx)
                     Box(
                         modifier = Modifier
                             .weight(1f)
@@ -1717,6 +1780,7 @@ private fun DraggableFocusTabBar(
                                 indication = null
                             ) {
                                 if (tab != selectedTab) {
+                                    dragCommittedTab = null
                                     view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                     onSelectTab(tab)
                                 }
@@ -1828,12 +1892,32 @@ private fun FocusTabTaskList(
     val edgeScrollZonePx = with(density) { 68.dp.toPx() }
     val maxScrollStepPx = with(density) { 14.dp.toPx() }
 
+    val tabReduceMotion = rememberReduceMotion()
+    val reorderScope = rememberCoroutineScope()
     var draggingTaskId by remember { mutableStateOf<Long?>(null) }
     var dragOriginIndex by remember { mutableIntStateOf(-1) }
     var dragHoverIndex by remember { mutableIntStateOf(-1) }
     var dragOffsetY by remember { mutableFloatStateOf(0f) }
     var draggedItemStepPx by remember { mutableFloatStateOf(0f) }
     var dragStartedFromNormalMode by remember { mutableStateOf(false) }
+    var settlingTaskId by remember { mutableStateOf<Long?>(null) }
+    val settlingOffsetY = remember { Animatable(0f) }
+    var pendingOrderedIds by remember { mutableStateOf<List<Long>?>(null) }
+
+    val displayRemainingList = remember(tabRemainingList, pendingOrderedIds) {
+        val overrideIds = pendingOrderedIds ?: return@remember tabRemainingList
+        val byId = tabRemainingList.associateBy { it.task.id }
+        val ordered = overrideIds.mapNotNull { byId[it] }
+        if (ordered.size == tabRemainingList.size) ordered
+        else ordered + tabRemainingList.filter { it.task.id !in overrideIds.toSet() }
+    }
+
+    LaunchedEffect(tabRemainingList) {
+        val pending = pendingOrderedIds
+        if (pending != null && tabRemainingList.map { it.task.id } == pending) {
+            pendingOrderedIds = null
+        }
+    }
 
     LaunchedEffect(isSelectionMode, isTabActive) {
         if (!isSelectionMode || !isTabActive) {
@@ -1843,6 +1927,11 @@ private fun FocusTabTaskList(
             dragOffsetY = 0f
             draggedItemStepPx = 0f
             dragStartedFromNormalMode = false
+        }
+        if (!isTabActive) {
+            settlingTaskId = null
+            pendingOrderedIds = null
+            settlingOffsetY.snapTo(0f)
         }
     }
 
@@ -1858,7 +1947,7 @@ private fun FocusTabTaskList(
         }
     }
 
-    val latestOrderedList by rememberUpdatedState(tabRemainingList)
+    val latestOrderedList by rememberUpdatedState(displayRemainingList)
 
     // 拖拽到列表上下 68dp 边缘热区时平滑自动滚屏，并精确补偿被拖卡片位移与目标槽位（零 animateItem）
     LaunchedEffect(draggingTaskId) {
@@ -2121,7 +2210,7 @@ private fun FocusTabTaskList(
                 }
             }
         } else {
-            val orderedTicketList = tabRemainingList
+            val orderedTicketList = displayRemainingList
             // 仅权重排序模式下启用拖拽重算权重，避免「按时间排序」时拖拽打乱权重又弹回原位
             val canReorderInList = tab != FocusTab.DONE_AND_ARCHIVED && sortMode == TaskSortMode.WEIGHT_DESC && orderedTicketList.size > 1
             val useTagStacks = tab == FocusTab.ALL_TODO && stackByTagInAll && selectedTag == null && query.isEmpty() && !isSelectionMode
@@ -2302,12 +2391,16 @@ private fun FocusTabTaskList(
                         onEnterMultiSelect = { onEnterMultiSelect(item.task.id) },
                         enableDragReorder = canReorderInList,
                         isDragging = isThisDragging,
+                        isSettling = settlingTaskId == item.task.id,
                         isOtherDragging = isOtherDragging,
                         targetDisplacementY = targetDisplacementY,
                         dragOffsetYProvider = { if (draggingTaskId == item.task.id) dragOffsetY else 0f },
+                        settleOffsetYProvider = { if (settlingTaskId == item.task.id) settlingOffsetY.value else 0f },
                         onDragStart = { fromNormalMode ->
                             val visibleItem = tabListState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == item.task.id }
                             val spacingPx = tabListState.layoutInfo.mainAxisItemSpacing.toFloat()
+                            settlingTaskId = null
+                            reorderScope.launch { settlingOffsetY.snapTo(0f) }
                             draggingTaskId = item.task.id
                             dragOriginIndex = itemIdx
                             dragHoverIndex = itemIdx
@@ -2329,9 +2422,12 @@ private fun FocusTabTaskList(
                         onDragEnd = {
                             val target = dragHoverIndex
                             val shouldExitSelection = dragStartedFromNormalMode
+                            val releaseOffset = dragOffsetY
+                            val stepPx = draggedItemStepPx
                             val finalOrder = orderedTicketList.map { it.task.id }.toMutableList()
                             val actualOrigin = finalOrder.indexOf(item.task.id)
-                            if (actualOrigin >= 0 && target >= 0 && target != actualOrigin) {
+                            val movedSlot = actualOrigin >= 0 && target >= 0 && target != actualOrigin
+                            val residualOffset = if (movedSlot) {
                                 val moved = finalOrder.removeAt(actualOrigin)
                                 val safeTarget = target.coerceIn(0, finalOrder.size)
                                 finalOrder.add(safeTarget, moved)
@@ -2341,7 +2437,11 @@ private fun FocusTabTaskList(
                                     !it.task.isPinned && it.task.weight >= belowWeight
                                 }?.task?.id
                                 val aboveId = finalOrder.getOrNull(safeTarget - 1) ?: spotlightAbove
+                                pendingOrderedIds = finalOrder.toList()
                                 onReorderTask(item.task.id, aboveId, belowId)
+                                releaseOffset - (safeTarget - actualOrigin) * stepPx
+                            } else {
+                                releaseOffset
                             }
                             draggingTaskId = null
                             dragOriginIndex = -1
@@ -2349,16 +2449,48 @@ private fun FocusTabTaskList(
                             dragOffsetY = 0f
                             draggedItemStepPx = 0f
                             dragStartedFromNormalMode = false
+                            if (kotlin.math.abs(residualOffset) > 0.5f && !tabReduceMotion) {
+                                val settleId = item.task.id
+                                settlingTaskId = settleId
+                                reorderScope.launch {
+                                    settlingOffsetY.snapTo(residualOffset)
+                                    settlingOffsetY.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = spring(dampingRatio = 0.84f, stiffness = 480f)
+                                    )
+                                    if (settlingTaskId == settleId) settlingTaskId = null
+                                }
+                            }
+                            if (movedSlot) {
+                                val expectedOrder = finalOrder.toList()
+                                reorderScope.launch {
+                                    delay(450L)
+                                    if (pendingOrderedIds == expectedOrder) pendingOrderedIds = null
+                                }
+                            }
                             if (shouldExitSelection) { onExitMultiSelect() }
                         },
                         onDragCancel = {
                             val shouldExitSelection = dragStartedFromNormalMode
+                            val cancelOffset = dragOffsetY
                             draggingTaskId = null
                             dragOriginIndex = -1
                             dragHoverIndex = -1
                             dragOffsetY = 0f
                             draggedItemStepPx = 0f
                             dragStartedFromNormalMode = false
+                            if (kotlin.math.abs(cancelOffset) > 0.5f && !tabReduceMotion) {
+                                val settleId = item.task.id
+                                settlingTaskId = settleId
+                                reorderScope.launch {
+                                    settlingOffsetY.snapTo(cancelOffset)
+                                    settlingOffsetY.animateTo(
+                                        targetValue = 0f,
+                                        animationSpec = spring(dampingRatio = 0.84f, stiffness = 480f)
+                                    )
+                                    if (settlingTaskId == settleId) settlingTaskId = null
+                                }
+                            }
                             if (shouldExitSelection) { onExitMultiSelect() }
                         }
                     ) {
@@ -2915,9 +3047,11 @@ private fun SelectableTaskWrapper(
     onEnterMultiSelect: () -> Unit = {},
     enableDragReorder: Boolean = false,
     isDragging: Boolean = false,
+    isSettling: Boolean = false,
     isOtherDragging: Boolean = false,
     targetDisplacementY: Float = 0f,
     dragOffsetYProvider: () -> Float = { 0f },
+    settleOffsetYProvider: () -> Float = { 0f },
     onDragStart: (fromNormalMode: Boolean) -> Unit = {},
     onDragDelta: (Float) -> Unit = {},
     onDragEnd: () -> Unit = {},
@@ -2926,6 +3060,7 @@ private fun SelectableTaskWrapper(
 ) {
     val tokens = LocalTaskBrainTokens.current
     val auroraState = LocalAuroraAccentState.current
+    val reduceMotion = rememberReduceMotion()
     val view = LocalView.current
     val latestIsSelectionMode by rememberUpdatedState(isSelectionMode)
     val latestOnEnterMultiSelect by rememberUpdatedState(onEnterMultiSelect)
@@ -2935,8 +3070,9 @@ private fun SelectableTaskWrapper(
     val latestOnDragCancel by rememberUpdatedState(onDragCancel)
     val latestOnToggleSelect by rememberUpdatedState(onToggleSelect)
 
-    val liftScale by animateFloatAsState(
+    val liftScaleState = animateFloatAsState(
         targetValue = when {
+            reduceMotion -> 1f
             isDragging -> 1.032f
             isOtherDragging -> 0.992f
             else -> 1f
@@ -2944,18 +3080,22 @@ private fun SelectableTaskWrapper(
         animationSpec = spring(dampingRatio = 0.80f, stiffness = 460f),
         label = "dragLiftScale"
     )
-    val dimAlpha by animateFloatAsState(
+    val dimAlphaState = animateFloatAsState(
         targetValue = if (isOtherDragging) 0.82f else 1f,
-        animationSpec = tween(durationMillis = 140),
+        animationSpec = tween(durationMillis = TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut),
         label = "dragDimAlpha"
     )
-    val animatedDisplacementY by animateFloatAsState(
+    val animatedDisplacementYState = animateFloatAsState(
         targetValue = targetDisplacementY,
-        animationSpec = spring(dampingRatio = 0.82f, stiffness = 440f),
+        animationSpec = if (reduceMotion) {
+            tween(durationMillis = TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut)
+        } else {
+            spring(dampingRatio = 0.82f, stiffness = 440f)
+        },
         label = "dragSqueezeDisplacement"
     )
-    // 仅在拖拽中启用原生满刷极光流光相位（纯绘制层驱动，零重组且与 120Hz/144Hz+ 手指跟手同频）
-    val flowPhaseState = if (isDragging) {
+    // 仅在拖拽中且未开启减弱动效时启用原生满刷极光流光相位（纯绘制层驱动，零重组）
+    val flowPhaseState = if (isDragging && !reduceMotion) {
         rememberInfiniteTransition(label = "dragAuroraFlow").animateFloat(
             initialValue = 0f,
             targetValue = 1f,
@@ -2970,14 +3110,18 @@ private fun SelectableTaskWrapper(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .zIndex(if (isDragging) 12f else 0f)
+            .zIndex(if (isDragging) 12f else if (isSettling) 10f else 0f)
             .graphicsLayer {
-                // 仅在渲染层读取位移与弹簧让位，手指滑动全程零重组、无过度模糊
-                translationY = if (isDragging) dragOffsetYProvider() else animatedDisplacementY
-                scaleX = liftScale
-                scaleY = liftScale
-                alpha = dimAlpha
-                shadowElevation = if (isDragging) 20.dp.toPx() else 0f
+                // 仅在渲染层读取位移、缩放与透明度，手指滑动及兄弟卡让位全程零重组
+                translationY = when {
+                    isDragging -> dragOffsetYProvider()
+                    isSettling -> settleOffsetYProvider()
+                    else -> animatedDisplacementYState.value
+                }
+                scaleX = liftScaleState.value
+                scaleY = liftScaleState.value
+                alpha = dimAlphaState.value
+                shadowElevation = if (isDragging || isSettling) 20.dp.toPx() else 0f
                 shape = RoundedCornerShape(20.dp)
                 clip = false
             },

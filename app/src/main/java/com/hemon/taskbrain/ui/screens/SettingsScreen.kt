@@ -121,8 +121,10 @@ import com.hemon.taskbrain.ui.components.ObsidianGlassCircleButton
 import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
 import com.hemon.taskbrain.ui.components.ObsidianInWindowBottomSheet
 import com.hemon.taskbrain.ui.components.ObsidianTextField
+import com.hemon.taskbrain.ui.components.TaskBrainMotion
 import com.hemon.taskbrain.ui.components.bounceClick
 import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
+import com.hemon.taskbrain.ui.components.rememberReduceMotion
 import com.hemon.taskbrain.ui.components.resolveActionDisplayLabel
 import com.hemon.taskbrain.BuildConfig
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
@@ -191,6 +193,7 @@ fun SettingsScreen(
     onDismissPendingNewModels: () -> Unit = {}
 ) {
     val tokens = LocalTaskBrainTokens.current
+    val reduceMotion = rememberReduceMotion()
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val app = context.applicationContext as TaskBrainApp
@@ -928,8 +931,18 @@ fun SettingsScreen(
 
                         AnimatedVisibility(
                             visible = customNagExpanded,
-                            enter = expandVertically(tween(180)) + fadeIn(tween(150)),
-                            exit = shrinkVertically(tween(150)) + fadeOut(tween(110))
+                            enter = if (reduceMotion) {
+                                fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut))
+                            } else {
+                                expandVertically(tween(TaskBrainMotion.TAB_ENTER_MS, easing = TaskBrainMotion.EaseOut)) +
+                                    fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut))
+                            },
+                            exit = if (reduceMotion) {
+                                fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut))
+                            } else {
+                                shrinkVertically(tween(TaskBrainMotion.ROUTE_EXIT_MS, easing = TaskBrainMotion.EaseOut)) +
+                                    fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut))
+                            }
                         ) {
                             Column(
                                 modifier = Modifier
@@ -2523,8 +2536,18 @@ fun SettingsScreen(
 
                 AnimatedVisibility(
                     visible = showAdvancedAiOptions,
-                    enter = expandVertically(tween(180)) + fadeIn(tween(140)),
-                    exit = shrinkVertically(tween(150)) + fadeOut(tween(110))
+                    enter = if (reduceMotion) {
+                        fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut))
+                    } else {
+                        expandVertically(tween(TaskBrainMotion.TAB_ENTER_MS, easing = TaskBrainMotion.EaseOut)) +
+                            fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut))
+                    },
+                    exit = if (reduceMotion) {
+                        fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut))
+                    } else {
+                        shrinkVertically(tween(TaskBrainMotion.ROUTE_EXIT_MS, easing = TaskBrainMotion.EaseOut)) +
+                            fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut))
+                    }
                 ) {
                     Column(
                         modifier = Modifier
@@ -2870,6 +2893,7 @@ private fun CollapsibleSettingsCard(
     content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
+    val reduceMotion = rememberReduceMotion()
     var expanded by remember { mutableStateOf(initiallyExpanded) }
     ObsidianCard(modifier = Modifier.fillMaxWidth()) {
         Column {
@@ -2897,8 +2921,18 @@ private fun CollapsibleSettingsCard(
             }
             AnimatedVisibility(
                 visible = expanded,
-                enter = expandVertically(spring(dampingRatio = 0.86f, stiffness = 460f)) + fadeIn(tween(150)),
-                exit = shrinkVertically(spring(dampingRatio = 0.90f, stiffness = 520f)) + fadeOut(tween(110))
+                enter = if (reduceMotion) {
+                    fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut))
+                } else {
+                    expandVertically(spring(dampingRatio = 0.86f, stiffness = 460f)) +
+                        fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut))
+                },
+                exit = if (reduceMotion) {
+                    fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut))
+                } else {
+                    shrinkVertically(spring(dampingRatio = 0.90f, stiffness = 520f)) +
+                        fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut))
+                }
             ) {
                 Column(
                     modifier = Modifier

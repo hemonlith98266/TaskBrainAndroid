@@ -1,5 +1,7 @@
 package com.hemon.taskbrain.ui.theme
 
+import android.content.Context
+import android.provider.Settings
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
@@ -7,16 +9,24 @@ import androidx.compose.material3.darkColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.hemon.taskbrain.R
 import com.hemon.taskbrain.data.settings.ThemeMode
 
@@ -206,7 +216,7 @@ val LocalAuroraPhaseState = staticCompositionLocalOf<State<Float>> { mutableStat
 val LocalAuroraBreathState = staticCompositionLocalOf<State<Float>> { mutableStateOf(0.5f) }
 
 /**
- * 全局系统「减弱动效」开关（主题根部仅查询一次 ContentResolver，避免每枚按钮重复 IPC 查询）
+ * 全局系统「减弱动效」开关（主题根部读取并在 ON_RESUME 实时同步，避免每枚按钮重复 IPC 查询）
  */
 val LocalReduceMotion = staticCompositionLocalOf { false }
 
@@ -454,6 +464,14 @@ private val TaskBrainTypography = Typography(
     )
 )
 
+private fun isSystemReduceMotionEnabled(context: Context): Boolean = runCatching {
+    Settings.Global.getFloat(
+        context.contentResolver,
+        Settings.Global.ANIMATOR_DURATION_SCALE,
+        1f
+    ) == 0f
+}.getOrDefault(false)
+
 @Composable
 fun TaskBrainTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
@@ -467,15 +485,21 @@ fun TaskBrainTheme(
     }
     val tokens = if (useDark) DarkTaskBrainTokens else LightTaskBrainTokens
     val colorScheme = if (useDark) FullDarkColorScheme else FullLightColorScheme
-    val context = androidx.compose.ui.platform.LocalContext.current
-    val reduceMotion = androidx.compose.runtime.remember(context) {
-        runCatching {
-            android.provider.Settings.Global.getFloat(
-                context.contentResolver,
-                android.provider.Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f
-            ) == 0f
-        }.getOrDefault(false)
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var reduceMotion by remember(context) {
+        mutableStateOf(isSystemReduceMotionEnabled(context))
+    }
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                reduceMotion = isSystemReduceMotionEnabled(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
     }
 
     CompositionLocalProvider(
