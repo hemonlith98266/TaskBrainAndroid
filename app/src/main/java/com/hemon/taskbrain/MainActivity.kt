@@ -684,7 +684,8 @@ class MainActivity : ComponentActivity() {
                 val hasAction = banner.actionLabel != null
                 activeSnackJob = launch {
                     val timeoutJob = launch {
-                        delay(if (hasAction) 5_500L else 2_400L)
+                        // 紧凑停留时长：带撤销动作给 2.5s 反应窗口，普通状态条 1.5s 即退场，避免久占屏幕底部
+                        delay(if (hasAction) 2_500L else 1_500L)
                         snackbarHostState.currentSnackbarData?.dismiss()
                     }
                     try {

@@ -69,8 +69,10 @@ import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -123,7 +125,6 @@ import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
 import com.hemon.taskbrain.ui.components.ObsidianInWindowBottomSheet
 import com.hemon.taskbrain.ui.components.ObsidianTextField
 import com.hemon.taskbrain.ui.components.TaskBrainMotion
-import com.hemon.taskbrain.ui.components.TopViewSegmentedSwitcher
 import com.hemon.taskbrain.ui.components.bounceClick
 import com.hemon.taskbrain.ui.components.clearFocusOnTapOutside
 import com.hemon.taskbrain.ui.components.rememberReduceMotion
@@ -1067,92 +1068,139 @@ fun SettingsScreen(
                     title = "时区与免打扰",
                     subtitle = "$tzChineseSubtitle · ${if (settings.quietHoursForNag) "夜间 ${settings.quietStartLabel}–${settings.quietEndLabel}" else "免打扰已关"}"
                 ) {
-                        // 首选：跟随手机系统时区（旅行/跨时区自动感知切换）
-                        Surface(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .bounceClick { onUpdateTimezone(TimeUtils.SYSTEM_TIMEZONE) },
-                            shape = RoundedCornerShape(14.dp),
-                            color = if (isFollowSystemTz) {
-                                tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.18f else 0.11f)
-                            } else tokens.surfaceSubtle,
-                            border = BorderStroke(
-                                if (isFollowSystemTz) 1.dp else 0.75.dp,
-                                if (isFollowSystemTz) tokens.accentBlue else tokens.rimBorder
-                            ),
-                            tonalElevation = 0.dp
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 13.dp, vertical = 11.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                        var timezoneMenuExpanded by remember { mutableStateOf(false) }
+                        val reduceMotion = rememberReduceMotion()
+                        val tzArrowRotation by animateFloatAsState(
+                            targetValue = if (timezoneMenuExpanded) 180f else 0f,
+                            animationSpec = if (reduceMotion) tween(0) else tween(TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut),
+                            label = "tzDropdownArrow"
+                        )
+                        // 紧凑下拉式地区/时区选择器：直接展示当前生效时区，点击下拉快选「跟随系统」/ 常用城市 / 搜索全部城市
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .bounceClick { timezoneMenuExpanded = true },
+                                shape = RoundedCornerShape(14.dp),
+                                color = tokens.surfaceSubtle,
+                                border = BorderStroke(
+                                    0.75.dp,
+                                    if (timezoneMenuExpanded) tokens.accentBlue else tokens.rimBorder
+                                ),
+                                tonalElevation = 0.dp
                             ) {
-                                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                                    Text(
-                                        text = "跟随系统自动切换（推荐）",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = if (isFollowSystemTz) tokens.accentBlue else tokens.textPrimary
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 13.dp, vertical = 11.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        Text(
+                                            text = "地区与时区",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.textMuted
+                                        )
+                                        Text(
+                                            text = tzChineseSubtitle,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = tokens.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = if (isFollowSystemTz) "跟随系统自动切换" else "已手动固定城市时区",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isFollowSystemTz) tokens.accentBlue else tokens.textSecondary
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                        contentDescription = "选择地区与时区",
+                                        tint = tokens.textSecondary,
+                                        modifier = Modifier
+                                            .size(20.dp)
+                                            .graphicsLayer { rotationZ = tzArrowRotation }
                                     )
-                                    Text(
-                                        text = "当前识别：$liveSystemChinese · 系统切时区将自动同步",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = tokens.textSecondary
-                                    )
-                                }
-                                if (isFollowSystemTz) {
-                                    Icon(Icons.Default.Check, null, tint = tokens.accentBlue, modifier = Modifier.size(18.dp))
                                 }
                             }
-                        }
-
-                        // 手动固定中文城市时区
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = if (isFollowSystemTz) "或手动固定城市时区" else "当前已固定：${TimeUtils.formatTimezoneChinese(settings.timezone)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = tokens.textSecondary
-                            )
-                            Text(
-                                text = "全部城市 ▾",
-                                style = MaterialTheme.typography.labelSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                color = tokens.accentBlue,
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable {
+                            DropdownMenu(
+                                expanded = timezoneMenuExpanded,
+                                onDismissRequest = { timezoneMenuExpanded = false },
+                                containerColor = tokens.surfaceCardElevated,
+                                shape = RoundedCornerShape(16.dp),
+                                modifier = Modifier.heightIn(max = 340.dp)
+                            ) {
+                                DropdownMenuItem(
+                                    text = {
+                                        Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                            Text(
+                                                text = "跟随系统自动切换（推荐）",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = if (isFollowSystemTz) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (isFollowSystemTz) tokens.accentBlue else tokens.textPrimary
+                                            )
+                                            Text(
+                                                text = "当前识别：$liveSystemChinese",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = tokens.textMuted
+                                            )
+                                        }
+                                    },
+                                    trailingIcon = if (isFollowSystemTz) {
+                                        { Icon(Icons.Default.Check, null, tint = tokens.accentBlue, modifier = Modifier.size(16.dp)) }
+                                    } else null,
+                                    onClick = {
+                                        onUpdateTimezone(TimeUtils.SYSTEM_TIMEZONE)
+                                        timezoneMenuExpanded = false
+                                    }
+                                )
+                                HorizontalDivider(color = tokens.rimBorder.copy(alpha = 0.5f))
+                                TimeUtils.QUICK_PICK_TIMEZONES.forEach { tz ->
+                                    val active = !isFollowSystemTz && settings.timezone == tz
+                                    val fullLabel = TimeUtils.formatTimezoneChinese(tz, includeOffset = true)
+                                    DropdownMenuItem(
+                                        text = {
+                                            Text(
+                                                text = fullLabel,
+                                                style = MaterialTheme.typography.bodySmall,
+                                                fontWeight = if (active) FontWeight.Bold else FontWeight.Normal,
+                                                color = if (active) tokens.accentBlue else tokens.textPrimary
+                                            )
+                                        },
+                                        trailingIcon = if (active) {
+                                            { Icon(Icons.Default.Check, null, tint = tokens.accentBlue, modifier = Modifier.size(16.dp)) }
+                                        } else null,
+                                        onClick = {
+                                            onUpdateTimezone(tz)
+                                            timezoneMenuExpanded = false
+                                        }
+                                    )
+                                }
+                                HorizontalDivider(color = tokens.rimBorder.copy(alpha = 0.5f))
+                                DropdownMenuItem(
+                                    leadingIcon = {
+                                        Icon(Icons.Default.Search, null, tint = tokens.accentBlue, modifier = Modifier.size(16.dp))
+                                    },
+                                    text = {
+                                        Text(
+                                            text = "搜索全部城市…",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = tokens.accentBlue
+                                        )
+                                    },
+                                    onClick = {
+                                        timezoneMenuExpanded = false
                                         timezoneSearchQuery = ""
                                         showTimezonePickerSheet = true
                                     }
-                                    .padding(horizontal = 6.dp, vertical = 3.dp)
-                            )
-                        }
-
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(TimeUtils.QUICK_PICK_TIMEZONES) { tz ->
-                                val active = !isFollowSystemTz && settings.timezone == tz
-                                val label = remember(tz) { TimeUtils.formatTimezoneChinese(tz, includeOffset = false) }
-                                Surface(
-                                    modifier = Modifier.bounceClick { onUpdateTimezone(tz) },
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = if (active) tokens.accentBlue.copy(alpha = 0.18f) else tokens.surfaceSubtle,
-                                    border = BorderStroke(0.65.dp, if (active) tokens.accentBlue else tokens.rimBorder),
-                                    tonalElevation = 0.dp
-                                ) {
-                                    Text(
-                                        text = label,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
-                                        color = if (active) tokens.accentBlue else tokens.textSecondary,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 7.dp)
-                                    )
-                                }
+                                )
                             }
                         }
 
@@ -2021,12 +2069,8 @@ fun SettingsScreen(
                 (draftFetchedModels + discovered + draftPreset.suggestedModels).distinct()
             }
             var modelMenuExpanded by remember { mutableStateOf(false) }
-
+            var providerMenuExpanded by remember { mutableStateOf(false) }
             val providerPresets = AiProviderPreset.entries
-            val providerLabels = remember { providerPresets.map { compactPresetLabel(it) } }
-            val selectedPresetIndex = remember(draftProviderId) {
-                providerPresets.indexOfFirst { it.id == draftProviderId }.coerceAtLeast(0)
-            }
             val duplicateProfileNames = remember(settings.savedAiProfiles) {
                 settings.savedAiProfiles.groupingBy { it.name }.eachCount().filterValues { it > 1 }.keys
             }
@@ -2228,28 +2272,129 @@ fun SettingsScreen(
                     }
                 }
 
-                // 服务商一体化液态玻璃 4 段切换轨（与上方独立方案胶囊清晰区分层级，自带平滑过渡与减弱动效）
-                TopViewSegmentedSwitcher(
-                    labels = providerLabels,
-                    selectedIndex = selectedPresetIndex,
-                    onSelect = { idx ->
-                        val preset = providerPresets[idx]
-                        val prevPreset = AiProviderPreset.fromId(draftProviderId)
-                        val prevModel = model.ifBlank { "默认" }
-                        val prevAutoName = "${shortPresetTitle(prevPreset)} · $prevModel"
-                        val prevShortAuto = "${prevPreset.displayName.substringBefore(" /")} · $prevModel"
-                        draftProviderId = preset.id
-                        onClearDraftFetchedModels()
-                        if (preset != AiProviderPreset.CUSTOM) {
-                            baseUrl = preset.baseUrl
-                            model = preset.defaultModel
-                        }
-                        if (profileNameInput == prevAutoName || profileNameInput == prevShortAuto) {
-                            profileNameInput = ""
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
+                // 服务商下拉选择器（支持 12 家主流 OpenAI 兼容服务商 + 自定义中转站，与上方方案胶囊清晰分层）
+                val providerReduceMotion = rememberReduceMotion()
+                val providerChevronRot by animateFloatAsState(
+                    targetValue = if (providerMenuExpanded) 180f else 0f,
+                    animationSpec = if (providerReduceMotion) tween(0) else tween(TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut),
+                    label = "providerDropdownArrow"
                 )
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bounceClick { providerMenuExpanded = true },
+                        shape = RoundedCornerShape(14.dp),
+                        color = tokens.surfaceSubtle,
+                        border = BorderStroke(
+                            0.75.dp,
+                            if (providerMenuExpanded) tokens.accentBlue else tokens.rimBorder
+                        ),
+                        tonalElevation = 0.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "API 服务商",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textMuted
+                                )
+                                Text(
+                                    text = draftPreset.displayName,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = if (draftPreset == AiProviderPreset.CUSTOM) "自定义地址" else draftPreset.baseUrl
+                                        .removePrefix("https://")
+                                        .substringBefore("/"),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tokens.textMuted,
+                                    maxLines = 1
+                                )
+                                Icon(
+                                    imageVector = Icons.Default.KeyboardArrowDown,
+                                    contentDescription = "切换 API 服务商",
+                                    tint = tokens.textSecondary,
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .graphicsLayer { rotationZ = providerChevronRot }
+                                )
+                            }
+                        }
+                    }
+                    DropdownMenu(
+                        expanded = providerMenuExpanded,
+                        onDismissRequest = { providerMenuExpanded = false },
+                        containerColor = tokens.surfaceCardElevated,
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.heightIn(max = 340.dp)
+                    ) {
+                        providerPresets.forEach { preset ->
+                            val isSelected = preset.id == draftProviderId
+                            val hostHint = if (preset == AiProviderPreset.CUSTOM) {
+                                "手动填写任意 OpenAI 兼容中转站地址"
+                            } else {
+                                preset.baseUrl.removePrefix("https://").substringBefore("/")
+                            }
+                            DropdownMenuItem(
+                                text = {
+                                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                        Text(
+                                            text = preset.displayName,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            color = if (isSelected) tokens.accentBlue else tokens.textPrimary
+                                        )
+                                        Text(
+                                            text = hostHint,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = tokens.textMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                },
+                                trailingIcon = if (isSelected) {
+                                    { Icon(Icons.Default.Check, null, tint = tokens.accentBlue, modifier = Modifier.size(16.dp)) }
+                                } else null,
+                                onClick = {
+                                    val prevPreset = AiProviderPreset.fromId(draftProviderId)
+                                    val prevModel = model.ifBlank { "默认" }
+                                    val prevAutoName = "${shortPresetTitle(prevPreset)} · $prevModel"
+                                    val prevShortAuto = "${prevPreset.displayName.substringBefore(" /")} · $prevModel"
+                                    draftProviderId = preset.id
+                                    onClearDraftFetchedModels()
+                                    if (preset != AiProviderPreset.CUSTOM) {
+                                        baseUrl = preset.baseUrl
+                                        model = preset.defaultModel
+                                    }
+                                    if (profileNameInput == prevAutoName || profileNameInput == prevShortAuto) {
+                                        profileNameInput = ""
+                                    }
+                                    providerMenuExpanded = false
+                                }
+                            )
+                        }
+                    }
+                }
 
                 // 仅自定义厂商或手动改过中转站地址时，才在首屏直接展示 Base URL
                 if (showBaseUrlPrimary) {
@@ -2311,7 +2456,10 @@ fun SettingsScreen(
                         )
                         DropdownMenu(
                             expanded = modelMenuExpanded,
-                            onDismissRequest = { modelMenuExpanded = false }
+                            onDismissRequest = { modelMenuExpanded = false },
+                            containerColor = tokens.surfaceCardElevated,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.heightIn(max = 300.dp)
                         ) {
                             allModelOptions.forEach { option ->
                                 val isNew = option in settings.pendingNewModels
@@ -2987,19 +3135,8 @@ private fun DashedEditableSlotPill(
     }
 }
 
-private fun shortPresetTitle(preset: AiProviderPreset): String = when (preset) {
-    AiProviderPreset.ZHIPU -> "智谱 AI"
-    AiProviderPreset.VOLCENGINE -> "火山方舟 / 豆包"
-    AiProviderPreset.DEEPSEEK -> "DeepSeek"
-    AiProviderPreset.CUSTOM -> "自定义 OpenAI"
-}
-
-private fun compactPresetLabel(preset: AiProviderPreset): String = when (preset) {
-    AiProviderPreset.ZHIPU -> "智谱"
-    AiProviderPreset.VOLCENGINE -> "豆包"
-    AiProviderPreset.DEEPSEEK -> "DeepSeek"
-    AiProviderPreset.CUSTOM -> "自定义"
-}
+private fun shortPresetTitle(preset: AiProviderPreset): String =
+    preset.displayName.substringBefore(" /")
 
 @Composable
 private fun CollapsibleSettingsCard(

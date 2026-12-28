@@ -128,7 +128,7 @@ enum class TodayLeftSwipeAction(
 }
 
 /**
- * 内置 4 套 OpenAI 兼容厂商预设
+ * 内置主流 OpenAI 兼容厂商预设（支持下拉快选 + 自定义中转站）
  */
 enum class AiProviderPreset(
     val id: String,
@@ -157,6 +157,67 @@ enum class AiProviderPreset(
         baseUrl = "https://api.deepseek.com",
         defaultModel = "deepseek-chat",
         suggestedModels = listOf("deepseek-chat", "deepseek-reasoner")
+    ),
+    QWEN(
+        id = "qwen",
+        displayName = "通义千问 / 阿里云百炼",
+        baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        defaultModel = "qwen-plus",
+        suggestedModels = listOf("qwen-plus", "qwen-turbo", "qwen-max", "qwen-vl-max")
+    ),
+    MOONSHOT(
+        id = "moonshot",
+        displayName = "Kimi / 月之暗面",
+        baseUrl = "https://api.moonshot.cn/v1",
+        defaultModel = "kimi-k2-0711-preview",
+        suggestedModels = listOf("kimi-k2-0711-preview", "moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-128k")
+    ),
+    SILICONFLOW(
+        id = "siliconflow",
+        displayName = "硅基流动 SiliconFlow",
+        baseUrl = "https://api.siliconflow.cn/v1",
+        defaultModel = "deepseek-ai/DeepSeek-V3",
+        suggestedModels = listOf("deepseek-ai/DeepSeek-V3", "deepseek-ai/DeepSeek-R1", "Qwen/Qwen2.5-72B-Instruct")
+    ),
+    MINIMAX(
+        id = "minimax",
+        displayName = "MiniMax",
+        baseUrl = "https://api.minimax.chat/v1",
+        defaultModel = "MiniMax-Text-01",
+        suggestedModels = listOf("MiniMax-Text-01", "abab6.5s-chat")
+    ),
+    GEMINI(
+        id = "gemini",
+        displayName = "Google Gemini",
+        baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
+        defaultModel = "gemini-2.5-flash",
+        suggestedModels = listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash")
+    ),
+    OPENAI(
+        id = "openai",
+        displayName = "OpenAI",
+        baseUrl = "https://api.openai.com/v1",
+        defaultModel = "gpt-4o-mini",
+        suggestedModels = listOf("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "o4-mini")
+    ),
+    OPENROUTER(
+        id = "openrouter",
+        displayName = "OpenRouter",
+        baseUrl = "https://openrouter.ai/api/v1",
+        defaultModel = "google/gemini-2.5-flash",
+        suggestedModels = listOf(
+            "google/gemini-2.5-flash",
+            "anthropic/claude-sonnet-4",
+            "openai/gpt-4o-mini",
+            "deepseek/deepseek-chat-v3-0324"
+        )
+    ),
+    GROQ(
+        id = "groq",
+        displayName = "Groq",
+        baseUrl = "https://api.groq.com/openai/v1",
+        defaultModel = "llama-3.3-70b-versatile",
+        suggestedModels = listOf("llama-3.3-70b-versatile", "qwen-qwq-32b")
     ),
     CUSTOM(
         id = "custom",
