@@ -777,7 +777,11 @@ fun FocusScreen(
                             )
                             if (selectedTab != FocusTab.DONE_AND_ARCHIVED) {
                                 Text(
-                                    text = "· 拖动右侧 ≡ 排序",
+                                    text = if (sortMode == TaskSortMode.WEIGHT_DESC) {
+                                        "· 拖动右侧 ≡ 排序"
+                                    } else {
+                                        "· 切回「按权重」可拖拽排序"
+                                    },
                                     style = MaterialTheme.typography.labelSmall,
                                     color = tokens.textMuted,
                                     maxLines = 1,
@@ -1973,7 +1977,10 @@ private fun FocusTabTaskList(
                 .sortedByDescending { it.task.completedAtMillis ?: it.task.updatedAtMillis }
         }
     }
-    val tabSpotlightItem = if (activeTempFocusItem != null && tab != FocusTab.DONE_AND_ARCHIVED) {
+    // 多选/排序模式下将焦点置顶大卡统一归入可拖拽列表，确保首个任务也可自由调整顺序
+    val tabSpotlightItem = if (isSelectionMode && tab != FocusTab.DONE_AND_ARCHIVED) {
+        null
+    } else if (activeTempFocusItem != null && tab != FocusTab.DONE_AND_ARCHIVED) {
         activeTempFocusItem
     } else if (tab == FocusTab.TODAY_AND_OVERDUE) {
         tabDisplayed.firstOrNull { it.task.isPinned || it.task.weight >= 90 }
@@ -2541,11 +2548,7 @@ private fun FocusTabTaskList(
                                 val safeTarget = target.coerceIn(0, finalOrder.size)
                                 finalOrder.add(safeTarget, moved)
                                 val belowId = finalOrder.getOrNull(safeTarget + 1)
-                                val belowWeight = belowId?.let { id -> orderedTicketList.firstOrNull { it.task.id == id }?.task?.weight } ?: 0
-                                val spotlightAbove = tabSpotlightItem?.takeIf {
-                                    !it.task.isPinned && it.task.weight >= belowWeight
-                                }?.task?.id
-                                val aboveId = finalOrder.getOrNull(safeTarget - 1) ?: spotlightAbove
+                                val aboveId = finalOrder.getOrNull(safeTarget - 1)
                                 pendingOrderedIds = finalOrder.toList()
                                 onReorderTask(item.task.id, aboveId, belowId)
                                 releaseOffset - (safeTarget - actualOrigin) * stepPx

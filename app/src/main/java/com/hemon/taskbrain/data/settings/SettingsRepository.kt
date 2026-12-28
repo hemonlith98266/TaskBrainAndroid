@@ -165,6 +165,20 @@ enum class AiProviderPreset(
         defaultModel = "qwen-plus",
         suggestedModels = listOf("qwen-plus", "qwen-turbo", "qwen-max", "qwen-vl-max")
     ),
+    TENCENT_HUNYUAN(
+        id = "tencent_hunyuan",
+        displayName = "腾讯云混元",
+        baseUrl = "https://api.hunyuan.cloud.tencent.com/v1",
+        defaultModel = "hunyuan-turbos-latest",
+        suggestedModels = listOf("hunyuan-turbos-latest", "hunyuan-t1-latest", "hunyuan-lite", "hunyuan-vision")
+    ),
+    TENCENT_LKEAP(
+        id = "tencent_lkeap",
+        displayName = "腾讯云 LKEAP / DeepSeek",
+        baseUrl = "https://api.lkeap.cloud.tencent.com/v1",
+        defaultModel = "deepseek-v3",
+        suggestedModels = listOf("deepseek-v3", "deepseek-r1", "deepseek-v3-0324")
+    ),
     MOONSHOT(
         id = "moonshot",
         displayName = "Kimi / 月之暗面",

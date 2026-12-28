@@ -1142,9 +1142,20 @@ class TaskRepository(
             val existing = dao.getTaskById(taskId) ?: return@withTransaction
             preserveExplicitTime = existing.isExplicitTime || existing.dueAtMillis != null
 
-            // 仅与同置顶组邻居比对权重，避免跨 isPinned 边界平均导致掉位
-            val sameGroupAbove = aboveTask?.takeIf { it.isPinned == existing.isPinned && it.id != existing.id }
-            val sameGroupBelow = belowTask?.takeIf { it.isPinned == existing.isPinned && it.id != existing.id }
+            // 允许跨置顶边界自由拖拽：若目标位置明显跨过 isPinned 分界，则同步更新置顶状态，避免拖完弹回顶部
+            val targetPinned = when {
+                aboveTask != null && belowTask != null && aboveTask.isPinned == belowTask.isPinned ->
+                    aboveTask.isPinned
+                aboveTask == null && belowTask != null && belowTask.isPinned ->
+                    true
+                aboveTask != null && !aboveTask.isPinned ->
+                    false
+                else -> existing.isPinned
+            }
+
+            // 仅与目标置顶组邻居比对权重，避免跨 isPinned 边界平均导致掉位
+            val sameGroupAbove = aboveTask?.takeIf { it.isPinned == targetPinned && it.id != existing.id }
+            val sameGroupBelow = belowTask?.takeIf { it.isPinned == targetPinned && it.id != existing.id }
 
             var newWeight = when {
                 sameGroupAbove != null && sameGroupBelow != null -> {
@@ -1172,7 +1183,7 @@ class TaskRepository(
                 val peers = dao.getAllTasksWithSubSteps()
                     .asSequence()
                     .map { it.task }
-                    .filter { it.status == TaskStatus.TODO && it.isPinned == existing.isPinned && it.id != existing.id }
+                    .filter { it.status == TaskStatus.TODO && it.isPinned == targetPinned && it.id != existing.id }
                     .sortedWith(compareByDescending<TaskEntity> { it.weight }.thenBy { it.remindAtMillis })
                     .toMutableList()
 
@@ -1274,6 +1285,7 @@ class TaskRepository(
             val remindChanged = !preserveExplicitTime && newRemindMillis != existing.remindAtMillis
             val updated = existing.copy(
                 weight = newWeight,
+                isPinned = targetPinned,
                 remindAtMillis = newRemindMillis,
                 nagCount = if (remindChanged) 0 else existing.nagCount,
                 updatedAtMillis = now
