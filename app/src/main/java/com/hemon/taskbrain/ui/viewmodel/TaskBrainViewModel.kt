@@ -58,11 +58,14 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
+import java.util.concurrent.atomic.AtomicBoolean
 import java.time.ZoneId
 import java.util.Locale
 
@@ -124,6 +127,19 @@ data class AiProfileHealthUi(
     val latencyMs: Long,
     val message: String
 )
+
+/** 拉取模型列表中的单模型真实连通性探针状态 */
+@Immutable
+data class DraftModelProbeUi(
+    val testing: Boolean = false,
+    val ok: Boolean? = null,
+    val latencyMs: Long = 0L,
+    val shortLabel: String = "",
+    val detail: String = ""
+)
+
+fun draftModelProbeKey(baseUrl: String, modelId: String): String =
+    "${baseUrl.trim().trimEnd('/').lowercase(Locale.US)}|${modelId.trim().lowercase(Locale.US)}"
 
 /** 在线更新检查与下载状态 */
 data class AppUpdateUiState(
@@ -327,6 +343,14 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _draftFetchedModels = MutableStateFlow<List<String>>(emptyList())
     val draftFetchedModels: StateFlow<List<String>> = _draftFetchedModels.asStateFlow()
+
+    private val _draftModelProbeMap = MutableStateFlow<Map<String, DraftModelProbeUi>>(emptyMap())
+    val draftModelProbeMap: StateFlow<Map<String, DraftModelProbeUi>> = _draftModelProbeMap.asStateFlow()
+
+    private val _isBatchProbingDraftModels = MutableStateFlow(false)
+    val isBatchProbingDraftModels: StateFlow<Boolean> = _isBatchProbingDraftModels.asStateFlow()
+
+    private var draftModelProbeJob: Job? = null
 
     private val _isEnrichingModelInsights = MutableStateFlow(false)
     val isEnrichingModelInsights: StateFlow<Boolean> = _isEnrichingModelInsights.asStateFlow()
@@ -2271,6 +2295,9 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     fun clearDraftFetchedModels() {
+        draftModelProbeJob?.cancel()
+        draftModelProbeJob = null
+        _isBatchProbingDraftModels.value = false
         _draftFetchedModels.value = emptyList()
         _modelProbeMessage.value = null
     }
@@ -2332,14 +2359,27 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
                         val msg = when {
                             models.isEmpty() -> "接口未返回可用模型，请手动输入模型名称"
-                            manual && uncachedTargets.isNotEmpty() ->
-                                "已筛选 ${models.size} 个对话模型，主 AI 正在为你解读其中 ${uncachedTargets.size.coerceAtMost(24)} 个并保存到本地…"
-                            manual -> "已筛选 ${models.size} 个对话模型，按中文待办好用度排序（优先选前排推荐款）"
+                            manual -> "已拉取 ${models.size} 个对话模型，正在并发实测前排候选连通性…"
                             newOnes.isNotEmpty() -> "探测到 ${models.size} 个模型，发现 ${newOnes.size} 个新模型"
                             else -> "已探测官网动态（共 ${models.size} 个可用模型，暂无新增）"
                         }
                         _modelProbeMessage.value = msg
                         if (manual) emitToast(msg)
+
+                        if (manual && models.isNotEmpty()) {
+                            val presetSuggested = AiProviderPreset.fromId(targetProviderId)
+                                .suggestedModels
+                                .filter { s -> models.any { it.equals(s, ignoreCase = true) } }
+                            val prioritizedCandidates = (presetSuggested + models).distinct()
+                            probeDraftModelsConnectivity(
+                                providerId = targetProviderId,
+                                baseUrl = targetBaseUrl,
+                                apiKey = targetApiKey,
+                                modelIds = prioritizedCandidates,
+                                forceRetest = false,
+                                limit = 8
+                            )
+                        }
 
                         if (manual && uncachedTargets.isNotEmpty()) {
                             enrichFetchedModelsWithMainApi(
@@ -2357,6 +2397,177 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             } finally {
                 _isProbingModels.value = false
+            }
+        }
+    }
+
+    /**
+     * 对拉取到的候选模型并发实测真实连通性（4 并发 + 账号级 401/402 自动熔断，实测结果实时刷回列表并置顶畅通模型）
+     */
+    fun probeDraftModelsConnectivity(
+        providerId: String,
+        baseUrl: String,
+        apiKey: String,
+        modelIds: List<String>,
+        forceRetest: Boolean = false,
+        limit: Int = 8
+    ) {
+        val cleanBase = baseUrl.trim()
+        val cleanKey = apiKey.trim()
+        if (cleanBase.isBlank() || cleanKey.isBlank()) {
+            emitToast("请先填写 Base URL 与 API Key 再实测连通性")
+            return
+        }
+        val cleanIds = modelIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct()
+        if (cleanIds.isEmpty()) return
+
+        val existing = _draftModelProbeMap.value
+        val targets = if (forceRetest) {
+            cleanIds.take(limit)
+        } else {
+            val untested = cleanIds.filter { id ->
+                val st = existing[draftModelProbeKey(cleanBase, id)]
+                st == null || st.ok == null
+            }
+            if (untested.isNotEmpty()) untested.take(limit) else cleanIds.take(limit)
+        }
+        if (targets.isEmpty()) return
+
+        draftModelProbeJob?.cancel()
+        draftModelProbeJob = viewModelScope.launch {
+            _isBatchProbingDraftModels.value = true
+            _draftModelProbeMap.update { cur ->
+                val next = cur.toMutableMap()
+                targets.forEach { id ->
+                    next[draftModelProbeKey(cleanBase, id)] = DraftModelProbeUi(testing = true, shortLabel = "测速中")
+                }
+                next
+            }
+            val fatalAborted = AtomicBoolean(false)
+            var fatalReason: String? = null
+            var okCount = 0
+            var failCount = 0
+            var fastestMs = Long.MAX_VALUE
+            try {
+                val gate = Semaphore(4)
+                coroutineScope {
+                    targets.map { targetModel ->
+                        async(Dispatchers.IO) {
+                            if (fatalAborted.get()) {
+                                _draftModelProbeMap.update { cur ->
+                                    val next = cur.toMutableMap()
+                                    val key = draftModelProbeKey(cleanBase, targetModel)
+                                    if (next[key]?.testing == true) next.remove(key)
+                                    next
+                                }
+                                return@async
+                            }
+                            gate.withPermit {
+                                if (fatalAborted.get()) {
+                                    _draftModelProbeMap.update { cur ->
+                                        val next = cur.toMutableMap()
+                                        val key = draftModelProbeKey(cleanBase, targetModel)
+                                        if (next[key]?.testing == true) next.remove(key)
+                                        next
+                                    }
+                                    return@withPermit
+                                }
+                                val res = aiClient.probeModelConnectivity(
+                                    providerId = providerId,
+                                    baseUrl = cleanBase,
+                                    apiKey = cleanKey,
+                                    model = targetModel,
+                                    disableThinking = true
+                                )
+                                _draftModelProbeMap.update { cur ->
+                                    cur + (draftModelProbeKey(cleanBase, targetModel) to DraftModelProbeUi(
+                                        testing = false,
+                                        ok = res.ok,
+                                        latencyMs = res.latencyMs,
+                                        shortLabel = res.shortLabel,
+                                        detail = res.detail
+                                    ))
+                                }
+                                if (res.ok) {
+                                    synchronized(fatalAborted) {
+                                        okCount++
+                                        if (res.latencyMs < fastestMs) fastestMs = res.latencyMs
+                                    }
+                                } else {
+                                    synchronized(fatalAborted) { failCount++ }
+                                    if (res.isAccountFatal && fatalAborted.compareAndSet(false, true)) {
+                                        fatalReason = "${res.shortLabel}：${res.detail}"
+                                    }
+                                }
+                            }
+                        }
+                    }.awaitAll()
+                }
+                val summary = when {
+                    fatalReason != null -> "实测已熔断（$fatalReason）"
+                    okCount > 0 -> {
+                        val fastStr = if (fastestMs < 1000L) "${fastestMs}ms" else "%.1fs".format(Locale.US, fastestMs / 1000.0)
+                        if (failCount > 0) "已实测 ${okCount + failCount} 个：畅通 $okCount 个（最快 $fastStr），$failCount 个不可用已沉底"
+                        else "已实测 $okCount 个模型全部畅通（最快 $fastStr）"
+                    }
+                    failCount > 0 -> "已实测 $failCount 个候选模型均不可用，可点击「实测」换测下一批或检查模型权限"
+                    else -> null
+                }
+                if (summary != null) {
+                    _modelProbeMessage.value = summary
+                }
+            } finally {
+                // 取消或熔断时清理任何残留的 testing=true 占位态
+                _draftModelProbeMap.update { cur ->
+                    var changed = false
+                    val next = cur.toMutableMap()
+                    targets.forEach { id ->
+                        val k = draftModelProbeKey(cleanBase, id)
+                        if (next[k]?.testing == true) {
+                            next.remove(k)
+                            changed = true
+                        }
+                    }
+                    if (changed) next else cur
+                }
+                _isBatchProbingDraftModels.value = false
+            }
+        }
+    }
+
+    /** 单独实测拉取列表中的某 1 个模型连通性 */
+    fun probeSingleDraftModel(
+        providerId: String,
+        baseUrl: String,
+        apiKey: String,
+        modelId: String
+    ) {
+        val cleanBase = baseUrl.trim()
+        val cleanKey = apiKey.trim()
+        val cleanModel = modelId.trim()
+        if (cleanBase.isBlank() || cleanKey.isBlank() || cleanModel.isEmpty()) return
+        val key = draftModelProbeKey(cleanBase, cleanModel)
+        if (_draftModelProbeMap.value[key]?.testing == true) return
+        viewModelScope.launch {
+            _draftModelProbeMap.update { it + (key to DraftModelProbeUi(testing = true, shortLabel = "测速中")) }
+            val res = aiClient.probeModelConnectivity(
+                providerId = providerId,
+                baseUrl = cleanBase,
+                apiKey = cleanKey,
+                model = cleanModel,
+                disableThinking = true
+            )
+            _draftModelProbeMap.update {
+                it + (key to DraftModelProbeUi(
+                    testing = false,
+                    ok = res.ok,
+                    latencyMs = res.latencyMs,
+                    shortLabel = res.shortLabel,
+                    detail = res.detail
+                ))
+            }
+            if (!res.ok) {
+                emitToast("$cleanModel 不可用（${res.shortLabel}）")
             }
         }
     }

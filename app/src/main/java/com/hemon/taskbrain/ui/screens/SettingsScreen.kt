@@ -139,6 +139,7 @@ import com.hemon.taskbrain.BuildConfig
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.ui.viewmodel.AiProfileHealthUi
 import com.hemon.taskbrain.ui.viewmodel.AppUpdateUiState
+import com.hemon.taskbrain.ui.viewmodel.DraftModelProbeUi
 import com.hemon.taskbrain.util.TimeUtils
 import java.util.Locale
 
@@ -201,6 +202,8 @@ fun SettingsScreen(
     isProbingModels: Boolean = false,
     modelProbeMessage: String? = null,
     draftFetchedModels: List<String> = emptyList(),
+    draftModelProbeMap: Map<String, DraftModelProbeUi> = emptyMap(),
+    isBatchProbingDraftModels: Boolean = false,
     isEnrichingModelInsights: Boolean = false,
     onCheckApiBalance: () -> Unit = {},
     onUpdateLowBalanceAlertEnabled: (Boolean) -> Unit = {},
@@ -208,6 +211,8 @@ fun SettingsScreen(
     onProbeOfficialModels: (String, String, String) -> Unit = { _, _, _ -> },
     onEnrichModelsWithMainApi: (String, List<String>) -> Unit = { _, _ -> },
     onClearDraftFetchedModels: () -> Unit = {},
+    onProbeDraftModelsConnectivity: (String, String, String, List<String>) -> Unit = { _, _, _, _ -> },
+    onProbeSingleDraftModel: (String, String, String, String) -> Unit = { _, _, _, _ -> },
     onUpdateModelProbeIntervalHours: (Int) -> Unit = {},
     onApplyDiscoveredModel: (String) -> Unit = {},
     onDismissPendingNewModels: () -> Unit = {}
@@ -2176,8 +2181,6 @@ fun SettingsScreen(
             }
             var modelMenuExpanded by remember { mutableStateOf(false) }
             var providerMenuExpanded by remember { mutableStateOf(false) }
-            var modelFilterQuery by remember(draftProviderId, draftFetchedModels) { mutableStateOf("") }
-            var showAllFetchedModels by remember(draftProviderId, draftFetchedModels) { mutableStateOf(false) }
             val providerPresets = AiProviderPreset.entries
             val duplicateProfileNames = remember(settings.savedAiProfiles) {
                 settings.savedAiProfiles.groupingBy { it.name }.eachCount().filterValues { it > 1 }.keys
@@ -2196,33 +2199,6 @@ fun SettingsScreen(
                 draftProviderId == AiProviderPreset.ZHIPU.id &&
                     trimmed.length >= 20 &&
                     !trimmed.contains('.')
-            }
-            val rankedFetchedModels = remember(draftFetchedModels, draftProviderId, settings.cachedModelInsights) {
-                draftFetchedModels.sortedBy { id ->
-                    when (resolveAiModelInsight(id, draftProviderId, settings.cachedModelInsights).tier) {
-                        AiModelTier.RECOMMENDED -> 0
-                        AiModelTier.STANDARD -> 1
-                        AiModelTier.SPECIALIZED -> 2
-                    }
-                }
-            }
-            val filteredFetchedModels = remember(rankedFetchedModels, modelFilterQuery, draftProviderId, settings.cachedModelInsights) {
-                val q = modelFilterQuery.trim().lowercase(Locale.US)
-                if (q.isEmpty()) {
-                    rankedFetchedModels
-                } else {
-                    rankedFetchedModels.filter { id ->
-                        val insight = resolveAiModelInsight(id, draftProviderId, settings.cachedModelInsights)
-                        id.lowercase(Locale.US).contains(q) ||
-                            insight.badge.lowercase(Locale.US).contains(q) ||
-                            insight.summary.lowercase(Locale.US).contains(q)
-                    }
-                }
-            }
-            val modelLooksDeprecated = remember(draftFetchedModels, model) {
-                val cur = model.trim()
-                draftFetchedModels.isNotEmpty() && cur.isNotEmpty() &&
-                    draftFetchedModels.none { it.equals(cur, ignoreCase = true) }
             }
             val hasUnsavedChanges = remember(
                 isCreatingNewProfile,
@@ -2942,272 +2918,22 @@ fun SettingsScreen(
                     }
                 }
 
-                // 拉取到可用模型后平滑展开可点选列表（支持关键词速筛 + 专治 NVIDIA 旧模型下线的一键换新）
-                AnimatedVisibility(
-                    visible = draftFetchedModels.isNotEmpty(),
-                    enter = if (reduceMotion) {
-                        fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut))
-                    } else {
-                        expandVertically(tween(TaskBrainMotion.TAB_ENTER_MS, easing = TaskBrainMotion.EaseOut)) +
-                            fadeIn(tween(TaskBrainMotion.MICRO_MS, easing = TaskBrainMotion.EaseOut))
-                    },
-                    exit = if (reduceMotion) {
-                        fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut))
-                    } else {
-                        shrinkVertically(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut)) +
-                            fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut))
-                    }
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (modelLooksDeprecated && draftFetchedModels.isNotEmpty()) {
-                            val topFresh = draftFetchedModels.first()
-                            Surface(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .bounceClick { model = topFresh },
-                                shape = RoundedCornerShape(12.dp),
-                                color = tokens.semanticWarning.copy(alpha = 0.14f),
-                                border = BorderStroke(0.65.dp, tokens.semanticWarning.copy(alpha = 0.42f)),
-                                tonalElevation = 0.dp
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(
-                                        text = "当前模型未在最新在线列表，推荐换用 $topFresh",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = tokens.semanticWarning,
-                                        fontWeight = FontWeight.Medium,
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                    Text(
-                                        text = "一键替换",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Bold,
-                                        color = tokens.semanticWarning
-                                    )
-                                }
-                            }
-                        }
-
-                        if (draftFetchedModels.size > 5) {
-                            ObsidianTextField(
-                                value = modelFilterQuery,
-                                onValueChange = { modelFilterQuery = it },
-                                label = "搜模型或用途（共 ${draftFetchedModels.size} 个，如 识图 / 免费 / qwen）",
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-
-                        // 模型解读状态栏：展示本地缓存进度 + 主 AI 一键解读并持久化保存按钮
-                        val cachedCountInFetched = remember(draftFetchedModels, settings.cachedModelInsights) {
-                            draftFetchedModels.count { it.trim().lowercase(Locale.US) in settings.cachedModelInsights }
-                        }
-                        val hasWorkingMainApi = settings.apiKey.isNotBlank() && settings.baseUrl.isNotBlank() && settings.model.isNotBlank()
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = when {
-                                    isEnrichingModelInsights -> "主 AI 正在解读模型并保存到本地…"
-                                    cachedCountInFetched > 0 -> "已本地保存 $cachedCountInFetched/${draftFetchedModels.size} 条主 AI 解读"
-                                    else -> "按中文待办好用度排序"
-                                },
-                                style = MaterialTheme.typography.labelSmall,
-                                color = if (isEnrichingModelInsights) tokens.accentBlue else tokens.textMuted,
-                                modifier = Modifier.weight(1f)
-                            )
-                            if (hasWorkingMainApi) {
-                                Surface(
-                                    modifier = Modifier.bounceClick(enabled = !isEnrichingModelInsights) {
-                                        onEnrichModelsWithMainApi(draftProviderId, draftFetchedModels)
-                                    },
-                                    shape = RoundedCornerShape(999.dp),
-                                    color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.16f else 0.10f),
-                                    border = BorderStroke(0.65.dp, tokens.accentBlue.copy(alpha = 0.42f)),
-                                    tonalElevation = 0.dp
-                                ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        if (isEnrichingModelInsights) {
-                                            CircularProgressIndicator(
-                                                modifier = Modifier.size(11.dp),
-                                                strokeWidth = 1.6.dp,
-                                                color = tokens.accentBlue
-                                            )
-                                        } else {
-                                            Icon(
-                                                imageVector = Icons.Default.AutoAwesome,
-                                                contentDescription = "主AI解读模型",
-                                                tint = tokens.accentBlue,
-                                                modifier = Modifier.size(12.dp)
-                                            )
-                                        }
-                                        Text(
-                                            text = if (isEnrichingModelInsights) "解读中" else if (cachedCountInFetched > 0) "重新解读" else "主AI解读",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = tokens.accentBlue,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // 纵向结构化模型推荐列表（彻底杜绝横向长条，逐条附带中文用途与好不好用说明）
-                        val isSearchingModels = modelFilterQuery.isNotBlank()
-                        val primaryVisibleModels = remember(filteredFetchedModels, isSearchingModels, showAllFetchedModels, model) {
-                            if (isSearchingModels || showAllFetchedModels || filteredFetchedModels.size <= 4) {
-                                filteredFetchedModels
-                            } else {
-                                val top = filteredFetchedModels.take(4).toMutableList()
-                                val cur = model.trim()
-                                if (cur.isNotEmpty() && cur in filteredFetchedModels && cur !in top) {
-                                    top.add(0, cur)
-                                }
-                                top
-                            }
-                        }
-                        val hiddenModelCount = (filteredFetchedModels.size - primaryVisibleModels.size).coerceAtLeast(0)
-
-                        if (primaryVisibleModels.isEmpty()) {
-                            Text(
-                                text = "未找到匹配「$modelFilterQuery」的模型，可清空筛选词查看推荐列表",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = tokens.textMuted
-                            )
-                        } else {
-                            Column(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                primaryVisibleModels.forEach { fetchedModel ->
-                                    val selected = model.trim() == fetchedModel
-                                    val insight = resolveAiModelInsight(fetchedModel, draftProviderId, settings.cachedModelInsights)
-                                    val badgeTint = when (insight.tier) {
-                                        AiModelTier.RECOMMENDED -> tokens.accentBlue
-                                        AiModelTier.STANDARD -> tokens.textSecondary
-                                        AiModelTier.SPECIALIZED -> tokens.semanticWarning
-                                    }
-                                    Surface(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .bounceClick { model = fetchedModel },
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = if (selected) {
-                                            tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.18f else 0.11f)
-                                        } else tokens.surfaceSubtle,
-                                        border = BorderStroke(
-                                            if (selected) 0.9.dp else 0.6.dp,
-                                            if (selected) tokens.accentBlue else tokens.rimBorder
-                                        ),
-                                        tonalElevation = 0.dp
-                                    ) {
-                                        Column(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 11.dp, vertical = 8.dp),
-                                            verticalArrangement = Arrangement.spacedBy(3.dp)
-                                        ) {
-                                            Row(
-                                                modifier = Modifier.fillMaxWidth(),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                Text(
-                                                    text = fetchedModel,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                                                    color = if (selected) tokens.accentBlue else tokens.textPrimary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis,
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                                Surface(
-                                                    shape = RoundedCornerShape(6.dp),
-                                                    color = badgeTint.copy(alpha = if (tokens.isDark) 0.18f else 0.12f),
-                                                    tonalElevation = 0.dp
-                                                ) {
-                                                    Text(
-                                                        text = insight.badge,
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        color = badgeTint,
-                                                        maxLines = 1,
-                                                        softWrap = false,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                    )
-                                                }
-                                                if (selected) {
-                                                    Icon(
-                                                        imageVector = Icons.Default.Check,
-                                                        contentDescription = "已选",
-                                                        tint = tokens.accentBlue,
-                                                        modifier = Modifier.size(15.dp)
-                                                    )
-                                                }
-                                            }
-                                            Text(
-                                                text = insight.summary,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = tokens.textSecondary,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                    }
-                                }
-
-                                if (!isSearchingModels && (hiddenModelCount > 0 || (showAllFetchedModels && filteredFetchedModels.size > 4))) {
-                                    Surface(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .bounceClick { showAllFetchedModels = !showAllFetchedModels },
-                                        shape = RoundedCornerShape(10.dp),
-                                        color = tokens.surfaceSubtle.copy(alpha = 0.7f),
-                                        border = BorderStroke(0.6.dp, tokens.rimBorder),
-                                        tonalElevation = 0.dp
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 12.dp, vertical = 8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.Center
-                                        ) {
-                                            Text(
-                                                text = if (showAllFetchedModels) {
-                                                    "收起其余 ${filteredFetchedModels.size - 4} 个备选/冷门模型"
-                                                } else {
-                                                    "展开其余 $hiddenModelCount 个备选/冷门模型"
-                                                },
-                                                style = MaterialTheme.typography.labelSmall,
-                                                fontWeight = FontWeight.Medium,
-                                                color = tokens.textSecondary
-                                            )
-                                            Spacer(modifier = Modifier.width(4.dp))
-                                            Icon(
-                                                imageVector = if (showAllFetchedModels) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                                contentDescription = null,
-                                                tint = tokens.textSecondary,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                // 拉取到可用模型后：顶部一键收纳控制栏 + 并发真连通实测（畅通按速度置顶，不可用自动沉底）
+                FetchedModelsSmartPanel(
+                    draftProviderId = draftProviderId,
+                    baseUrl = baseUrl,
+                    apiKey = apiKey,
+                    selectedModel = model,
+                    draftFetchedModels = draftFetchedModels,
+                    draftModelProbeMap = draftModelProbeMap,
+                    isBatchProbingDraftModels = isBatchProbingDraftModels,
+                    isEnrichingModelInsights = isEnrichingModelInsights,
+                    settings = settings,
+                    onSelectModel = { model = it },
+                    onEnrichModelsWithMainApi = onEnrichModelsWithMainApi,
+                    onProbeDraftModelsConnectivity = onProbeDraftModelsConnectivity,
+                    onProbeSingleDraftModel = onProbeSingleDraftModel
+                )
 
                 if (!modelProbeMessage.isNullOrBlank()) {
                     Text(

@@ -390,6 +390,108 @@ class AiClient {
         }
     }
 
+    data class ModelConnectivityProbe(
+        val ok: Boolean,
+        val latencyMs: Long,
+        val shortLabel: String,
+        val detail: String,
+        val isAccountFatal: Boolean = false
+    )
+
+    private fun formatLatencyShort(latencyMs: Long): String =
+        if (latencyMs < 1000L) "${latencyMs}ms"
+        else "%.1fs".format(Locale.US, latencyMs / 1000.0)
+
+    /**
+     * 轻量单模型真连通实测（专供「拉取模型列表」批量并发探测，带账号级熔断标识）
+     */
+    suspend fun probeModelConnectivity(
+        providerId: String,
+        baseUrl: String,
+        apiKey: String,
+        model: String,
+        disableThinking: Boolean = true
+    ): ModelConnectivityProbe = withContext(Dispatchers.IO) {
+        val start = System.currentTimeMillis()
+        val tempSettings = SettingsState(
+            providerId = providerId,
+            baseUrl = baseUrl.trim(),
+            model = model.trim(),
+            apiKey = apiKey.trim(),
+            disableThinking = disableThinking
+        )
+        try {
+            validateSettings(tempSettings)
+            executeChatCompletion(
+                settings = tempSettings,
+                systemPrompt = "Reply OK only.",
+                userText = "OK",
+                imageDataUrls = emptyList(),
+                maxTokens = 48,
+                trackAsParseCall = false,
+                client = quickHttpClient,
+                allowFailover = false
+            )
+            val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            ModelConnectivityProbe(
+                ok = true,
+                latencyMs = latency,
+                shortLabel = formatLatencyShort(latency),
+                detail = "实测畅通 (${formatLatencyShort(latency)})"
+            )
+        } catch (_: LengthTruncatedException) {
+            // 服务商已正常返回 HTTP 200 并生成内容（如默认带思考链的模型），连通性完全正常
+            val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            ModelConnectivityProbe(
+                ok = true,
+                latencyMs = latency,
+                shortLabel = formatLatencyShort(latency),
+                detail = "实测畅通 (${formatLatencyShort(latency)})"
+            )
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: HttpStatusException) {
+            val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            val low = e.rawBody.lowercase(Locale.US)
+            val (shortLabel, fatal) = when {
+                e.code == 401 && !low.contains("invalid_model") -> "Key无效" to true
+                e.code == 402 || low.contains("30001") || low.contains("insufficient") || low.contains("余额不足") || low.contains("arrearage") ->
+                    "余额不足" to true
+                e.code == 409 || low.contains("provider_api_key_not_configured") || low.contains("magicubes") ->
+                    "需魔力币" to false
+                isModelDeprecatedError(e.code, e.rawBody) ->
+                    "无节点" to false
+                e.code == 429 || low.contains("1305") || low.contains("rate limit") ->
+                    "限流" to false
+                e.code in 500..599 ->
+                    "服务异常" to false
+                else ->
+                    "报错${e.code}" to false
+            }
+            ModelConnectivityProbe(
+                ok = false,
+                latencyMs = latency,
+                shortLabel = shortLabel,
+                detail = formatFriendlyAiError(e.code, e.rawBody, providerId, apiKey),
+                isAccountFatal = fatal
+            )
+        } catch (e: Exception) {
+            val latency = (System.currentTimeMillis() - start).coerceAtLeast(1L)
+            val (shortLabel, fatal) = when (e) {
+                is SocketTimeoutException, is InterruptedIOException -> "超时" to false
+                is UnknownHostException, is ConnectException -> "网络不通" to true
+                else -> "不可用" to false
+            }
+            ModelConnectivityProbe(
+                ok = false,
+                latencyMs = latency,
+                shortLabel = shortLabel,
+                detail = formatFriendlyThrowable(e, providerId, apiKey),
+                isAccountFatal = fatal
+            )
+        }
+    }
+
     /**
      * 一键测试 API 连通性
      */

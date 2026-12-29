@@ -633,6 +633,8 @@ class MainActivity : ComponentActivity() {
         val isProbingModels by viewModel.isProbingModels.collectAsState()
         val modelProbeMessage by viewModel.modelProbeMessage.collectAsState()
         val draftFetchedModels by viewModel.draftFetchedModels.collectAsState()
+        val draftModelProbeMap by viewModel.draftModelProbeMap.collectAsState()
+        val isBatchProbingDraftModels by viewModel.isBatchProbingDraftModels.collectAsState()
         val isEnrichingModelInsights by viewModel.isEnrichingModelInsights.collectAsState()
 
         SettingsScreen(
@@ -686,6 +688,8 @@ class MainActivity : ComponentActivity() {
             isProbingModels = isProbingModels,
             modelProbeMessage = modelProbeMessage,
             draftFetchedModels = draftFetchedModels,
+            draftModelProbeMap = draftModelProbeMap,
+            isBatchProbingDraftModels = isBatchProbingDraftModels,
             isEnrichingModelInsights = isEnrichingModelInsights,
             onCheckApiBalance = { viewModel.checkApiBalance(manual = true) },
             onUpdateLowBalanceAlertEnabled = viewModel::updateLowBalanceAlertEnabled,
@@ -706,6 +710,17 @@ class MainActivity : ComponentActivity() {
                 )
             },
             onClearDraftFetchedModels = viewModel::clearDraftFetchedModels,
+            onProbeDraftModelsConnectivity = { providerId, baseUrl, apiKey, models ->
+                viewModel.probeDraftModelsConnectivity(
+                    providerId = providerId,
+                    baseUrl = baseUrl,
+                    apiKey = apiKey,
+                    modelIds = models,
+                    forceRetest = false,
+                    limit = 8
+                )
+            },
+            onProbeSingleDraftModel = viewModel::probeSingleDraftModel,
             onUpdateModelProbeIntervalHours = viewModel::updateModelProbeIntervalHours,
             onApplyDiscoveredModel = viewModel::applyDiscoveredModel,
             onDismissPendingNewModels = viewModel::dismissPendingNewModels
@@ -727,6 +742,8 @@ class MainActivity : ComponentActivity() {
         val isProbingModels by viewModel.isProbingModels.collectAsState()
         val modelProbeMessage by viewModel.modelProbeMessage.collectAsState()
         val draftFetchedModels by viewModel.draftFetchedModels.collectAsState()
+        val draftModelProbeMap by viewModel.draftModelProbeMap.collectAsState()
+        val isBatchProbingDraftModels by viewModel.isBatchProbingDraftModels.collectAsState()
         val isEnrichingModelInsights by viewModel.isEnrichingModelInsights.collectAsState()
 
         AiHubScreen(
@@ -740,6 +757,8 @@ class MainActivity : ComponentActivity() {
             isProbingModels = isProbingModels,
             modelProbeMessage = modelProbeMessage,
             draftFetchedModels = draftFetchedModels,
+            draftModelProbeMap = draftModelProbeMap,
+            isBatchProbingDraftModels = isBatchProbingDraftModels,
             isEnrichingModelInsights = isEnrichingModelInsights,
             onBack = onBack,
             onSaveAiProfile = viewModel::saveAiProfile,
@@ -771,6 +790,17 @@ class MainActivity : ComponentActivity() {
                 )
             },
             onClearDraftFetchedModels = viewModel::clearDraftFetchedModels,
+            onProbeDraftModelsConnectivity = { providerId, baseUrl, apiKey, models ->
+                viewModel.probeDraftModelsConnectivity(
+                    providerId = providerId,
+                    baseUrl = baseUrl,
+                    apiKey = apiKey,
+                    modelIds = models,
+                    forceRetest = false,
+                    limit = 8
+                )
+            },
+            onProbeSingleDraftModel = viewModel::probeSingleDraftModel,
             onUpdateModelProbeIntervalHours = viewModel::updateModelProbeIntervalHours,
             onApplyDiscoveredModel = viewModel::applyDiscoveredModel,
             onDismissPendingNewModels = viewModel::dismissPendingNewModels
