@@ -108,6 +108,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -133,6 +134,7 @@ import com.hemon.taskbrain.ui.components.rememberReduceMotion
 import com.hemon.taskbrain.ui.components.resolveActionDisplayLabel
 import com.hemon.taskbrain.BuildConfig
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
+import com.hemon.taskbrain.ui.viewmodel.AiProfileHealthUi
 import com.hemon.taskbrain.ui.viewmodel.AppUpdateUiState
 import com.hemon.taskbrain.util.TimeUtils
 import java.util.Locale
@@ -162,6 +164,11 @@ fun SettingsScreen(
     onSaveAiProfile: (String, String, String, String, String, Boolean, String?) -> Unit = { _, _, _, _, _, _, _ -> },
     onSelectAiProfile: (String) -> Unit = {},
     onDeleteAiProfile: (String) -> Unit = {},
+    onMoveAiProfileOrder: (String, Int) -> Unit = { _, _ -> },
+    onSetAutoFailoverEnabled: (Boolean) -> Unit = {},
+    isCheckingAllProfiles: Boolean = false,
+    profileHealthMap: Map<String, AiProfileHealthUi> = emptyMap(),
+    onCheckAllAiProfilesHealth: () -> Unit = {},
     onTestApiConnection: (String, String, String) -> Unit,
     onSetDisableThinking: (Boolean) -> Unit,
     onSetAllowThinkingForReorder: (Boolean) -> Unit = {},
@@ -797,13 +804,26 @@ fun SettingsScreen(
                 }
                 }
 
-                // ==================== 分组 3：AI 模型配置（极简外显 + 按需抽屉） ====================
+                // ==================== 分组 3：AI 模型配置（核心主力 + 多通道容灾兜底总控） ====================
                 item(key = "settings_ai") {
                 val hasKey = settings.apiKey.isNotBlank()
+                val backupCount = (settings.savedAiProfiles.size - 1).coerceAtLeast(0)
                 val balSummary = settings.lastKnownBalance?.let { " · 余额 ${"%.2f".format(Locale.US, it)}" } ?: ""
+                val failoverTag = when {
+                    !hasKey -> ""
+                    backupCount > 0 && settings.autoFailoverEnabled -> " · ${backupCount} 套备用兜底"
+                    backupCount == 0 -> " · 单通道（建议加备用）"
+                    else -> ""
+                }
                 val newModelSummary = if (settings.pendingNewModels.isNotEmpty()) " · 有新模型" else ""
                 val currentProfileLabel = activeProfile?.name
                     ?: "${shortPresetTitle(settings.providerPreset)} · ${settings.model.ifBlank { "未配置" }}"
+                val backupOrderById = remember(settings.savedAiProfiles, settings.activeAiProfileId) {
+                    var rank = 0
+                    settings.savedAiProfiles.associate { p ->
+                        p.id to if (p.id == settings.activeAiProfileId) 0 else ++rank
+                    }
+                }
                 ObsidianCard(modifier = Modifier.fillMaxWidth()) {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
@@ -829,13 +849,26 @@ fun SettingsScreen(
                                     iconSize = 19.dp
                                 )
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "AI 模型配置",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = tokens.textPrimary
+                                        )
+                                        if (hasKey && backupCount > 0 && settings.autoFailoverEnabled) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(tokens.semanticGreen)
+                                            )
+                                        }
+                                    }
                                     Text(
-                                        text = "AI 模型配置",
-                                        style = MaterialTheme.typography.titleMedium,
-                                        color = tokens.textPrimary
-                                    )
-                                    Text(
-                                        text = if (!hasKey) "未配置 API Key" else "$currentProfileLabel$balSummary$newModelSummary",
+                                        text = if (!hasKey) "未配置 API Key · 30 秒接入即可开启 AI" else "$currentProfileLabel$balSummary$failoverTag$newModelSummary",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = if (!hasKey) tokens.semanticWarning else tokens.textSecondary,
                                         maxLines = 1,
@@ -850,7 +883,7 @@ fun SettingsScreen(
                                 tonalElevation = 0.dp
                             ) {
                                 Text(
-                                    text = if (!hasKey) "去配置" else "配置",
+                                    text = if (!hasKey) "去配置" else "管理",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = tokens.accentBlue,
@@ -859,11 +892,14 @@ fun SettingsScreen(
                             }
                         }
 
-                        // 仅在保存了多套方案（>=2）时才展示简洁的横向一键切换条
+                        // 保存了多套方案（>=2）时展示主备梯队快切条（带 主力/备N 角色标牌与体检状态点）
                         if (settings.savedAiProfiles.size >= 2) {
                             LazyRow(horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                                 items(settings.savedAiProfiles, key = { it.id }) { profile ->
                                     val selected = profile.id == settings.activeAiProfileId
+                                    val roleRank = backupOrderById[profile.id] ?: 0
+                                    val roleText = if (selected) "主力" else "备$roleRank"
+                                    val health = profileHealthMap[profile.id]
                                     Surface(
                                         modifier = Modifier.bounceClick { onSelectAiProfile(profile.id) },
                                         shape = RoundedCornerShape(999.dp),
@@ -872,19 +908,42 @@ fun SettingsScreen(
                                         } else tokens.surfaceSubtle,
                                         border = BorderStroke(
                                             0.75.dp,
-                                            if (selected) tokens.accentBlue else tokens.rimBorder
+                                            when {
+                                                selected -> tokens.accentBlue
+                                                health != null && !health.ok -> tokens.semanticUrgent.copy(alpha = 0.55f)
+                                                else -> tokens.rimBorder
+                                            }
                                         ),
                                         tonalElevation = 0.dp
                                     ) {
-                                        Text(
-                                            text = profile.name,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = if (selected) tokens.accentBlue else tokens.textSecondary,
-                                            maxLines = 1,
-                                            softWrap = false,
-                                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 6.dp)
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                        ) {
+                                            if (health != null) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(6.dp)
+                                                        .clip(CircleShape)
+                                                        .background(if (health.ok) tokens.semanticGreen else tokens.semanticUrgent)
+                                                )
+                                            }
+                                            Text(
+                                                text = roleText,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (selected) tokens.accentBlue else tokens.textMuted
+                                            )
+                                            Text(
+                                                text = profile.name,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = if (selected) tokens.accentBlue else tokens.textSecondary,
+                                                maxLines = 1,
+                                                softWrap = false
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -2094,9 +2153,34 @@ fun SettingsScreen(
             }
             var modelMenuExpanded by remember { mutableStateOf(false) }
             var providerMenuExpanded by remember { mutableStateOf(false) }
+            var modelFilterQuery by remember(draftProviderId, draftFetchedModels) { mutableStateOf("") }
             val providerPresets = AiProviderPreset.entries
             val duplicateProfileNames = remember(settings.savedAiProfiles) {
                 settings.savedAiProfiles.groupingBy { it.name }.eachCount().filterValues { it > 1 }.keys
+            }
+            val drawerBackupOrderById = remember(settings.savedAiProfiles, settings.activeAiProfileId) {
+                var rank = 0
+                settings.savedAiProfiles.associate { p ->
+                    p.id to if (p.id == settings.activeAiProfileId) 0 else ++rank
+                }
+            }
+            val detectedKeyPreset = remember(apiKey, draftProviderId) {
+                AiProviderPreset.detectFromApiKey(apiKey)?.takeIf { it.id != draftProviderId }
+            }
+            val zhipuMissingDotWarning = remember(draftProviderId, apiKey) {
+                val trimmed = apiKey.trim()
+                draftProviderId == AiProviderPreset.ZHIPU.id &&
+                    trimmed.length >= 20 &&
+                    !trimmed.contains('.')
+            }
+            val filteredFetchedModels = remember(draftFetchedModels, modelFilterQuery) {
+                val q = modelFilterQuery.trim().lowercase(Locale.US)
+                if (q.isEmpty()) draftFetchedModels else draftFetchedModels.filter { it.lowercase(Locale.US).contains(q) }
+            }
+            val modelLooksDeprecated = remember(draftFetchedModels, model) {
+                val cur = model.trim()
+                draftFetchedModels.isNotEmpty() && cur.isNotEmpty() &&
+                    draftFetchedModels.none { it.equals(cur, ignoreCase = true) }
             }
             val hasUnsavedChanges = remember(
                 isCreatingNewProfile,
@@ -2205,14 +2289,98 @@ fun SettingsScreen(
                     }
                 }
 
-                // 已保存方案快切与直删条：只要存在 >=1 套方案即清晰可见，胶囊内置 × 直删 + 底部 5.5s 撤销兜底
+                // 容灾梯队状态条 + 一键全通道体检（让小白一眼看清主备兜底是否就绪、哪条通道活着）
                 if (settings.savedAiProfiles.isNotEmpty()) {
+                    val backupCount = (settings.savedAiProfiles.size - 1).coerceAtLeast(0)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            backupCount > 0 && settings.autoFailoverEnabled -> tokens.semanticGreen
+                                            backupCount == 0 -> tokens.semanticWarning
+                                            else -> tokens.textMuted
+                                        }
+                                    )
+                            )
+                            Text(
+                                text = when {
+                                    backupCount > 0 && settings.autoFailoverEnabled ->
+                                        "容灾就绪：主力异常自动按 备1→备$backupCount 接管"
+                                    backupCount > 0 ->
+                                        "共 ${settings.savedAiProfiles.size} 套方案（自动容灾已关）"
+                                    else ->
+                                        "当前仅 1 套方案，建议再加 1 套免费备用防崩"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (settings.savedAiProfiles.size >= 2) {
+                            Surface(
+                                modifier = Modifier.bounceClick(enabled = !isCheckingAllProfiles) {
+                                    onCheckAllAiProfilesHealth()
+                                },
+                                shape = RoundedCornerShape(999.dp),
+                                color = tokens.surfaceSubtle,
+                                border = BorderStroke(0.65.dp, tokens.rimBorderStrong),
+                                tonalElevation = 0.dp
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (isCheckingAllProfiles) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(11.dp),
+                                            strokeWidth = 1.6.dp,
+                                            color = tokens.accentBlue
+                                        )
+                                    } else {
+                                        Icon(
+                                            imageVector = Icons.Default.NetworkCheck,
+                                            contentDescription = "一键体检全部方案",
+                                            tint = tokens.accentBlue,
+                                            modifier = Modifier.size(12.dp)
+                                        )
+                                    }
+                                    Text(
+                                        text = if (isCheckingAllProfiles) "体检中" else "一键体检",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = tokens.accentBlue,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // 已保存方案主/备梯队胶囊：标明 主力 / 备1 / 备2 + 实时体检状态点/耗时 + 内置 × 直删（支持撤销）
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(7.dp),
                         contentPadding = PaddingValues(horizontal = 1.dp)
                     ) {
                         items(settings.savedAiProfiles, key = { it.id }) { profile ->
                             val selected = !isCreatingNewProfile && profile.id == settings.activeAiProfileId
+                            val roleRank = drawerBackupOrderById[profile.id] ?: 0
+                            val roleLabel = if (profile.id == settings.activeAiProfileId) "主力" else "备$roleRank"
+                            val health = profileHealthMap[profile.id]
                             val pillBg by animateColorAsState(
                                 targetValue = if (selected) {
                                     tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.22f else 0.13f)
@@ -2221,7 +2389,11 @@ fun SettingsScreen(
                                 label = "aiProfileBg_${profile.id}"
                             )
                             val pillBorder by animateColorAsState(
-                                targetValue = if (selected) tokens.accentBlue else tokens.rimBorder,
+                                targetValue = when {
+                                    selected -> tokens.accentBlue
+                                    health != null && !health.ok -> tokens.semanticUrgent.copy(alpha = 0.6f)
+                                    else -> tokens.rimBorder
+                                },
                                 animationSpec = tween(TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut),
                                 label = "aiProfileBorder_${profile.id}"
                             )
@@ -2238,7 +2410,7 @@ fun SettingsScreen(
                             ) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.padding(start = 10.dp, end = 4.dp, top = 3.dp, bottom = 3.dp)
+                                    modifier = Modifier.padding(start = 9.dp, end = 4.dp, top = 3.dp, bottom = 3.dp)
                                 ) {
                                     Row(
                                         modifier = Modifier
@@ -2253,7 +2425,14 @@ fun SettingsScreen(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(5.dp)
                                     ) {
-                                        if (selected) {
+                                        if (health != null) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(6.dp)
+                                                    .clip(CircleShape)
+                                                    .background(if (health.ok) tokens.semanticGreen else tokens.semanticUrgent)
+                                            )
+                                        } else if (selected) {
                                             Box(
                                                 modifier = Modifier
                                                     .size(6.dp)
@@ -2262,6 +2441,12 @@ fun SettingsScreen(
                                             )
                                         }
                                         Text(
+                                            text = roleLabel,
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                            fontWeight = FontWeight.Bold,
+                                            color = if (selected) tokens.accentBlue else tokens.textMuted
+                                        )
+                                        Text(
                                             text = displayLabel,
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
@@ -2269,6 +2454,14 @@ fun SettingsScreen(
                                             maxLines = 1,
                                             softWrap = false
                                         )
+                                        if (health != null && health.ok) {
+                                            Text(
+                                                text = if (health.latencyMs < 1000L) "${health.latencyMs}ms"
+                                                else "${"%.1f".format(Locale.US, health.latencyMs / 1000.0)}s",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontFeatureSettings = "tnum"),
+                                                color = tokens.semanticGreen
+                                            )
+                                        }
                                     }
                                     Spacer(modifier = Modifier.width(3.dp))
                                     Box(
@@ -2292,6 +2485,67 @@ fun SettingsScreen(
                                     }
                                 }
                             }
+                        }
+
+                        // 仅 1 套方案时顺手给出「+ 加免费备用」引导胶囊，降低小白配置多通道门槛
+                        if (settings.savedAiProfiles.size == 1 && !isCreatingNewProfile) {
+                            item(key = "add_backup_hint") {
+                                Surface(
+                                    modifier = Modifier.bounceClick {
+                                        isCreatingNewProfile = true
+                                        profileNameInput = ""
+                                        apiKey = ""
+                                        onClearDraftFetchedModels()
+                                        // 默认帮小白推荐不同于当前主力的国内免费备用（如主力 DeepSeek 则推荐智谱，反之推荐 DeepSeek）
+                                        val suggestedBackup = if (settings.providerId == AiProviderPreset.ZHIPU.id) {
+                                            AiProviderPreset.DEEPSEEK
+                                        } else {
+                                            AiProviderPreset.ZHIPU
+                                        }
+                                        draftProviderId = suggestedBackup.id
+                                        baseUrl = suggestedBackup.baseUrl
+                                        model = suggestedBackup.defaultModel
+                                    },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.14f else 0.09f),
+                                    border = BorderStroke(0.7.dp, tokens.accentBlue.copy(alpha = 0.45f)),
+                                    tonalElevation = 0.dp
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                    ) {
+                                        Icon(Icons.Default.Add, null, tint = tokens.accentBlue, modifier = Modifier.size(13.dp))
+                                        Text(
+                                            text = "加个备用防崩",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = tokens.accentBlue,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 若当前选中的方案在最近一次一键体检中报错，直接在下方展示人话诊断，不用再点一次测连
+                    val activeHealthErr = activeProfile?.let { profileHealthMap[it.id] }?.takeIf { !it.ok && !isCreatingNewProfile && apiPingResult == null }
+                    if (activeHealthErr != null) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = tokens.semanticUrgent.copy(alpha = 0.12f),
+                            border = BorderStroke(0.6.dp, tokens.semanticUrgent.copy(alpha = 0.32f)),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = activeHealthErr.message,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.semanticUrgent,
+                                modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
+                            )
                         }
                     }
                 }
@@ -2340,28 +2594,22 @@ fun SettingsScreen(
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
                                 Text(
-                                    text = if (draftPreset == AiProviderPreset.CUSTOM) "自定义地址" else draftPreset.baseUrl
-                                        .removePrefix("https://")
-                                        .substringBefore("/"),
+                                    text = draftPreset.tagline,
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = tokens.textMuted,
-                                    maxLines = 1
-                                )
-                                Icon(
-                                    imageVector = Icons.Default.KeyboardArrowDown,
-                                    contentDescription = "切换 API 服务商",
-                                    tint = tokens.textSecondary,
-                                    modifier = Modifier
-                                        .size(20.dp)
-                                        .graphicsLayer { rotationZ = providerChevronRot }
+                                    color = tokens.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
+                            Icon(
+                                imageVector = Icons.Default.KeyboardArrowDown,
+                                contentDescription = "切换 API 服务商",
+                                tint = tokens.textSecondary,
+                                modifier = Modifier
+                                    .size(20.dp)
+                                    .graphicsLayer { rotationZ = providerChevronRot }
+                            )
                         }
                     }
                     DropdownMenu(
@@ -2369,15 +2617,10 @@ fun SettingsScreen(
                         onDismissRequest = { providerMenuExpanded = false },
                         containerColor = tokens.surfaceCardElevated,
                         shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.heightIn(max = 340.dp)
+                        modifier = Modifier.heightIn(max = 360.dp)
                     ) {
                         providerPresets.forEach { preset ->
                             val isSelected = preset.id == draftProviderId
-                            val hostHint = if (preset == AiProviderPreset.CUSTOM) {
-                                "手动填写任意 OpenAI 兼容中转站地址"
-                            } else {
-                                preset.baseUrl.removePrefix("https://").substringBefore("/")
-                            }
                             DropdownMenuItem(
                                 text = {
                                     Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
@@ -2388,7 +2631,7 @@ fun SettingsScreen(
                                             color = if (isSelected) tokens.accentBlue else tokens.textPrimary
                                         )
                                         Text(
-                                            text = hostHint,
+                                            text = preset.tagline,
                                             style = MaterialTheme.typography.labelSmall,
                                             color = tokens.textMuted,
                                             maxLines = 1,
@@ -2448,6 +2691,61 @@ fun SettingsScreen(
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
+
+                // 小白防呆 ①：贴入 Key 时自动识别所属厂商（nvapi- / 智谱 ID.密钥 / gsk_ / sk-or-v1- / AIza），一键切对厂商
+                if (detectedKeyPreset != null) {
+                    Surface(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .bounceClick {
+                                draftProviderId = detectedKeyPreset.id
+                                baseUrl = detectedKeyPreset.baseUrl
+                                model = detectedKeyPreset.defaultModel
+                                onClearDraftFetchedModels()
+                            },
+                        shape = RoundedCornerShape(12.dp),
+                        color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.16f else 0.10f),
+                        border = BorderStroke(0.7.dp, tokens.accentBlue.copy(alpha = 0.45f)),
+                        tonalElevation = 0.dp
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "识别到 ${detectedKeyPreset.displayName} 密钥，点此一键切换",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.SemiBold,
+                                color = tokens.accentBlue,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Text(
+                                text = "切换 →",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.accentBlue
+                            )
+                        }
+                    }
+                }
+
+                // 小白防呆 ②：智谱 Key 漏复制小数点后半段时实时提醒，避免误撞 401
+                if (zhipuMissingDotWarning) {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = tokens.semanticWarning.copy(alpha = 0.13f),
+                        border = BorderStroke(0.65.dp, tokens.semanticWarning.copy(alpha = 0.40f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "智谱完整 Key 包含中间小数点（格式：ID.密钥），请点控制台右侧复制图标重新粘贴",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = tokens.semanticWarning,
+                            modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp)
+                        )
+                    }
+                }
 
                 // 模型名称（支持手动输入/修改 + 一键拉取当前 API 可用模型列表 + 下拉/点选）
                 Row(
@@ -2553,7 +2851,7 @@ fun SettingsScreen(
                     }
                 }
 
-                // 拉取到可用模型后平滑展开可点选列表，点选后仍可在上方输入框手动微调
+                // 拉取到可用模型后平滑展开可点选列表（支持关键词速筛 + 专治 NVIDIA 旧模型下线的一键换新）
                 AnimatedVisibility(
                     visible = draftFetchedModels.isNotEmpty(),
                     enter = if (reduceMotion) {
@@ -2569,30 +2867,74 @@ fun SettingsScreen(
                             fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut))
                     }
                 ) {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(draftFetchedModels, key = { it }) { fetchedModel ->
-                            val selected = model.trim() == fetchedModel
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (modelLooksDeprecated && draftFetchedModels.isNotEmpty()) {
+                            val topFresh = draftFetchedModels.first()
                             Surface(
-                                modifier = Modifier.bounceClick { model = fetchedModel },
-                                shape = RoundedCornerShape(999.dp),
-                                color = if (selected) {
-                                    tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.24f else 0.14f)
-                                } else tokens.surfaceSubtle,
-                                border = BorderStroke(
-                                    if (selected) 0.9.dp else 0.6.dp,
-                                    if (selected) tokens.accentBlue else tokens.rimBorder
-                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .bounceClick { model = topFresh },
+                                shape = RoundedCornerShape(12.dp),
+                                color = tokens.semanticWarning.copy(alpha = 0.14f),
+                                border = BorderStroke(0.65.dp, tokens.semanticWarning.copy(alpha = 0.42f)),
                                 tonalElevation = 0.dp
                             ) {
-                                Text(
-                                    text = fetchedModel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                    color = if (selected) tokens.accentBlue else tokens.textPrimary,
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                                )
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 11.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "当前模型未在最新在线列表，推荐换用 $topFresh",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = tokens.semanticWarning,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = "一键替换",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = tokens.semanticWarning
+                                    )
+                                }
+                            }
+                        }
+
+                        if (draftFetchedModels.size > 6) {
+                            ObsidianTextField(
+                                value = modelFilterQuery,
+                                onValueChange = { modelFilterQuery = it },
+                                label = "筛选模型（共 ${draftFetchedModels.size} 个，如 qwen / glm / flash）",
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                        }
+
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            items(filteredFetchedModels, key = { it }) { fetchedModel ->
+                                val selected = model.trim() == fetchedModel
+                                Surface(
+                                    modifier = Modifier.bounceClick { model = fetchedModel },
+                                    shape = RoundedCornerShape(999.dp),
+                                    color = if (selected) {
+                                        tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.24f else 0.14f)
+                                    } else tokens.surfaceSubtle,
+                                    border = BorderStroke(
+                                        if (selected) 0.9.dp else 0.6.dp,
+                                        if (selected) tokens.accentBlue else tokens.rimBorder
+                                    ),
+                                    tonalElevation = 0.dp
+                                ) {
+                                    Text(
+                                        text = fetchedModel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                        color = if (selected) tokens.accentBlue else tokens.textPrimary,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -2745,7 +3087,14 @@ fun SettingsScreen(
                     }
                 }
 
-                // 唯一高频核心开关
+                // 核心高频开关：故障自动容灾切备用 + 单条识别自动保存
+                ObsidianSwitchRow(
+                    title = "故障自动切备用方案",
+                    subtitle = "主通道崩溃 / 限流 / 超时 / 404 时，自动接管对话、识图与语音",
+                    checked = settings.autoFailoverEnabled,
+                    onCheckedChange = onSetAutoFailoverEnabled
+                )
+
                 ObsidianSwitchRow(
                     title = "单条识别自动保存",
                     subtitle = "多条或需修改已有备忘时仍会先确认",
@@ -2981,6 +3330,60 @@ fun SettingsScreen(
                                         color = if (active) tokens.accentBlue else tokens.textSecondary,
                                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                     )
+                                }
+                            }
+                        }
+
+                        // 容灾顺位微调（当保存 >=2 套方案时，可自由调整备用接管先后顺序）
+                        if (!isCreatingNewProfile && activeProfile != null && settings.savedAiProfiles.size >= 2) {
+                            val curIdx = settings.savedAiProfiles.indexOfFirst { it.id == activeProfile.id }
+                            if (curIdx >= 0) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text(
+                                        text = "方案列表顺位（第 ${curIdx + 1}/${settings.savedAiProfiles.size} 位）",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = tokens.textSecondary
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Surface(
+                                            modifier = Modifier.bounceClick(enabled = curIdx > 0) {
+                                                onMoveAiProfileOrder(activeProfile.id, -1)
+                                            },
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = tokens.surfaceCardElevated.copy(alpha = if (curIdx > 0) 1f else 0.45f),
+                                            border = BorderStroke(0.6.dp, tokens.rimBorderStrong),
+                                            tonalElevation = 0.dp
+                                        ) {
+                                            Text(
+                                                text = "前移",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (curIdx > 0) tokens.textPrimary else tokens.textMuted,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                            )
+                                        }
+                                        Surface(
+                                            modifier = Modifier.bounceClick(enabled = curIdx < settings.savedAiProfiles.lastIndex) {
+                                                onMoveAiProfileOrder(activeProfile.id, +1)
+                                            },
+                                            shape = RoundedCornerShape(999.dp),
+                                            color = tokens.surfaceCardElevated.copy(alpha = if (curIdx < settings.savedAiProfiles.lastIndex) 1f else 0.45f),
+                                            border = BorderStroke(0.6.dp, tokens.rimBorderStrong),
+                                            tonalElevation = 0.dp
+                                        ) {
+                                            Text(
+                                                text = "后移",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = if (curIdx < settings.savedAiProfiles.lastIndex) tokens.textPrimary else tokens.textMuted,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }

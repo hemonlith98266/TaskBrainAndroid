@@ -150,91 +150,117 @@ enum class CaptureBarTool(
 }
 
 /**
- * 内置主流 OpenAI 兼容厂商预设（支持下拉快选 + 自定义中转站）
+ * 内置主流 OpenAI 兼容厂商预设（支持下拉快选 + 小白定位标签 + API Key 自动识别）
  */
 enum class AiProviderPreset(
     val id: String,
     val displayName: String,
     val baseUrl: String,
     val defaultModel: String,
-    val suggestedModels: List<String>
+    val suggestedModels: List<String>,
+    val tagline: String
 ) {
+    DEEPSEEK(
+        id = "deepseek",
+        displayName = "DeepSeek",
+        baseUrl = "https://api.deepseek.com",
+        defaultModel = "deepseek-flash",
+        suggestedModels = listOf("deepseek-flash", "deepseek-v4-pro"),
+        tagline = "V4.1 高智商主力 · 原生支持语音转写"
+    ),
     ZHIPU(
         id = "zhipu",
         displayName = "智谱 AI",
         baseUrl = "https://open.bigmodel.cn/api/paas/v4",
-        defaultModel = "glm-4.6v-flash",
-        suggestedModels = listOf("glm-4.6v-flash", "glm-4.6v-flashx", "glm-4.5-flash", "glm-4-flash")
+        defaultModel = "glm-4.7-flash",
+        suggestedModels = listOf("glm-4.7-flash", "glm-4.7-flashx", "glm-4.6v-flashx", "glm-4.6v-flash", "glm-4.5v"),
+        tagline = "国内稳 · 4.7-flash 免费 · 含识图与语音"
+    ),
+    QWEN(
+        id = "qwen",
+        displayName = "通义千问 / 阿里云百炼",
+        baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        defaultModel = "qwen-flash",
+        suggestedModels = listOf("qwen-flash", "qwen-plus", "qwen-turbo", "qwen-max", "qwen-vl-max"),
+        tagline = "阿里云极稳 · 白菜价 / 原生识图"
     ),
     VOLCENGINE(
         id = "volcengine",
         displayName = "火山方舟 / 豆包",
         baseUrl = "https://ark.cn-beijing.volces.com/api/v3",
         defaultModel = "doubao-seed-1.6-flash",
-        suggestedModels = listOf("doubao-seed-1.6-flash", "doubao-seed-1.6", "doubao-1.5-pro-32k", "doubao-1.5-vision-pro-32k")
-    ),
-    DEEPSEEK(
-        id = "deepseek",
-        displayName = "DeepSeek",
-        baseUrl = "https://api.deepseek.com",
-        defaultModel = "deepseek-flash",
-        suggestedModels = listOf("deepseek-flash", "deepseek-v4-pro")
-    ),
-    QWEN(
-        id = "qwen",
-        displayName = "通义千问 / 阿里云百炼",
-        baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1",
-        defaultModel = "qwen-plus",
-        suggestedModels = listOf("qwen-plus", "qwen-turbo", "qwen-max", "qwen-vl-max")
+        suggestedModels = listOf("doubao-seed-1.6-flash", "doubao-seed-1.6", "doubao-1.5-pro-32k", "doubao-1.5-vision-pro-32k"),
+        tagline = "极速响应 · 缓存省 80% · 支持识图"
     ),
     TENCENT_HUNYUAN(
         id = "tencent_hunyuan",
         displayName = "腾讯云混元",
         baseUrl = "https://api.hunyuan.cloud.tencent.com/v1",
         defaultModel = "hunyuan-turbos-latest",
-        suggestedModels = listOf("hunyuan-turbos-latest", "hunyuan-t1-latest", "hunyuan-lite", "hunyuan-vision")
+        suggestedModels = listOf("hunyuan-turbos-latest", "hunyuan-lite", "hunyuan-t1-latest", "hunyuan-vision"),
+        tagline = "大厂机房极稳 · hunyuan-lite 永久免费 5 并发"
     ),
     TENCENT_LKEAP(
         id = "tencent_lkeap",
         displayName = "腾讯云 LKEAP / DeepSeek",
         baseUrl = "https://api.lkeap.cloud.tencent.com/v1",
         defaultModel = "deepseek-v3",
-        suggestedModels = listOf("deepseek-v3", "deepseek-r1", "deepseek-v3-0324")
+        suggestedModels = listOf("deepseek-v3", "deepseek-r1", "deepseek-v3-0324"),
+        tagline = "腾讯云独立托管 DeepSeek 节点"
     ),
-    MOONSHOT(
-        id = "moonshot",
-        displayName = "Kimi / 月之暗面",
-        baseUrl = "https://api.moonshot.cn/v1",
-        defaultModel = "kimi-k2-0711-preview",
-        suggestedModels = listOf("kimi-k2-0711-preview", "moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-128k")
+    NVIDIA(
+        id = "nvidia",
+        displayName = "NVIDIA NIM",
+        baseUrl = "https://integrate.api.nvidia.com/v1",
+        defaultModel = "qwen/qwen4-35b-a3b",
+        suggestedModels = listOf(
+            "qwen/qwen4-35b-a3b",
+            "z-ai/glm-5.3-flash",
+            "minimaxai/minimax-m3.1-flash",
+            "google/gemma-3-12b-it",
+            "nvidia/nemotron-3.5-lightning-30b-a3b"
+        ),
+        tagline = "免费 40RPM 旗舰 · 模型常更，已内置 404 自动换新"
     ),
     SILICONFLOW(
         id = "siliconflow",
         displayName = "硅基流动 SiliconFlow",
         baseUrl = "https://api.siliconflow.cn/v1",
         defaultModel = "deepseek-ai/DeepSeek-V3",
-        suggestedModels = listOf("deepseek-ai/DeepSeek-V3", "deepseek-ai/DeepSeek-R1", "Qwen/Qwen2.5-72B-Instruct")
+        suggestedModels = listOf("deepseek-ai/DeepSeek-V3", "deepseek-ai/DeepSeek-R1", "Qwen/Qwen2.5-72B-Instruct"),
+        tagline = "国内多模型聚合 · 支持 SenseVoice 语音"
+    ),
+    MOONSHOT(
+        id = "moonshot",
+        displayName = "Kimi / 月之暗面",
+        baseUrl = "https://api.moonshot.cn/v1",
+        defaultModel = "kimi-k2-0711-preview",
+        suggestedModels = listOf("kimi-k2-0711-preview", "moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-128k"),
+        tagline = "中文长文本理解强"
     ),
     MINIMAX(
         id = "minimax",
         displayName = "MiniMax",
         baseUrl = "https://api.minimax.chat/v1",
         defaultModel = "MiniMax-Text-01",
-        suggestedModels = listOf("MiniMax-Text-01", "abab6.5s-chat")
+        suggestedModels = listOf("MiniMax-Text-01", "abab6.5s-chat"),
+        tagline = "高性价比国产对话模型"
     ),
     GEMINI(
         id = "gemini",
         displayName = "Google Gemini",
         baseUrl = "https://generativelanguage.googleapis.com/v1beta/openai",
         defaultModel = "gemini-2.5-flash",
-        suggestedModels = listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash")
+        suggestedModels = listOf("gemini-2.5-flash", "gemini-2.5-pro", "gemini-2.0-flash"),
+        tagline = "多模态识图强 · 需海外网络"
     ),
     OPENAI(
         id = "openai",
         displayName = "OpenAI",
         baseUrl = "https://api.openai.com/v1",
         defaultModel = "gpt-4o-mini",
-        suggestedModels = listOf("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "o4-mini")
+        suggestedModels = listOf("gpt-4o-mini", "gpt-4o", "gpt-4.1-mini", "o4-mini"),
+        tagline = "原生 Whisper 语音与多模态 · 需海外网络"
     ),
     OPENROUTER(
         id = "openrouter",
@@ -246,26 +272,45 @@ enum class AiProviderPreset(
             "anthropic/claude-sonnet-4",
             "openai/gpt-4o-mini",
             "deepseek/deepseek-chat-v3-0324"
-        )
+        ),
+        tagline = "全球全模型聚合网关 · 需海外网络"
     ),
     GROQ(
         id = "groq",
         displayName = "Groq",
         baseUrl = "https://api.groq.com/openai/v1",
         defaultModel = "llama-3.3-70b-versatile",
-        suggestedModels = listOf("llama-3.3-70b-versatile", "qwen-qwq-32b")
+        suggestedModels = listOf("llama-3.3-70b-versatile", "qwen-qwq-32b"),
+        tagline = "免费极速推理 + Whisper 语音 · 需海外网络"
     ),
     CUSTOM(
         id = "custom",
         displayName = "自定义 OpenAI 兼容",
         baseUrl = "",
         defaultModel = "",
-        suggestedModels = emptyList()
+        suggestedModels = emptyList(),
+        tagline = "手动填写任意中转站或自建接口地址"
     );
 
     companion object {
+        private val ZHIPU_FULL_KEY_REGEX = Regex("""^[0-9a-fA-F]{24,64}\.[A-Za-z0-9_\-]{8,}$""")
+
         fun fromId(id: String?): AiProviderPreset =
             entries.firstOrNull { it.id == id } ?: ZHIPU
+
+        /** 根据粘贴的 API Key 前缀/特征智能识别服务商，降低小白选错厂商概率 */
+        fun detectFromApiKey(rawKey: String): AiProviderPreset? {
+            val k = rawKey.trim()
+            if (k.length < 12) return null
+            return when {
+                k.startsWith("nvapi-") -> NVIDIA
+                k.startsWith("gsk_") -> GROQ
+                k.startsWith("sk-or-v1-") -> OPENROUTER
+                k.startsWith("AIza") -> GEMINI
+                ZHIPU_FULL_KEY_REGEX.matches(k) -> ZHIPU
+                else -> null
+            }
+        }
     }
 }
 
@@ -458,6 +503,7 @@ data class SettingsState(
     val allowThinkingForReorder: Boolean = true,
     val savedAiProfiles: List<SavedAiProfile> = emptyList(),
     val activeAiProfileId: String? = null,
+    val autoFailoverEnabled: Boolean = true,
     val autoSaveAfterAi: Boolean = true,
     val timezone: String = TimeUtils.DEFAULT_TIMEZONE,
     val nagIntervalMinutes: Int = 30,
@@ -582,6 +628,7 @@ class SettingsRepository(private val context: Context) {
         val ALLOW_THINKING_FOR_REORDER = booleanPreferencesKey("allow_thinking_for_reorder")
         val SAVED_AI_PROFILES = stringPreferencesKey("saved_ai_profiles_json")
         val ACTIVE_AI_PROFILE_ID = stringPreferencesKey("active_ai_profile_id")
+        val AUTO_FAILOVER_ENABLED = booleanPreferencesKey("auto_failover_enabled")
         val AUTO_SAVE_AFTER_AI = booleanPreferencesKey("auto_save_after_ai")
         val TIMEZONE = stringPreferencesKey("timezone")
         val NAG_INTERVAL_MINUTES = intPreferencesKey("nag_interval_minutes")
@@ -632,6 +679,7 @@ class SettingsRepository(private val context: Context) {
             allowThinkingForReorder = prefs[Keys.ALLOW_THINKING_FOR_REORDER] ?: true,
             savedAiProfiles = decodeAiProfiles(prefs[Keys.SAVED_AI_PROFILES]),
             activeAiProfileId = prefs[Keys.ACTIVE_AI_PROFILE_ID]?.takeIf { it.isNotBlank() },
+            autoFailoverEnabled = prefs[Keys.AUTO_FAILOVER_ENABLED] ?: true,
             autoSaveAfterAi = prefs[Keys.AUTO_SAVE_AFTER_AI] ?: true,
             timezone = prefs[Keys.TIMEZONE] ?: TimeUtils.DEFAULT_TIMEZONE,
             nagIntervalMinutes = (prefs[Keys.NAG_INTERVAL_MINUTES] ?: 30).coerceIn(1, 720),
@@ -933,6 +981,51 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setAllowThinkingForReorder(enabled: Boolean) {
         context.settingsDataStore.edit { it[Keys.ALLOW_THINKING_FOR_REORDER] = enabled }
+    }
+
+    suspend fun setAutoFailoverEnabled(enabled: Boolean) {
+        context.settingsDataStore.edit { it[Keys.AUTO_FAILOVER_ENABLED] = enabled }
+    }
+
+    /** 调整已保存 AI 方案的容灾顺位（delta = -1 靠前，+1 靠后） */
+    suspend fun moveAiProfileOrder(profileId: String, delta: Int) {
+        if (delta == 0) return
+        context.settingsDataStore.edit { prefs ->
+            val existing = decodeAiProfiles(prefs[Keys.SAVED_AI_PROFILES]).toMutableList()
+            val idx = existing.indexOfFirst { it.id == profileId }
+            if (idx < 0) return@edit
+            val targetIdx = (idx + delta).coerceIn(0, existing.lastIndex)
+            if (targetIdx == idx) return@edit
+            val item = existing.removeAt(idx)
+            existing.add(targetIdx, item)
+            prefs[Keys.SAVED_AI_PROFILES] = encodeAiProfiles(existing)
+        }
+    }
+
+    /** 404 模型下线自动自愈后，同步将对应方案更新为新模型 ID，下次无需再撞 404 */
+    suspend fun persistHealedModel(baseUrl: String, oldModel: String, newModel: String) {
+        val cleanNew = newModel.trim()
+        if (cleanNew.isEmpty()) return
+        context.settingsDataStore.edit { prefs ->
+            val curBase = prefs[Keys.BASE_URL]?.trim().orEmpty()
+            val curModel = prefs[Keys.MODEL]?.trim().orEmpty()
+            if (curBase.equals(baseUrl.trim(), ignoreCase = true) && curModel.equals(oldModel.trim(), ignoreCase = true)) {
+                prefs[Keys.MODEL] = cleanNew
+            }
+            val existing = decodeAiProfiles(prefs[Keys.SAVED_AI_PROFILES])
+            var changed = false
+            val updated = existing.map { p ->
+                if (p.baseUrl.equals(baseUrl.trim(), ignoreCase = true) && p.model.equals(oldModel.trim(), ignoreCase = true)) {
+                    changed = true
+                    val oldAutoPrefix = "${AiProviderPreset.fromId(p.providerId).displayName.substringBefore(" /")} · "
+                    val nextName = if (p.name.startsWith(oldAutoPrefix)) "$oldAutoPrefix$cleanNew" else p.name
+                    p.copy(model = cleanNew, name = nextName)
+                } else p
+            }
+            if (changed) {
+                prefs[Keys.SAVED_AI_PROFILES] = encodeAiProfiles(updated)
+            }
+        }
     }
 
     suspend fun setAutoSaveAfterAi(enabled: Boolean) {

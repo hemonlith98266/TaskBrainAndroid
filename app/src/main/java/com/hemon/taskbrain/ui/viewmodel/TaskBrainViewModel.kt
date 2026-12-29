@@ -37,6 +37,9 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -110,6 +113,14 @@ data class AiReorderFeedbackUi(
     val weightDeltas: Map<Long, Int> = emptyMap(),
     val timeChangedIds: Set<Long> = emptySet(),
     val snapshots: List<TaskRepository.AiReorderUndoSnapshot> = emptyList()
+)
+
+/** AI 配置方案单条健康体检结果 */
+@Immutable
+data class AiProfileHealthUi(
+    val ok: Boolean,
+    val latencyMs: Long,
+    val message: String
 )
 
 /** 在线更新检查与下载状态 */
@@ -294,6 +305,12 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
     private val _apiPingResult = MutableStateFlow<ApiPingResult?>(null)
     val apiPingResult: StateFlow<ApiPingResult?> = _apiPingResult.asStateFlow()
 
+    private val _isCheckingAllProfiles = MutableStateFlow(false)
+    val isCheckingAllProfiles: StateFlow<Boolean> = _isCheckingAllProfiles.asStateFlow()
+
+    private val _profileHealthMap = MutableStateFlow<Map<String, AiProfileHealthUi>>(emptyMap())
+    val profileHealthMap: StateFlow<Map<String, AiProfileHealthUi>> = _profileHealthMap.asStateFlow()
+
     private val _isCheckingBalance = MutableStateFlow(false)
     val isCheckingBalance: StateFlow<Boolean> = _isCheckingBalance.asStateFlow()
 
@@ -423,6 +440,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                     aiClient.transcribeAudio(settings, wavFile).fold(
                         onSuccess = { text ->
                             appendVoiceText(text)
+                            handleAiFailoverAndHealSideEffects()
                         },
                         onFailure = { err ->
                             emitToast(err.message ?: "语音转文字失败")
@@ -597,8 +615,14 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         activeParseJob = viewModelScope.launch {
             _captureBarState.update { it.copy(isAnalyzing = true) }
             try {
-                withTimeout(52_000L) {
-                    val currentSettings = settingsRepo.getCurrentSettings()
+                val initSettings = settingsRepo.getCurrentSettings()
+                val parseBudgetMs = if (initSettings.autoFailoverEnabled && initSettings.savedAiProfiles.size > 1) {
+                    68_000L
+                } else {
+                    52_000L
+                }
+                withTimeout(parseBudgetMs) {
+                    val currentSettings = initSettings
 
                     // 合并用户图片 + PDF 文档渲染页（上限 8 张，防止超出多模态接口图片数限制），并在 IO 线程压缩防卡主线程
                     val allImageUris = (state.imageUris + state.attachedDocs.flatMap { it.renderedPageUris }).take(8)
@@ -632,6 +656,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
                     result.fold(
                         onSuccess = { drafts ->
+                            val failoverNotice = consumeAiFailoverAndPersistHeal()
                             val previewItems = taskRepo.prepareBatchPreviewItems(
                                 drafts = drafts,
                                 snapshotMap = snapshotMap,
@@ -656,12 +681,16 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                                 if (commit.topPriorityTaskId != null) {
                                     activateTempFocus(commit.topPriorityTaskId)
                                 } else if (commit.createdCount > 0) {
-                                    emitToast("已入库：[${first.weight}] ${first.title}")
+                                    val baseMsg = "已入库：[${first.weight}] ${first.title}"
+                                    emitToast(if (failoverNotice != null) "$baseMsg（$failoverNotice）" else baseMsg)
                                 }
                             } else {
                                 _captureBarState.update { it.copy(isAnalyzing = false) }
                                 _isBatchPreviewMinimized.value = false
                                 _batchPreviewItems.value = previewItems
+                                if (failoverNotice != null) {
+                                    emitToast(failoverNotice)
+                                }
                             }
                         },
                         onFailure = { error ->
@@ -1544,6 +1573,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                 }
 
                 val parsed = aiResult.getOrNull() ?: return@launch
+                handleAiFailoverAndHealSideEffects()
                 val seenRefs = HashSet<String>()
                 val rawInputs = parsed.items.mapNotNull { item ->
                     val key = item.ref.trim().uppercase(Locale.US)
@@ -1968,6 +1998,77 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch { settingsRepo.setDisableThinking(enabled) }
     }
 
+    fun setAutoFailoverEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setAutoFailoverEnabled(enabled) }
+    }
+
+    fun moveAiProfileOrder(profileId: String, delta: Int) {
+        viewModelScope.launch { settingsRepo.moveAiProfileOrder(profileId, delta) }
+    }
+
+    /** 消费本次容灾/404模型自愈事件：自动把自愈后的新模型落盘，并返回可选的轻提示文本 */
+    private suspend fun consumeAiFailoverAndPersistHeal(): String? {
+        aiClient.consumeLastHealedModel()?.let { ev ->
+            settingsRepo.persistHealedModel(ev.baseUrl, ev.oldModel, ev.newModel)
+        }
+        return aiClient.consumeLastFailoverNotice()
+    }
+
+    private fun handleAiFailoverAndHealSideEffects() {
+        viewModelScope.launch {
+            consumeAiFailoverAndPersistHeal()?.let { emitToast(it) }
+        }
+    }
+
+    /** 并发一键体检所有已保存的 AI 方案（测连通性、延迟并同步 404 自愈模型），让小白一眼看出哪条活、哪条崩 */
+    fun checkAllAiProfilesHealth() {
+        if (_isCheckingAllProfiles.value) return
+        viewModelScope.launch {
+            val cur = settingsRepo.getCurrentSettings()
+            val profiles = cur.savedAiProfiles
+            if (profiles.isEmpty()) {
+                emitToast("请先保存至少 1 套 AI 方案")
+                return@launch
+            }
+            _isCheckingAllProfiles.value = true
+            try {
+                val results = coroutineScope {
+                    profiles.map { p ->
+                        async {
+                            val t0 = System.currentTimeMillis()
+                            val probeSettings = cur.copy(
+                                providerId = p.providerId,
+                                baseUrl = p.baseUrl,
+                                model = p.model,
+                                apiKey = p.apiKey,
+                                disableThinking = p.disableThinking
+                            )
+                            val ping = aiClient.testConnection(probeSettings)
+                            val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
+                            aiClient.consumeLastHealedModel()?.let { ev ->
+                                settingsRepo.persistHealedModel(ev.baseUrl, ev.oldModel, ev.newModel)
+                            }
+                            p.id to AiProfileHealthUi(
+                                ok = ping.success,
+                                latencyMs = elapsed,
+                                message = ping.message
+                            )
+                        }
+                    }.awaitAll().toMap()
+                }
+                _profileHealthMap.value = results
+                val okCount = results.values.count { it.ok }
+                val failCount = results.size - okCount
+                emitToast(
+                    if (failCount == 0) "体检完成：全部 $okCount 套通道畅通"
+                    else "体检完成：$okCount 套畅通，$failCount 套异常（已标红）"
+                )
+            } finally {
+                _isCheckingAllProfiles.value = false
+            }
+        }
+    }
+
     fun setAllowThinkingForReorder(enabled: Boolean) {
         viewModelScope.launch { settingsRepo.setAllowThinkingForReorder(enabled) }
     }
@@ -2086,8 +2187,18 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                     model = model.trim(),
                     apiKey = apiKey.trim()
                 )
+                val t0 = System.currentTimeMillis()
                 val ping = aiClient.testConnection(probeSettings)
+                val elapsed = (System.currentTimeMillis() - t0).coerceAtLeast(1L)
                 _apiPingResult.value = ping
+                current.activeAiProfileId?.let { activeId ->
+                    if (probeSettings.baseUrl == current.baseUrl && probeSettings.apiKey == current.apiKey) {
+                        _profileHealthMap.update { it + (activeId to AiProfileHealthUi(ping.success, elapsed, ping.message)) }
+                    }
+                }
+                aiClient.consumeLastHealedModel()?.let { ev ->
+                    settingsRepo.persistHealedModel(ev.baseUrl, ev.oldModel, ev.newModel)
+                }
                 // 仅当测试的是当前已落盘配置时顺便刷新余额与可用模型，避免测试草稿污染当前方案
                 if (ping.success &&
                     probeSettings.baseUrl == current.baseUrl &&

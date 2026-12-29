@@ -610,6 +610,8 @@ class MainActivity : ComponentActivity() {
         val systemTimezoneId by viewModel.systemTimezoneId.collectAsState()
         val isTestingApi by viewModel.isTestingApi.collectAsState()
         val apiPingResult by viewModel.apiPingResult.collectAsState()
+        val isCheckingAllProfiles by viewModel.isCheckingAllProfiles.collectAsState()
+        val profileHealthMap by viewModel.profileHealthMap.collectAsState()
         val updateState by viewModel.updateState.collectAsState()
         val isCheckingBalance by viewModel.isCheckingBalance.collectAsState()
         val balanceStatusMessage by viewModel.balanceStatusMessage.collectAsState()
@@ -633,6 +635,11 @@ class MainActivity : ComponentActivity() {
             onSaveAiProfile = viewModel::saveAiProfile,
             onSelectAiProfile = viewModel::selectAiProfile,
             onDeleteAiProfile = viewModel::deleteAiProfile,
+            onMoveAiProfileOrder = viewModel::moveAiProfileOrder,
+            onSetAutoFailoverEnabled = viewModel::setAutoFailoverEnabled,
+            isCheckingAllProfiles = isCheckingAllProfiles,
+            profileHealthMap = profileHealthMap,
+            onCheckAllAiProfilesHealth = viewModel::checkAllAiProfilesHealth,
             onTestApiConnection = viewModel::testApiConnection,
             onSetDisableThinking = viewModel::setDisableThinking,
             onSetAllowThinkingForReorder = viewModel::setAllowThinkingForReorder,
