@@ -1,6 +1,7 @@
 package com.hemon.taskbrain.ui.screens
 
 import androidx.annotation.DrawableRes
+import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -16,6 +17,9 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -71,6 +75,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -91,9 +96,13 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
@@ -122,6 +131,8 @@ import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.ui.viewmodel.AiProfileHealthUi
 import com.hemon.taskbrain.ui.viewmodel.DraftModelProbeUi
 import com.hemon.taskbrain.ui.viewmodel.draftModelProbeKey
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.hypot
@@ -181,6 +192,8 @@ fun AiHubScreen(
     val tokens = LocalTaskBrainTokens.current
     val reduceMotion = rememberReduceMotion()
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
+    val hubScope = rememberCoroutineScope()
 
     val activeProfile = remember(settings.savedAiProfiles, settings.activeAiProfileId) {
         settings.savedAiProfiles.firstOrNull { it.id == settings.activeAiProfileId }
@@ -192,10 +205,25 @@ fun AiHubScreen(
     var editTarget by remember { mutableStateOf<AiEditTarget?>(null) }
     var showGlobalMenuSheet by remember { mutableStateOf(false) }
 
-    // 拖拽磁吸状态：直接映射手指位置与底部主力穹顶的实时距离（Linked Value）
+    // 根级浮层拖拽与磁吸编排状态（彻底消除 verticalScroll 硬裁剪与兄弟层遮挡，支持速度交接与无缝吸收）
+    var rootOriginInRoot by remember { mutableStateOf(Offset.Zero) }
     var coreDomeBounds by remember { mutableStateOf(Rect.Zero) }
-    var draggingProfileId by remember { mutableStateOf<String?>(null) }
-    var draggingOrbCenterInRoot by remember { mutableStateOf<Offset?>(null) }
+    var flyingProfile by remember { mutableStateOf<SavedAiProfile?>(null) }
+    var flyingRank by remember { mutableIntStateOf(1) }
+    var isUserDraggingOrb by remember { mutableStateOf(false) }
+    var flyingRestCenterInRoot by remember { mutableStateOf(Offset.Zero) }
+    var liveDragOffset by remember { mutableStateOf(Offset.Zero) }
+    val flyingOffset = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
+    val flyingScale = remember { Animatable(1f) }
+    val flyingAlpha = remember { Animatable(1f) }
+    var flightJob by remember { mutableStateOf<Job?>(null) }
+    var coreImpactTrigger by remember { mutableIntStateOf(0) }
+    var newlyDemotedOrbId by remember { mutableStateOf<String?>(null) }
+
+    val draggingProfileId = if (isUserDraggingOrb) flyingProfile?.id else null
+    val draggingOrbCenterInRoot = if (isUserDraggingOrb && flyingProfile != null) {
+        flyingRestCenterInRoot + liveDragOffset
+    } else null
 
     val coreMagneticProgress = remember(draggingOrbCenterInRoot, coreDomeBounds) {
         val pt = draggingOrbCenterInRoot ?: return@remember 0f
@@ -210,10 +238,134 @@ fun AiHubScreen(
             else -> ((maxRange - dist) / (maxRange - captureRadius)).coerceIn(0f, 1f)
         }
     }
-    val isHoveringCoreDome = draggingProfileId != null && coreMagneticProgress >= 0.88f
+    val isHoveringCoreDome = isUserDraggingOrb && coreMagneticProgress >= 0.85f
     LaunchedEffect(isHoveringCoreDome) {
         if (isHoveringCoreDome) {
             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        }
+    }
+
+    // 拖拽中其他非主角球体与按钮退居次位，聚焦「当前球 → 底部主力穹顶」因果关系
+    val ambientRecedeAlpha by animateFloatAsState(
+        targetValue = if (isUserDraggingOrb) 0.46f else 1f,
+        animationSpec = tween(durationMillis = if (reduceMotion) 0 else 150, easing = TaskBrainMotion.EaseOut),
+        label = "hubAmbientRecedeAlpha"
+    )
+    val ambientRecedeScale by animateFloatAsState(
+        targetValue = if (isUserDraggingOrb) 0.96f else 1f,
+        animationSpec = tween(durationMillis = if (reduceMotion) 0 else 160, easing = TaskBrainMotion.EaseOut),
+        label = "hubAmbientRecedeScale"
+    )
+
+    fun startOrbFlight(profile: SavedAiProfile, rank: Int, restCenter: Offset) {
+        flightJob?.cancel()
+        flyingProfile = profile
+        flyingRank = rank
+        flyingRestCenterInRoot = restCenter
+        liveDragOffset = Offset.Zero
+        isUserDraggingOrb = true
+        flightJob = hubScope.launch {
+            flyingOffset.snapTo(Offset.Zero)
+            flyingAlpha.snapTo(1f)
+            if (reduceMotion) {
+                flyingScale.snapTo(1.04f)
+            } else {
+                flyingScale.animateTo(1.07f, spring(dampingRatio = 0.80f, stiffness = 520f))
+            }
+        }
+    }
+
+    fun updateOrbFlight(delta: Offset) {
+        if (!isUserDraggingOrb) return
+        liveDragOffset += delta
+    }
+
+    fun finishOrbFlight(releaseVelocity: Offset, cancelled: Boolean) {
+        val currentProfile = flyingProfile ?: return
+        val startOffset = liveDragOffset
+        isUserDraggingOrb = false
+        val dome = coreDomeBounds
+        val dropCenter = flyingRestCenterInRoot + startOffset
+        // Apple Designing Fluid Interfaces 动量投射：短距离向下轻甩也能顺滑吸入底部主力穹顶
+        val projectedCenter = Offset(
+            x = dropCenter.x + (releaseVelocity.x * 0.11f).coerceIn(-160f, 160f),
+            y = dropCenter.y + (releaseVelocity.y * 0.14f).coerceIn(-180f, 340f)
+        )
+        val hitCore = !cancelled && !dome.isEmpty && (
+            dome.inflate(42f).contains(dropCenter) ||
+                (dropCenter.y >= dome.top - 32f && kotlin.math.abs(dropCenter.x - dome.center.x) <= dome.width * 0.58f) ||
+                (releaseVelocity.y > 420f && projectedCenter.y >= dome.top - 24f && kotlin.math.abs(projectedCenter.x - dome.center.x) <= dome.width * 0.60f)
+            )
+
+        flightJob?.cancel()
+        flightJob = hubScope.launch {
+            flyingOffset.snapTo(startOffset)
+            if (hitCore) {
+                val targetOffset = dome.center - flyingRestCenterInRoot
+                val oldMainId = activeProfile?.id
+                if (reduceMotion) {
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    newlyDemotedOrbId = oldMainId
+                    coreImpactTrigger++
+                    onSelectAiProfile(currentProfile.id)
+                    flyingProfile = null
+                } else {
+                    val moveJob = launch {
+                        flyingOffset.animateTo(
+                            targetValue = targetOffset,
+                            animationSpec = spring(dampingRatio = 0.88f, stiffness = 540f),
+                            initialVelocity = Offset(
+                                releaseVelocity.x.coerceIn(-1800f, 1800f),
+                                releaseVelocity.y.coerceIn(-1800f, 2200f)
+                            )
+                        )
+                    }
+                    val scaleJob = launch {
+                        flyingScale.animateTo(0.46f, tween(durationMillis = 155, easing = TaskBrainMotion.EaseOut))
+                    }
+                    val alphaJob = launch {
+                        delay(45L)
+                        flyingAlpha.animateTo(0f, tween(durationMillis = 115, easing = TaskBrainMotion.EaseOut))
+                    }
+                    // 在球体抵达穹顶核心的撞击节拍（~90ms）同步触发震动、主力切换与穹顶回弹
+                    delay(90L)
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    newlyDemotedOrbId = oldMainId
+                    coreImpactTrigger++
+                    onSelectAiProfile(currentProfile.id)
+                    moveJob.join()
+                    scaleJob.join()
+                    alphaJob.join()
+                    flyingProfile = null
+                }
+                if (oldMainId != null) {
+                    delay(320L)
+                    if (newlyDemotedOrbId == oldMainId) newlyDemotedOrbId = null
+                }
+            } else {
+                if (reduceMotion) {
+                    flyingOffset.snapTo(Offset.Zero)
+                    flyingScale.snapTo(1f)
+                    flyingProfile = null
+                } else {
+                    val scaleJob = launch {
+                        flyingScale.animateTo(1f, spring(dampingRatio = 0.86f, stiffness = 460f))
+                    }
+                    val moveJob = launch {
+                        flyingOffset.animateTo(
+                            targetValue = Offset.Zero,
+                            animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+                            initialVelocity = Offset(
+                                releaseVelocity.x.coerceIn(-1800f, 1800f),
+                                releaseVelocity.y.coerceIn(-1800f, 1800f)
+                            )
+                        )
+                    }
+                    scaleJob.join()
+                    moveJob.join()
+                    flyingProfile = null
+                }
+            }
         }
     }
 
@@ -236,7 +388,11 @@ fun AiHubScreen(
         )
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coords -> rootOriginInRoot = coords.positionInRoot() }
+    ) {
         // 1. 全屏柔和暗夜/云雾散景 + 同心磨砂穹顶弧
         AiHubAtmosphereCanvas(
             isDark = tokens.isDark,
@@ -253,18 +409,17 @@ fun AiHubScreen(
                 .fillMaxSize()
                 .statusBarsPadding()
         ) {
-            // 顶栏（复刻参考图：左圆玻璃返回、中标题、右圆玻璃 ⋮）
-            Row(
+            // 顶栏（左圆玻璃返回、居中标题、右圆玻璃一键测速 + ⋮）
+            Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                    .padding(horizontal = 20.dp, vertical = 14.dp)
             ) {
                 HubGlassCircleButton(
                     icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
                     contentDescription = "返回设置",
                     iconSize = 24.dp,
+                    modifier = Modifier.align(Alignment.CenterStart),
                     onClick = onBack
                 )
 
@@ -272,15 +427,36 @@ fun AiHubScreen(
                     text = "AI 模型中心",
                     style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp),
                     fontWeight = FontWeight.SemiBold,
-                    color = tokens.textPrimary
+                    color = tokens.textPrimary,
+                    modifier = Modifier.align(Alignment.Center)
                 )
 
-                HubGlassCircleButton(
-                    icon = Icons.Default.MoreVert,
-                    contentDescription = "更多 AI 设置与体检",
-                    iconSize = 20.dp,
-                    onClick = { showGlobalMenuSheet = true }
-                )
+                Row(
+                    modifier = Modifier.align(Alignment.CenterEnd),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (settings.savedAiProfiles.isNotEmpty()) {
+                        HubGlassCircleButton(
+                            icon = Icons.Default.NetworkCheck,
+                            contentDescription = "一键测速全部通道",
+                            iconSize = 19.dp,
+                            isLoading = isCheckingAllProfiles,
+                            onClick = {
+                                if (!isCheckingAllProfiles) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onCheckAllAiProfilesHealth()
+                                }
+                            }
+                        )
+                    }
+                    HubGlassCircleButton(
+                        icon = Icons.Default.MoreVert,
+                        contentDescription = "更多 AI 设置与体检",
+                        iconSize = 20.dp,
+                        onClick = { showGlobalMenuSheet = true }
+                    )
+                }
             }
 
             // 极克制单行提示胶囊（体检中 / 拖拽磁吸提示 / 容灾守护态）
@@ -348,19 +524,19 @@ fun AiHubScreen(
                 }
             }
 
-            // 中部轨道区：悬浮磨砂玻璃备用球（对称双列 / 单球，绝不横向滚动）
+            // 中部轨道区：悬浮磨砂玻璃备用球（对称双列 / 单球；拖拽球在根级浮层渲染，绝不被容器裁剪）
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .weight(1f)
-                    .zIndex(if (draggingProfileId != null) 8f else 2f),
+                    .weight(1f),
                 contentAlignment = Alignment.Center
             ) {
                 val orbitalColumnScroll = rememberScrollState()
+                val needsScroll = backupProfiles.size > 4 && flyingProfile == null
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .verticalScroll(orbitalColumnScroll, enabled = backupProfiles.size > 4)
+                        .then(if (needsScroll) Modifier.verticalScroll(orbitalColumnScroll) else Modifier)
                         .padding(horizontal = 24.dp, vertical = 16.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(20.dp)
@@ -388,27 +564,33 @@ fun AiHubScreen(
                                 rank = 1,
                                 health = profileHealthMap[b1.id],
                                 isCheckingHealth = isCheckingAllProfiles,
-                                isBeingDragged = draggingProfileId == b1.id,
-                                onDragStateChanged = { dragging, centerInRoot ->
-                                    draggingProfileId = if (dragging) b1.id else null
-                                    draggingOrbCenterInRoot = if (dragging) centerInRoot else null
-                                },
-                                onDroppedOnCore = {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    onSelectAiProfile(b1.id)
-                                },
-                                coreDomeBoundsProvider = { coreDomeBounds },
+                                isHiddenInFlight = flyingProfile?.id == b1.id,
+                                isNewlyDemoted = newlyDemotedOrbId == b1.id,
+                                ambientAlpha = if (flyingProfile?.id == b1.id) 1f else ambientRecedeAlpha,
+                                ambientScale = if (flyingProfile?.id == b1.id) 1f else ambientRecedeScale,
+                                onDragStart = { restCenter -> startOrbFlight(b1, 1, restCenter) },
+                                onDragDelta = { delta -> updateOrbFlight(delta) },
+                                onDragEnd = { vel -> finishOrbFlight(vel, cancelled = false) },
+                                onDragCancel = { finishOrbFlight(Offset.Zero, cancelled = true) },
                                 onTap = {
                                     onClearDraftFetchedModels()
                                     editTarget = AiEditTarget.BackupOrb(b1, 1)
                                 }
                             )
-                            AddBackupGlassOrb(
-                                onClick = {
-                                    onClearDraftFetchedModels()
-                                    editTarget = AiEditTarget.NewBackup
+                            Box(
+                                modifier = Modifier.graphicsLayer {
+                                    alpha = ambientRecedeAlpha
+                                    scaleX = ambientRecedeScale
+                                    scaleY = ambientRecedeScale
                                 }
-                            )
+                            ) {
+                                AddBackupGlassOrb(
+                                    onClick = {
+                                        onClearDraftFetchedModels()
+                                        editTarget = AiEditTarget.NewBackup
+                                    }
+                                )
+                            }
                         }
                     } else {
                         val indexedBackups = backupProfiles.mapIndexed { idx, p -> (idx + 1) to p }
@@ -424,16 +606,14 @@ fun AiHubScreen(
                                         rank = rank,
                                         health = profileHealthMap[profile.id],
                                         isCheckingHealth = isCheckingAllProfiles,
-                                        isBeingDragged = draggingProfileId == profile.id,
-                                        onDragStateChanged = { dragging, centerInRoot ->
-                                            draggingProfileId = if (dragging) profile.id else null
-                                            draggingOrbCenterInRoot = if (dragging) centerInRoot else null
-                                        },
-                                        onDroppedOnCore = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            onSelectAiProfile(profile.id)
-                                        },
-                                        coreDomeBoundsProvider = { coreDomeBounds },
+                                        isHiddenInFlight = flyingProfile?.id == profile.id,
+                                        isNewlyDemoted = newlyDemotedOrbId == profile.id,
+                                        ambientAlpha = if (flyingProfile?.id == profile.id) 1f else ambientRecedeAlpha,
+                                        ambientScale = if (flyingProfile?.id == profile.id) 1f else ambientRecedeScale,
+                                        onDragStart = { restCenter -> startOrbFlight(profile, rank, restCenter) },
+                                        onDragDelta = { delta -> updateOrbFlight(delta) },
+                                        onDragEnd = { vel -> finishOrbFlight(vel, cancelled = false) },
+                                        onDragCancel = { finishOrbFlight(Offset.Zero, cancelled = true) },
                                         onTap = {
                                             onClearDraftFetchedModels()
                                             editTarget = AiEditTarget.BackupOrb(profile, rank)
@@ -445,10 +625,16 @@ fun AiHubScreen(
 
                         if (settings.savedAiProfiles.size < 12) {
                             Surface(
-                                modifier = Modifier.bounceClick {
-                                    onClearDraftFetchedModels()
-                                    editTarget = AiEditTarget.NewBackup
-                                },
+                                modifier = Modifier
+                                    .graphicsLayer {
+                                        alpha = ambientRecedeAlpha
+                                        scaleX = ambientRecedeScale
+                                        scaleY = ambientRecedeScale
+                                    }
+                                    .bounceClick {
+                                        onClearDraftFetchedModels()
+                                        editTarget = AiEditTarget.NewBackup
+                                    },
                                 shape = RoundedCornerShape(999.dp),
                                 color = if (tokens.isDark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.65f),
                                 border = BorderStroke(
@@ -481,7 +667,7 @@ fun AiHubScreen(
                 }
             }
 
-            // 底部中央发光主力穹顶（复刻参考图底部 Magic7 RSR [本机]）
+            // 底部中央发光主力穹顶（复刻参考图底部 Magic7 RSR [本机]，含切换撞击弹簧与内容过渡）
             MainCoreDomeHub(
                 settings = settings,
                 activeProfile = activeProfile,
@@ -489,12 +675,61 @@ fun AiHubScreen(
                 isCheckingHealth = isCheckingAllProfiles,
                 magneticProgress = coreMagneticProgress,
                 isHoveringCapture = isHoveringCoreDome,
+                impactTrigger = coreImpactTrigger,
                 onBoundsMeasured = { coreDomeBounds = it },
                 onClick = {
                     onClearDraftFetchedModels()
                     editTarget = AiEditTarget.MainCore
                 }
             )
+        }
+
+        // 2.5 根级全屏飞行浮层：拖拽中的球体越过一切轨道与按钮无裁剪飞入底部主力穹顶
+        val activeFlyer = flyingProfile
+        if (activeFlyer != null) {
+            val orbRadiusPx = with(density) { 69.dp.toPx() }
+            val magneticPullScale by animateFloatAsState(
+                targetValue = if (isHoveringCoreDome) 0.94f else 1f,
+                animationSpec = spring(dampingRatio = 0.80f, stiffness = 460f),
+                label = "flyingOrbMagneticScale"
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(30f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(138.dp)
+                        .graphicsLayer {
+                            val baseOffset = if (isUserDraggingOrb) liveDragOffset else flyingOffset.value
+                            val dome = coreDomeBounds
+                            val pull = if (isUserDraggingOrb && !dome.isEmpty && coreMagneticProgress > 0f) {
+                                val curCenter = flyingRestCenterInRoot + baseOffset
+                                (dome.center - curCenter) * (0.14f * coreMagneticProgress * coreMagneticProgress)
+                            } else Offset.Zero
+                            val topLeft = (flyingRestCenterInRoot - rootOriginInRoot) - Offset(orbRadiusPx, orbRadiusPx) + baseOffset + pull
+                            translationX = topLeft.x
+                            translationY = topLeft.y
+                            val s = flyingScale.value * (if (isUserDraggingOrb) magneticPullScale else 1f)
+                            scaleX = s
+                            scaleY = s
+                            alpha = flyingAlpha.value
+                            shadowElevation = if (isUserDraggingOrb) 22.dp.toPx() else 10.dp.toPx()
+                            shape = CircleShape
+                            clip = false
+                        }
+                ) {
+                    SatelliteOrbVisualContent(
+                        profile = activeFlyer,
+                        rank = flyingRank,
+                        health = profileHealthMap[activeFlyer.id],
+                        isCheckingHealth = isCheckingAllProfiles,
+                        isBeingDragged = isUserDraggingOrb,
+                        isHoveringCapture = isHoveringCoreDome
+                    )
+                }
+            }
         }
 
         // 3. 方案编辑抽屉（点击底部主力穹顶 / 任意备用球 / 添加备用时平滑弹出）
@@ -736,66 +971,171 @@ private fun AiHubAtmosphereCanvas(
     }
 }
 
-/** 顶栏液态玻璃圆形按钮（< / ⋮） */
+/** 顶栏液态玻璃圆形按钮（< / 测速 / ⋮） */
 @Composable
 private fun HubGlassCircleButton(
     icon: ImageVector,
     contentDescription: String,
     iconSize: androidx.compose.ui.unit.Dp,
+    modifier: Modifier = Modifier,
+    isLoading: Boolean = false,
     onClick: () -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
     Surface(
-        modifier = Modifier
+        modifier = modifier
             .size(42.dp)
-            .bounceClick(onClick = onClick),
+            .bounceClick(enabled = !isLoading, onClick = onClick),
         shape = CircleShape,
         color = if (tokens.isDark) Color.White.copy(alpha = 0.10f) else Color.White.copy(alpha = 0.72f),
         border = BorderStroke(
             0.8.dp,
-            if (tokens.isDark) Color.White.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.08f)
+            if (isLoading) tokens.accentBlue.copy(alpha = 0.55f)
+            else if (tokens.isDark) Color.White.copy(alpha = 0.22f) else Color.Black.copy(alpha = 0.08f)
         ),
         tonalElevation = 0.dp
     ) {
         Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = contentDescription,
-                tint = tokens.textPrimary,
-                modifier = Modifier.size(iconSize)
-            )
+            if (isLoading) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(16.dp),
+                    strokeWidth = 1.8.dp,
+                    color = tokens.accentBlue
+                )
+            } else {
+                Icon(
+                    imageVector = icon,
+                    contentDescription = contentDescription,
+                    tint = tokens.textPrimary,
+                    modifier = Modifier.size(iconSize)
+                )
+            }
         }
     }
 }
 
-/** 上方悬浮备用球（支持 1:1 跟手拖拽磁吸至底部主力穹顶 + 轻点编辑） */
+/** 轨道槽位备用球：静置态展示实体球，起拖后原地化作虚线轨道残影，由根级浮层无裁剪飞行 */
 @Composable
 private fun BackupSatelliteGlassOrb(
     profile: SavedAiProfile,
     rank: Int,
     health: AiProfileHealthUi?,
     isCheckingHealth: Boolean,
-    isBeingDragged: Boolean,
-    onDragStateChanged: (Boolean, Offset?) -> Unit,
-    onDroppedOnCore: () -> Unit,
-    coreDomeBoundsProvider: () -> Rect,
+    isHiddenInFlight: Boolean,
+    isNewlyDemoted: Boolean,
+    ambientAlpha: Float,
+    ambientScale: Float,
+    onDragStart: (restCenterInRoot: Offset) -> Unit,
+    onDragDelta: (Offset) -> Unit,
+    onDragEnd: (releaseVelocity: Offset) -> Unit,
+    onDragCancel: () -> Unit,
     onTap: () -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
     val reduceMotion = rememberReduceMotion()
-    val scope = rememberCoroutineScope()
-    val dragOffset = remember(profile.id) { Animatable(Offset.Zero, Offset.VectorConverter) }
     var restCenterInRoot by remember { mutableStateOf(Offset.Zero) }
     val latestOnTap by rememberUpdatedState(onTap)
-    val latestOnDragStateChanged by rememberUpdatedState(onDragStateChanged)
-    val latestOnDroppedOnCore by rememberUpdatedState(onDroppedOnCore)
-    val latestCoreDomeBoundsProvider by rememberUpdatedState(coreDomeBoundsProvider)
-    val scale by animateFloatAsState(
-        targetValue = if (isBeingDragged) 1.07f else 1f,
-        animationSpec = tween(durationMillis = if (reduceMotion) 0 else 150),
-        label = "orbDragScale_${profile.id}"
-    )
+    val latestOnDragStart by rememberUpdatedState(onDragStart)
+    val latestOnDragDelta by rememberUpdatedState(onDragDelta)
+    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
+    val latestOnDragCancel by rememberUpdatedState(onDragCancel)
 
+    val appearScale = remember(profile.id) { Animatable(if (isNewlyDemoted && !reduceMotion) 0.82f else 1f) }
+    val appearAlpha = remember(profile.id) { Animatable(if (isNewlyDemoted && !reduceMotion) 0f else 1f) }
+    LaunchedEffect(profile.id, isNewlyDemoted) {
+        if (isNewlyDemoted && !reduceMotion) {
+            appearScale.snapTo(0.82f)
+            appearAlpha.snapTo(0f)
+            launch { appearScale.animateTo(1f, spring(dampingRatio = 0.82f, stiffness = 420f)) }
+            launch { appearAlpha.animateTo(1f, tween(durationMillis = 180, easing = TaskBrainMotion.EaseOut)) }
+        } else {
+            appearScale.snapTo(1f)
+            appearAlpha.snapTo(1f)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .size(138.dp)
+            .onGloballyPositioned { coords ->
+                restCenterInRoot = coords.boundsInRoot().center
+            }
+            .graphicsLayer {
+                val s = ambientScale * appearScale.value
+                scaleX = s
+                scaleY = s
+                alpha = ambientAlpha * appearAlpha.value
+            }
+            .clip(CircleShape)
+            .pointerInput(profile.id) {
+                detectTapGestures(onTap = { latestOnTap() })
+            }
+            .pointerInput(profile.id) {
+                val velocityTracker = VelocityTracker()
+                detectDragGestures(
+                    onDragStart = {
+                        velocityTracker.resetTracking()
+                        latestOnDragStart(restCenterInRoot)
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+                        latestOnDragDelta(dragAmount)
+                    },
+                    onDragCancel = {
+                        velocityTracker.resetTracking()
+                        latestOnDragCancel()
+                    },
+                    onDragEnd = {
+                        val v = velocityTracker.calculateVelocity()
+                        velocityTracker.resetTracking()
+                        latestOnDragEnd(Offset(v.x, v.y))
+                    }
+                )
+            },
+        contentAlignment = Alignment.Center
+    ) {
+        if (isHiddenInFlight) {
+            // 原地柔光虚线轨道槽（告知用户球体从何处起飞、松手将回到此处）
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val r = size.minDimension / 2f
+                drawCircle(
+                    color = (if (tokens.isDark) Color.White else tokens.accentBlue).copy(alpha = if (tokens.isDark) 0.05f else 0.06f),
+                    radius = r - 2.dp.toPx()
+                )
+                drawCircle(
+                    color = (if (tokens.isDark) Color.White else tokens.accentBlue).copy(alpha = if (tokens.isDark) 0.22f else 0.30f),
+                    radius = r - 2.dp.toPx(),
+                    style = Stroke(
+                        width = 1.dp.toPx(),
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f)
+                    )
+                )
+            }
+        } else {
+            SatelliteOrbVisualContent(
+                profile = profile,
+                rank = rank,
+                health = health,
+                isCheckingHealth = isCheckingHealth,
+                isBeingDragged = false,
+                isHoveringCapture = false
+            )
+        }
+    }
+}
+
+/** 备用球纯视觉内容（轨道静置态与根级无裁剪飞行层共用，像素级零跳变交接） */
+@Composable
+private fun SatelliteOrbVisualContent(
+    profile: SavedAiProfile,
+    rank: Int,
+    health: AiProfileHealthUi?,
+    isCheckingHealth: Boolean,
+    isBeingDragged: Boolean,
+    isHoveringCapture: Boolean
+) {
+    val tokens = LocalTaskBrainTokens.current
     val tint = remember(profile.providerId) { vendorOrbTint(profile.providerId) }
     val preset = remember(profile.providerId) { AiProviderPreset.fromId(profile.providerId) }
     val orbTitle = remember(profile.name, preset) {
@@ -808,69 +1148,8 @@ private fun BackupSatelliteGlassOrb(
 
     Box(
         modifier = Modifier
-            .size(138.dp)
-            .zIndex(if (isBeingDragged) 20f else 1f)
-            .onGloballyPositioned { coords ->
-                if (!isBeingDragged) {
-                    restCenterInRoot = coords.boundsInRoot().center
-                }
-            }
-            .graphicsLayer {
-                translationX = dragOffset.value.x
-                translationY = dragOffset.value.y
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(CircleShape)
-            .pointerInput(profile.id) {
-                detectTapGestures(onTap = { latestOnTap() })
-            }
-            .pointerInput(profile.id) {
-                detectDragGestures(
-                    onDragStart = {
-                        latestOnDragStateChanged(true, restCenterInRoot + dragOffset.value)
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        val next = dragOffset.value + dragAmount
-                        scope.launch { dragOffset.snapTo(next) }
-                        latestOnDragStateChanged(true, restCenterInRoot + next)
-                    },
-                    onDragCancel = {
-                        latestOnDragStateChanged(false, null)
-                        scope.launch {
-                            dragOffset.animateTo(
-                                Offset.Zero,
-                                animationSpec = if (reduceMotion) tween(120)
-                                else spring(dampingRatio = 0.74f, stiffness = 420f)
-                            )
-                        }
-                    },
-                    onDragEnd = {
-                        val dropCenter = restCenterInRoot + dragOffset.value
-                        val dome = latestCoreDomeBoundsProvider()
-                        val hitCore = !dome.isEmpty && (
-                            dome.inflate(36f).contains(dropCenter) ||
-                                (dropCenter.y >= dome.top - 28f && kotlin.math.abs(dropCenter.x - dome.center.x) <= dome.width * 0.56f)
-                            )
-                        latestOnDragStateChanged(false, null)
-                        if (hitCore) {
-                            scope.launch {
-                                dragOffset.snapTo(Offset.Zero)
-                            }
-                            latestOnDroppedOnCore()
-                        } else {
-                            scope.launch {
-                                dragOffset.animateTo(
-                                    Offset.Zero,
-                                    animationSpec = if (reduceMotion) tween(120)
-                                    else spring(dampingRatio = 0.74f, stiffness = 420f)
-                                )
-                            }
-                        }
-                    }
-                )
-            },
+            .fillMaxSize()
+            .clip(CircleShape),
         contentAlignment = Alignment.Center
     ) {
         // 3D 磨砂玻璃球体渲染（厂商极淡微光 + 45° 镜面高光描边）
@@ -879,9 +1158,9 @@ private fun BackupSatelliteGlassOrb(
             val baseFill = if (tokens.isDark) {
                 Brush.radialGradient(
                     colors = listOf(
-                        tint.copy(alpha = 0.24f),
-                        Color(0xFF282E35).copy(alpha = 0.78f),
-                        Color(0xFF1A1F24).copy(alpha = 0.88f)
+                        tint.copy(alpha = if (isHoveringCapture) 0.34f else 0.24f),
+                        Color(0xFF282E35).copy(alpha = 0.82f),
+                        Color(0xFF1A1F24).copy(alpha = 0.90f)
                     ),
                     center = Offset(r * 0.72f, r * 0.62f),
                     radius = r * 1.35f
@@ -889,9 +1168,9 @@ private fun BackupSatelliteGlassOrb(
             } else {
                 Brush.radialGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = 0.94f),
-                        tint.copy(alpha = 0.14f),
-                        Color(0xFFE5ECF6).copy(alpha = 0.88f)
+                        Color.White.copy(alpha = 0.95f),
+                        tint.copy(alpha = if (isHoveringCapture) 0.22f else 0.14f),
+                        Color(0xFFE5ECF6).copy(alpha = 0.90f)
                     ),
                     center = Offset(r * 0.72f, r * 0.62f),
                     radius = r * 1.35f
@@ -903,7 +1182,7 @@ private fun BackupSatelliteGlassOrb(
             drawCircle(
                 brush = Brush.verticalGradient(
                     colors = listOf(
-                        Color.White.copy(alpha = if (tokens.isDark) 0.14f else 0.55f),
+                        Color.White.copy(alpha = if (tokens.isDark) 0.15f else 0.58f),
                         Color.Transparent
                     ),
                     startY = 0f,
@@ -912,14 +1191,16 @@ private fun BackupSatelliteGlassOrb(
                 radius = r - 1.dp.toPx()
             )
 
-            // 立体微光描边（故障时微泛珊瑚红，拖拽时提亮）
+            // 立体微光描边（吸附就绪时亮蓝光环，故障时微泛珊瑚红）
             val rimTopColor = when {
+                isHoveringCapture -> tokens.accentBlue
                 isBeingDragged -> tokens.accentBlue.copy(alpha = 0.85f)
                 health != null && !health.ok -> tokens.semanticUrgent.copy(alpha = 0.75f)
                 tokens.isDark -> Color.White.copy(alpha = 0.36f)
                 else -> Color.White.copy(alpha = 0.90f)
             }
             val rimBottomColor = when {
+                isHoveringCapture -> tokens.accentBlue.copy(alpha = 0.62f)
                 isBeingDragged -> tokens.accentBlue.copy(alpha = 0.35f)
                 tokens.isDark -> Color.White.copy(alpha = 0.10f)
                 else -> Color.Black.copy(alpha = 0.08f)
@@ -930,8 +1211,8 @@ private fun BackupSatelliteGlassOrb(
                     start = Offset(0f, 0f),
                     end = Offset(size.width, size.height)
                 ),
-                radius = r - 0.6.dp.toPx(),
-                style = Stroke(width = if (isBeingDragged) 1.5.dp.toPx() else 1.dp.toPx())
+                radius = r - 0.8.dp.toPx(),
+                style = Stroke(width = if (isHoveringCapture) 1.9.dp.toPx() else if (isBeingDragged) 1.5.dp.toPx() else 1.dp.toPx())
             )
         }
 
@@ -946,7 +1227,8 @@ private fun BackupSatelliteGlassOrb(
             VendorEmblemBadge(
                 providerId = profile.providerId,
                 size = 42.dp,
-                isCore = false
+                isCore = false,
+                highlightCapture = isHoveringCapture
             )
             Spacer(modifier = Modifier.height(7.dp))
             Text(
@@ -1124,7 +1406,7 @@ private fun OrbHealthBatteryPill(
     }
 }
 
-/** 底部中央「主力 AI」核心穹顶（复刻参考图底部 Magic7 RSR [本机]） */
+/** 底部中央「主力 AI」核心穹顶（复刻参考图底部 Magic7 RSR [本机]，含切换吸收回弹与平滑过渡） */
 @Composable
 private fun MainCoreDomeHub(
     settings: SettingsState,
@@ -1133,10 +1415,12 @@ private fun MainCoreDomeHub(
     isCheckingHealth: Boolean,
     magneticProgress: Float,
     isHoveringCapture: Boolean,
+    impactTrigger: Int,
     onBoundsMeasured: (Rect) -> Unit,
     onClick: () -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
+    val reduceMotion = rememberReduceMotion()
     val hasKey = settings.apiKey.isNotBlank()
     val preset = settings.providerPreset
     val mainTitle = remember(activeProfile?.name, preset, hasKey) {
@@ -1164,9 +1448,16 @@ private fun MainCoreDomeHub(
     }
     val coreScale by animateFloatAsState(
         targetValue = 1f + magneticProgress * 0.08f,
-        animationSpec = tween(durationMillis = 120),
+        animationSpec = if (reduceMotion) tween(0) else spring(dampingRatio = 0.78f, stiffness = 440f),
         label = "mainCoreScale"
     )
+    val impactPulse = remember { Animatable(1f) }
+    LaunchedEffect(impactTrigger) {
+        if (impactTrigger > 0 && !reduceMotion) {
+            impactPulse.snapTo(0.92f)
+            impactPulse.animateTo(1f, spring(dampingRatio = 0.66f, stiffness = 460f))
+        }
+    }
 
     Column(
         modifier = Modifier
@@ -1178,47 +1469,68 @@ private fun MainCoreDomeHub(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // 核心发光图标徽章（对应参考图底部中央的 Magic7 RSR 实体图标位）
-        Box(
-            modifier = Modifier.graphicsLayer {
-                scaleX = coreScale
-                scaleY = coreScale
+        // 核心发光图标与标题统一交叉淡入微升（主力切换零硬切）
+        AnimatedContent(
+            targetState = Triple(settings.providerId, mainTitle, hasKey),
+            transitionSpec = {
+                if (reduceMotion) {
+                    fadeIn(tween(100)) togetherWith fadeOut(tween(80))
+                } else {
+                    (fadeIn(tween(180, easing = TaskBrainMotion.EaseOut)) +
+                        slideInVertically(tween(200, easing = TaskBrainMotion.EaseOut)) { it / 6 }) togetherWith
+                        (fadeOut(tween(100, easing = TaskBrainMotion.EaseOut)) +
+                            slideOutVertically(tween(120, easing = TaskBrainMotion.EaseOut)) { -it / 8 })
+                }
             },
-            contentAlignment = Alignment.Center
-        ) {
-            VendorEmblemBadge(
-                providerId = settings.providerId,
-                size = 56.dp,
-                isCore = true,
-                highlightCapture = isHoveringCapture
-            )
-        }
-
-        // 主标题 + 蓝色「主力」药丸（完全复刻参考图 "Magic7 RSR [本机]"）
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(
-                text = mainTitle,
-                style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
-                fontWeight = FontWeight.Bold,
-                color = tokens.textPrimary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Surface(
-                shape = RoundedCornerShape(7.dp),
-                color = if (hasKey) tokens.accentBlue else tokens.semanticWarning,
-                tonalElevation = 0.dp
+            label = "mainCoreSwap"
+        ) { (pid, titleText, keyReady) ->
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(
-                    text = if (hasKey) "主力" else "待配置",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White,
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
-                )
+                Box(
+                    modifier = Modifier.graphicsLayer {
+                        val s = coreScale * impactPulse.value
+                        scaleX = s
+                        scaleY = s
+                    },
+                    contentAlignment = Alignment.Center
+                ) {
+                    VendorEmblemBadge(
+                        providerId = pid,
+                        size = 56.dp,
+                        isCore = true,
+                        highlightCapture = isHoveringCapture
+                    )
+                }
+
+                // 主标题 + 蓝色「主力」药丸（完全复刻参考图 "Magic7 RSR [本机]"）
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = titleText,
+                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 20.sp),
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.textPrimary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(7.dp),
+                        color = if (keyReady) tokens.accentBlue else tokens.semanticWarning,
+                        tonalElevation = 0.dp
+                    ) {
+                        Text(
+                            text = if (keyReady) "主力" else "待配置",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.5.sp),
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                        )
+                    }
+                }
             }
         }
 
@@ -1398,18 +1710,35 @@ internal fun FetchedModelsSmartPanel(
 ) {
     val tokens = LocalTaskBrainTokens.current
     val reduceMotion = rememberReduceMotion()
-    var panelExpanded by remember(draftProviderId, draftFetchedModels) { mutableStateOf(true) }
+    val focusManager = LocalFocusManager.current
+    val isUsingSuggestedFallback = draftFetchedModels.isEmpty()
+    val effectiveModels = remember(draftFetchedModels, draftProviderId, baseUrl, apiKey, selectedModel) {
+        if (draftFetchedModels.isNotEmpty()) {
+            draftFetchedModels
+        } else if (apiKey.isNotBlank() && baseUrl.isNotBlank()) {
+            val preset = AiProviderPreset.fromId(draftProviderId)
+            (listOf(selectedModel) + preset.suggestedModels)
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+        } else {
+            emptyList()
+        }
+    }
+    var panelExpanded by remember(draftProviderId, draftFetchedModels.isNotEmpty()) {
+        mutableStateOf(draftFetchedModels.isNotEmpty())
+    }
     var showAllFetchedModels by remember(draftProviderId, draftFetchedModels) { mutableStateOf(false) }
     var modelFilterQuery by remember(draftProviderId, draftFetchedModels) { mutableStateOf("") }
 
     val rankedModels = remember(
-        draftFetchedModels,
+        effectiveModels,
         draftProviderId,
         baseUrl,
         settings.cachedModelInsights,
         draftModelProbeMap
     ) {
-        draftFetchedModels.sortedWith(
+        effectiveModels.sortedWith(
             compareBy<String> { id ->
                 val probe = draftModelProbeMap[draftModelProbeKey(baseUrl, id)]
                 when {
@@ -1449,11 +1778,11 @@ internal fun FetchedModelsSmartPanel(
         }
     }
 
-    val probeStats = remember(draftFetchedModels, baseUrl, draftModelProbeMap) {
+    val probeStats = remember(effectiveModels, baseUrl, draftModelProbeMap) {
         var ok = 0
         var fail = 0
         var testing = 0
-        draftFetchedModels.forEach { id ->
+        effectiveModels.forEach { id ->
             val p = draftModelProbeMap[draftModelProbeKey(baseUrl, id)]
             when {
                 p == null -> Unit
@@ -1472,14 +1801,26 @@ internal fun FetchedModelsSmartPanel(
             draftFetchedModels.none { it.equals(cur, ignoreCase = true) }
     }
 
+    val togglePanelExpanded = {
+        if (panelExpanded) {
+            focusManager.clearFocus()
+            showAllFetchedModels = false
+        }
+        panelExpanded = !panelExpanded
+    }
+
     AnimatedVisibility(
-        visible = draftFetchedModels.isNotEmpty(),
+        visible = effectiveModels.isNotEmpty(),
         enter = if (reduceMotion) fadeIn(tween(TaskBrainMotion.MICRO_MS))
-        else expandVertically(tween(TaskBrainMotion.TAB_ENTER_MS, easing = TaskBrainMotion.EaseOut)) +
-            fadeIn(tween(TaskBrainMotion.MICRO_MS)),
+        else expandVertically(
+            animationSpec = tween(durationMillis = 170, easing = TaskBrainMotion.EaseOut),
+            expandFrom = Alignment.Top
+        ) + fadeIn(tween(130, easing = TaskBrainMotion.EaseOut)),
         exit = if (reduceMotion) fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS))
-        else shrinkVertically(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut)) +
-            fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS))
+        else shrinkVertically(
+            animationSpec = tween(durationMillis = 135, easing = TaskBrainMotion.EaseOut),
+            shrinkTowards = Alignment.Top
+        ) + fadeOut(tween(95, easing = TaskBrainMotion.EaseOut))
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             if (modelLooksDeprecated && draftFetchedModels.isNotEmpty()) {
@@ -1515,7 +1856,7 @@ internal fun FetchedModelsSmartPanel(
                 }
             }
 
-            // 顶部常驻收纳与实测控制条（任何展开状态下均在最上端，一键收纳无需滑到底部）
+            // 顶部常驻收纳与实测控制条（已配置方案重开后也常驻此条，随时一键测各推荐模型耗时）
             Surface(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
@@ -1536,7 +1877,7 @@ internal fun FetchedModelsSmartPanel(
                     Column(
                         modifier = Modifier
                             .weight(1f)
-                            .bounceClick { panelExpanded = !panelExpanded },
+                            .bounceClick { togglePanelExpanded() },
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Row(
@@ -1544,7 +1885,11 @@ internal fun FetchedModelsSmartPanel(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "在线模型 (${draftFetchedModels.size})",
+                                text = if (isUsingSuggestedFallback) {
+                                    "推荐模型测速 (${effectiveModels.size})"
+                                } else {
+                                    "在线模型 (${effectiveModels.size})"
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = tokens.textPrimary,
@@ -1636,9 +1981,9 @@ internal fun FetchedModelsSmartPanel(
                         }
                     }
 
-                    // 顶部一键收起 / 展开整个模型列表（无需滑到底部）
+                    // 顶部一键收起 / 展开整个模型列表（锚定顶部收拢 + 自动折叠 96 项避免卡顿）
                     Surface(
-                        modifier = Modifier.bounceClick { panelExpanded = !panelExpanded },
+                        modifier = Modifier.bounceClick { togglePanelExpanded() },
                         shape = RoundedCornerShape(999.dp),
                         color = tokens.surfaceCard,
                         border = BorderStroke(0.65.dp, tokens.rimBorder),
@@ -1657,39 +2002,50 @@ internal fun FetchedModelsSmartPanel(
                                 maxLines = 1,
                                 softWrap = false
                             )
+                            val panelChevronRot by animateFloatAsState(
+                                targetValue = if (panelExpanded) 180f else 0f,
+                                animationSpec = tween(durationMillis = if (reduceMotion) 0 else 160, easing = TaskBrainMotion.EaseOut),
+                                label = "fetchedPanelChevronRot"
+                            )
                             Icon(
-                                imageVector = if (panelExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                imageVector = Icons.Default.KeyboardArrowDown,
                                 contentDescription = if (panelExpanded) "收起模型列表" else "展开模型列表",
                                 tint = tokens.textSecondary,
-                                modifier = Modifier.size(14.dp)
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .graphicsLayer { rotationZ = panelChevronRot }
                             )
                         }
                     }
                 }
             }
 
-            // 可收纳的模型列表正文（收起后仅留上方 1 行控制条）
+            // 可收纳的模型列表正文（严格 shrinkTowards = Alignment.Top，消除底抽屉回弹抽搐）
             AnimatedVisibility(
                 visible = panelExpanded,
-                enter = if (reduceMotion) fadeIn(tween(TaskBrainMotion.MICRO_MS))
-                else expandVertically(tween(TaskBrainMotion.TAB_ENTER_MS, easing = TaskBrainMotion.EaseOut)) +
-                    fadeIn(tween(TaskBrainMotion.MICRO_MS)),
-                exit = if (reduceMotion) fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS))
-                else shrinkVertically(tween(TaskBrainMotion.TAB_EXIT_MS, easing = TaskBrainMotion.EaseOut)) +
-                    fadeOut(tween(TaskBrainMotion.TAB_EXIT_MS))
+                enter = if (reduceMotion) fadeIn(tween(100))
+                else expandVertically(
+                    animationSpec = tween(durationMillis = 165, easing = TaskBrainMotion.EaseOut),
+                    expandFrom = Alignment.Top
+                ) + fadeIn(tween(125, easing = TaskBrainMotion.EaseOut)),
+                exit = if (reduceMotion) fadeOut(tween(80))
+                else shrinkVertically(
+                    animationSpec = tween(durationMillis = 125, easing = TaskBrainMotion.EaseOut),
+                    shrinkTowards = Alignment.Top
+                ) + fadeOut(tween(90, easing = TaskBrainMotion.EaseOut))
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (draftFetchedModels.size > 5) {
+                    if (effectiveModels.size > 5) {
                         ObsidianTextField(
                             value = modelFilterQuery,
                             onValueChange = { modelFilterQuery = it },
-                            label = "搜模型或用途（共 ${draftFetchedModels.size} 个，如 qwen / 识图）",
+                            label = "搜模型或用途（共 ${effectiveModels.size} 个，如 qwen / 识图）",
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
 
-                    val cachedCountInFetched = remember(draftFetchedModels, settings.cachedModelInsights) {
-                        draftFetchedModels.count { it.trim().lowercase(Locale.US) in settings.cachedModelInsights }
+                    val cachedCountInFetched = remember(effectiveModels, settings.cachedModelInsights) {
+                        effectiveModels.count { it.trim().lowercase(Locale.US) in settings.cachedModelInsights }
                     }
                     val hasWorkingMainApi = settings.apiKey.isNotBlank() && settings.baseUrl.isNotBlank() && settings.model.isNotBlank()
                     val isSearchingModels = modelFilterQuery.isNotBlank()
@@ -1702,8 +2058,8 @@ internal fun FetchedModelsSmartPanel(
                         Text(
                             text = when {
                                 isEnrichingModelInsights -> "主 AI 正在解读模型并保存到本地…"
-                                cachedCountInFetched > 0 -> "已本地保存 $cachedCountInFetched/${draftFetchedModels.size} 条主 AI 解读"
-                                else -> "点单卡右侧「测」可单独验证连通"
+                                cachedCountInFetched > 0 -> "已本地保存 $cachedCountInFetched/${effectiveModels.size} 条主 AI 解读"
+                                else -> "点单卡右侧「测」可单独验证连通与延迟"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = if (isEnrichingModelInsights) tokens.accentBlue else tokens.textMuted,
@@ -1735,10 +2091,10 @@ internal fun FetchedModelsSmartPanel(
                                     )
                                 }
                             }
-                            if (hasWorkingMainApi) {
+                            if (hasWorkingMainApi && !isUsingSuggestedFallback) {
                                 Surface(
                                     modifier = Modifier.bounceClick(enabled = !isEnrichingModelInsights) {
-                                        onEnrichModelsWithMainApi(draftProviderId, draftFetchedModels)
+                                        onEnrichModelsWithMainApi(draftProviderId, effectiveModels)
                                     },
                                     shape = RoundedCornerShape(999.dp),
                                     color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.16f else 0.10f),
@@ -2433,6 +2789,7 @@ private fun AiProfileEditorSheetContent(
                         val isNew = option in settings.pendingNewModels
                         val insight = resolveAiModelInsight(option, draftProviderId, settings.cachedModelInsights)
                         val isSelectedOption = model.trim() == option
+                        val optionProbe = draftModelProbeMap[draftModelProbeKey(baseUrl, option)]
                         val badgeColor = when (insight.tier) {
                             AiModelTier.RECOMMENDED -> tokens.accentBlue
                             AiModelTier.STANDARD -> tokens.textSecondary
@@ -2454,12 +2811,26 @@ private fun AiProfileEditorSheetContent(
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false)
                                         )
-                                        Text(
-                                            text = insight.badge,
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                                            color = badgeColor,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
+                                        when {
+                                            optionProbe?.ok == true -> Text(
+                                                text = "✓ ${optionProbe.shortLabel}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontFeatureSettings = "tnum"),
+                                                color = tokens.semanticGreen,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                            optionProbe?.ok == false -> Text(
+                                                text = "✕ ${optionProbe.shortLabel}",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                color = tokens.semanticUrgent,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                            else -> Text(
+                                                text = insight.badge,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                                color = badgeColor,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        }
                                         if (isNew) {
                                             Text(
                                                 "NEW",
@@ -2679,11 +3050,20 @@ private fun AiProfileEditorSheetContent(
             }
         }
 
-        // 折叠方案细节（名称 / Base URL / 顺位调整 / 删除）
+        // 折叠方案细节（名称 / Base URL / 顺位调整 / 删除；收起前先清输入框焦点 + Alignment.Top 锚定，消除末帧卡顿）
+        val editorFocusManager = LocalFocusManager.current
+        val advancedChevronRot by animateFloatAsState(
+            targetValue = if (showAdvancedForm) 180f else 0f,
+            animationSpec = tween(durationMillis = if (reduceMotion) 0 else 170, easing = TaskBrainMotion.EaseOut),
+            label = "advancedFormChevronRot"
+        )
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .bounceClick { showAdvancedForm = !showAdvancedForm },
+                .bounceClick {
+                    if (showAdvancedForm) editorFocusManager.clearFocus()
+                    showAdvancedForm = !showAdvancedForm
+                },
             shape = RoundedCornerShape(13.dp),
             color = tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.50f else 0.75f),
             border = BorderStroke(0.65.dp, tokens.rimBorder),
@@ -2696,15 +3076,29 @@ private fun AiProfileEditorSheetContent(
             ) {
                 Text("方案细节与管理", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.SemiBold, color = tokens.textPrimary)
                 Icon(
-                    imageVector = if (showAdvancedForm) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                    contentDescription = null,
+                    imageVector = Icons.Default.KeyboardArrowDown,
+                    contentDescription = if (showAdvancedForm) "收起方案细节" else "展开方案细节",
                     tint = tokens.textSecondary,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier
+                        .size(18.dp)
+                        .graphicsLayer { rotationZ = advancedChevronRot }
                 )
             }
         }
 
-        AnimatedVisibility(visible = showAdvancedForm) {
+        AnimatedVisibility(
+            visible = showAdvancedForm,
+            enter = if (reduceMotion) fadeIn(tween(100))
+            else expandVertically(
+                animationSpec = tween(durationMillis = 175, easing = TaskBrainMotion.EaseOut),
+                expandFrom = Alignment.Top
+            ) + fadeIn(tween(130, easing = TaskBrainMotion.EaseOut)),
+            exit = if (reduceMotion) fadeOut(tween(80))
+            else shrinkVertically(
+                animationSpec = tween(durationMillis = 135, easing = TaskBrainMotion.EaseOut),
+                shrinkTowards = Alignment.Top
+            ) + fadeOut(tween(90, easing = TaskBrainMotion.EaseOut))
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
