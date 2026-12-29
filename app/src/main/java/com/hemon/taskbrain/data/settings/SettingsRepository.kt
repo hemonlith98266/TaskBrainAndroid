@@ -1037,7 +1037,8 @@ class SettingsRepository(private val context: Context) {
         model: String,
         apiKey: String,
         disableThinking: Boolean,
-        overwriteProfileId: String? = null
+        overwriteProfileId: String? = null,
+        activateAfterSave: Boolean = true
     ): SavedAiProfile {
         val cleanBaseUrl = baseUrl.trim()
         val cleanModel = model.trim()
@@ -1045,8 +1046,8 @@ class SettingsRepository(private val context: Context) {
         val defaultAutoName = "${AiProviderPreset.fromId(providerId).displayName.substringBefore(" /")} · ${cleanModel.ifEmpty { "默认" }}"
         var saved: SavedAiProfile? = null
         context.settingsDataStore.edit { prefs ->
-            clearProviderDerivedCacheIfChanged(prefs, providerId, cleanBaseUrl)
             val existing = decodeAiProfiles(prefs[Keys.SAVED_AI_PROFILES]).toMutableList()
+            val prevActiveId = prefs[Keys.ACTIVE_AI_PROFILE_ID].orEmpty()
             val explicitIdx = overwriteProfileId?.let { id -> existing.indexOfFirst { it.id == id } } ?: -1
             // 防重复克隆：新建模式下若已存在完全相同的厂商+地址+模型+Key，直接原地更新而非叠出重复胶囊
             val dedupIdx = if (explicitIdx >= 0) {
@@ -1086,13 +1087,22 @@ class SettingsRepository(private val context: Context) {
                 existing.add(profile)
             }
             saved = profile
-            prefs[Keys.SAVED_AI_PROFILES] = encodeAiProfiles(existing.takeLast(12))
-            prefs[Keys.ACTIVE_AI_PROFILE_ID] = profile.id
-            prefs[Keys.PROVIDER_ID] = profile.providerId
-            prefs[Keys.BASE_URL] = profile.baseUrl
-            prefs[Keys.MODEL] = profile.model
-            prefs[Keys.API_KEY] = profile.apiKey
-            prefs[Keys.DISABLE_THINKING] = profile.disableThinking
+            val updatedList = existing.takeLast(12)
+            prefs[Keys.SAVED_AI_PROFILES] = encodeAiProfiles(updatedList)
+
+            val shouldActivate = activateAfterSave ||
+                prevActiveId.isBlank() ||
+                updatedList.none { it.id == prevActiveId } ||
+                prevActiveId == profile.id
+            if (shouldActivate) {
+                clearProviderDerivedCacheIfChanged(prefs, providerId, cleanBaseUrl)
+                prefs[Keys.ACTIVE_AI_PROFILE_ID] = profile.id
+                prefs[Keys.PROVIDER_ID] = profile.providerId
+                prefs[Keys.BASE_URL] = profile.baseUrl
+                prefs[Keys.MODEL] = profile.model
+                prefs[Keys.API_KEY] = profile.apiKey
+                prefs[Keys.DISABLE_THINKING] = profile.disableThinking
+            }
         }
         return saved!!
     }

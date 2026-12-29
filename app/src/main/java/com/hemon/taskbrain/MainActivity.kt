@@ -88,6 +88,7 @@ import com.hemon.taskbrain.ui.components.TaskBrainCanvas
 import com.hemon.taskbrain.ui.components.TaskBrainMotion
 import com.hemon.taskbrain.ui.components.bounceClick
 import com.hemon.taskbrain.ui.components.rememberReduceMotion
+import com.hemon.taskbrain.ui.screens.AiHubScreen
 import com.hemon.taskbrain.ui.screens.BatchPreviewSheet
 import com.hemon.taskbrain.ui.screens.FocusScreen
 import com.hemon.taskbrain.ui.screens.FullScreenStepGuideOverlay
@@ -114,6 +115,7 @@ private sealed interface AppRoute {
     data object Focus : AppRoute
     data class Detail(val taskId: Long) : AppRoute
     data object Settings : AppRoute
+    data object AiHub : AppRoute
 }
 
 /**
@@ -199,6 +201,7 @@ class MainActivity : ComponentActivity() {
         when (val r = currentRoute) {
             AppRoute.Focus -> outState.putString(STATE_ROUTE_KIND, "focus")
             AppRoute.Settings -> outState.putString(STATE_ROUTE_KIND, "settings")
+            AppRoute.AiHub -> outState.putString(STATE_ROUTE_KIND, "ai_hub")
             is AppRoute.Detail -> {
                 outState.putString(STATE_ROUTE_KIND, "detail")
                 outState.putLong(STATE_ROUTE_TASK_ID, r.taskId)
@@ -212,6 +215,7 @@ class MainActivity : ComponentActivity() {
             pendingCameraUri = savedInstanceState.getString(STATE_CAMERA_URI)?.let { Uri.parse(it) }
             currentRoute = when (savedInstanceState.getString(STATE_ROUTE_KIND)) {
                 "settings" -> AppRoute.Settings
+                "ai_hub" -> AppRoute.AiHub
                 "detail" -> {
                     val id = savedInstanceState.getLong(STATE_ROUTE_TASK_ID, -1L)
                     if (id > 0L) AppRoute.Detail(id) else AppRoute.Focus
@@ -327,9 +331,9 @@ class MainActivity : ComponentActivity() {
 
                 // 全 App 唯一单实例视频同款 AGSL 极光背景：切页/弹覆层相位永不断裂、零双倍全屏过绘
                 TaskBrainCanvas(auroraHighEnergy = auroraHighEnergy) {
-                    // 路由级返回拦截必须先于 AnimatedContent 注册，确保设置页/详情页内的子抽屉 BackHandler 优先消费返回键
+                    // 路由级返回拦截必须先于 AnimatedContent 注册，确保设置页/详情页/AI中心内的子抽屉 BackHandler 优先消费返回键
                     BackHandler(enabled = currentRoute != AppRoute.Focus) {
-                        currentRoute = AppRoute.Focus
+                        currentRoute = if (currentRoute == AppRoute.AiHub) AppRoute.Settings else AppRoute.Focus
                     }
 
                     var showCaptureToolCustomizeSheet by remember { mutableStateOf(false) }
@@ -346,8 +350,10 @@ class MainActivity : ComponentActivity() {
                                     fadeIn(tween(TaskBrainMotion.MICRO_MS)) togetherWith
                                         fadeOut(tween(TaskBrainMotion.ROUTE_EXIT_MS))
                                 } else {
-                                    val isPush = initialState == AppRoute.Focus && targetState != AppRoute.Focus
-                                    val isPop = initialState != AppRoute.Focus && targetState == AppRoute.Focus
+                                    val isPush = (initialState == AppRoute.Focus && targetState != AppRoute.Focus) ||
+                                        (initialState == AppRoute.Settings && targetState == AppRoute.AiHub)
+                                    val isPop = (initialState != AppRoute.Focus && targetState == AppRoute.Focus) ||
+                                        (initialState == AppRoute.AiHub && targetState == AppRoute.Settings)
                                     when {
                                         isPush -> (fadeIn(tween(TaskBrainMotion.ROUTE_ENTER_MS, easing = TaskBrainMotion.EaseOut)) +
                                             slideInHorizontally(tween(TaskBrainMotion.ROUTE_ENTER_MS, easing = TaskBrainMotion.EaseOut)) { it / 10 }) togetherWith
@@ -393,12 +399,20 @@ class MainActivity : ComponentActivity() {
                                     SettingsRouteHost(
                                         viewModel = viewModel,
                                         onBack = { currentRoute = AppRoute.Focus },
+                                        onOpenAiHub = { currentRoute = AppRoute.AiHub },
                                         onExportBackup = {
                                             exportBackupLauncher.launch("叮咚记_backup_${LocalDate.now()}.json")
                                         },
                                         onImportBackup = {
                                             importBackupLauncher.launch(arrayOf("application/json", "text/plain", "*/*"))
                                         }
+                                    )
+                                }
+
+                                AppRoute.AiHub -> {
+                                    AiHubRouteHost(
+                                        viewModel = viewModel,
+                                        onBack = { currentRoute = AppRoute.Settings }
                                     )
                                 }
                             }
@@ -410,7 +424,7 @@ class MainActivity : ComponentActivity() {
                             showCaptureToolCustomizeSheet = showCaptureToolCustomizeSheet,
                             onDismissCaptureToolCustomizeSheet = { showCaptureToolCustomizeSheet = false },
                             onNavigateToDetail = { id -> currentRoute = AppRoute.Detail(id) },
-                            onNavigateToSettings = { currentRoute = AppRoute.Settings }
+                            onNavigateToSettings = { currentRoute = AppRoute.AiHub }
                         )
                     }
                 }
@@ -603,6 +617,7 @@ class MainActivity : ComponentActivity() {
     private fun SettingsRouteHost(
         viewModel: TaskBrainViewModel,
         onBack: () -> Unit,
+        onOpenAiHub: () -> Unit,
         onExportBackup: () -> Unit,
         onImportBackup: () -> Unit
     ) {
@@ -627,13 +642,16 @@ class MainActivity : ComponentActivity() {
             apiPingResult = apiPingResult,
             updateState = updateState,
             onBack = onBack,
+            onOpenAiHub = onOpenAiHub,
             onSetThemeMode = viewModel::setThemeMode,
             onUpdateCardSlot = viewModel::updateCardSlot,
             onSetTodayLeftSwipeAction = viewModel::setTodayLeftSwipeAction,
             onSetLeftSwipeWheelEnabled = viewModel::setLeftSwipeWheelEnabled,
             onUpdateLeftSwipeWheelSlot = viewModel::updateLeftSwipeWheelSlot,
             onUpdatePinnedCaptureTools = viewModel::updatePinnedCaptureTools,
-            onSaveAiProfile = viewModel::saveAiProfile,
+            onSaveAiProfile = { name, pid, url, mdl, key, noThink, overwriteId ->
+                viewModel.saveAiProfile(name, pid, url, mdl, key, noThink, overwriteId)
+            },
             onSelectAiProfile = viewModel::selectAiProfile,
             onDeleteAiProfile = viewModel::deleteAiProfile,
             onMoveAiProfileOrder = viewModel::moveAiProfileOrder,
@@ -669,6 +687,71 @@ class MainActivity : ComponentActivity() {
             modelProbeMessage = modelProbeMessage,
             draftFetchedModels = draftFetchedModels,
             isEnrichingModelInsights = isEnrichingModelInsights,
+            onCheckApiBalance = { viewModel.checkApiBalance(manual = true) },
+            onUpdateLowBalanceAlertEnabled = viewModel::updateLowBalanceAlertEnabled,
+            onUpdateLowBalanceThreshold = viewModel::updateLowBalanceThreshold,
+            onProbeOfficialModels = { providerId, baseUrl, apiKey ->
+                viewModel.probeOfficialModels(
+                    manual = true,
+                    draftBaseUrl = baseUrl,
+                    draftApiKey = apiKey,
+                    draftProviderId = providerId
+                )
+            },
+            onEnrichModelsWithMainApi = { providerId, models ->
+                viewModel.enrichFetchedModelsWithMainApi(
+                    modelIds = models,
+                    targetProviderId = providerId,
+                    forceRefresh = true
+                )
+            },
+            onClearDraftFetchedModels = viewModel::clearDraftFetchedModels,
+            onUpdateModelProbeIntervalHours = viewModel::updateModelProbeIntervalHours,
+            onApplyDiscoveredModel = viewModel::applyDiscoveredModel,
+            onDismissPendingNewModels = viewModel::dismissPendingNewModels
+        )
+    }
+
+    @Composable
+    private fun AiHubRouteHost(
+        viewModel: TaskBrainViewModel,
+        onBack: () -> Unit
+    ) {
+        val settings by viewModel.settings.collectAsState()
+        val isTestingApi by viewModel.isTestingApi.collectAsState()
+        val apiPingResult by viewModel.apiPingResult.collectAsState()
+        val isCheckingAllProfiles by viewModel.isCheckingAllProfiles.collectAsState()
+        val profileHealthMap by viewModel.profileHealthMap.collectAsState()
+        val isCheckingBalance by viewModel.isCheckingBalance.collectAsState()
+        val balanceStatusMessage by viewModel.balanceStatusMessage.collectAsState()
+        val isProbingModels by viewModel.isProbingModels.collectAsState()
+        val modelProbeMessage by viewModel.modelProbeMessage.collectAsState()
+        val draftFetchedModels by viewModel.draftFetchedModels.collectAsState()
+        val isEnrichingModelInsights by viewModel.isEnrichingModelInsights.collectAsState()
+
+        AiHubScreen(
+            settings = settings,
+            isTestingApi = isTestingApi,
+            apiPingResult = apiPingResult,
+            isCheckingAllProfiles = isCheckingAllProfiles,
+            profileHealthMap = profileHealthMap,
+            isCheckingBalance = isCheckingBalance,
+            balanceStatusMessage = balanceStatusMessage,
+            isProbingModels = isProbingModels,
+            modelProbeMessage = modelProbeMessage,
+            draftFetchedModels = draftFetchedModels,
+            isEnrichingModelInsights = isEnrichingModelInsights,
+            onBack = onBack,
+            onSaveAiProfile = viewModel::saveAiProfile,
+            onSelectAiProfile = viewModel::selectAiProfile,
+            onDeleteAiProfile = viewModel::deleteAiProfile,
+            onMoveAiProfileOrder = viewModel::moveAiProfileOrder,
+            onSetAutoFailoverEnabled = viewModel::setAutoFailoverEnabled,
+            onCheckAllAiProfilesHealth = viewModel::checkAllAiProfilesHealth,
+            onTestApiConnection = viewModel::testApiConnection,
+            onSetDisableThinking = viewModel::setDisableThinking,
+            onSetAllowThinkingForReorder = viewModel::setAllowThinkingForReorder,
+            onSetAutoSaveAfterAi = viewModel::setAutoSaveAfterAi,
             onCheckApiBalance = { viewModel.checkApiBalance(manual = true) },
             onUpdateLowBalanceAlertEnabled = viewModel::updateLowBalanceAlertEnabled,
             onUpdateLowBalanceThreshold = viewModel::updateLowBalanceThreshold,

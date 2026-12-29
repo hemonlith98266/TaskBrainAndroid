@@ -1942,7 +1942,8 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         model: String,
         apiKey: String,
         disableThinking: Boolean,
-        overwriteProfileId: String? = null
+        overwriteProfileId: String? = null,
+        activateAfterSave: Boolean = true
     ) {
         viewModelScope.launch {
             val saved = settingsRepo.saveAiProfile(
@@ -1952,14 +1953,21 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                 model = model,
                 apiKey = apiKey,
                 disableThinking = disableThinking,
-                overwriteProfileId = overwriteProfileId
+                overwriteProfileId = overwriteProfileId,
+                activateAfterSave = activateAfterSave
             )
             _apiPingResult.value = null
             _balanceStatusMessage.value = null
             _modelProbeMessage.value = null
             _showLowBalanceDialog.value = false
-            emitToast(if (overwriteProfileId != null) "已保存：${saved.name}" else "已保存新方案：${saved.name}")
-            if (saved.apiKey.isNotBlank() && saved.baseUrl.isNotBlank()) {
+            val toastText = when {
+                !activateAfterSave && overwriteProfileId == null -> "已添加备用方案：${saved.name}"
+                !activateAfterSave -> "已更新备用方案：${saved.name}"
+                overwriteProfileId != null -> "已保存：${saved.name}"
+                else -> "已保存新方案：${saved.name}"
+            }
+            emitToast(toastText)
+            if (activateAfterSave && saved.apiKey.isNotBlank() && saved.baseUrl.isNotBlank()) {
                 checkApiBalance(manual = false)
             }
         }

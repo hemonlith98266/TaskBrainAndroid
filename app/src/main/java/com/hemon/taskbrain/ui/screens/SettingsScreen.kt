@@ -159,6 +159,7 @@ fun SettingsScreen(
     apiPingResult: ApiPingResult?,
     updateState: AppUpdateUiState,
     onBack: () -> Unit,
+    onOpenAiHub: () -> Unit = {},
     onSetThemeMode: (ThemeMode) -> Unit,
     onUpdateCardSlot: (Int, CardQuickAction) -> Unit,
     onSetTodayLeftSwipeAction: (TodayLeftSwipeAction) -> Unit = {},
@@ -835,11 +836,7 @@ fun SettingsScreen(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .bounceClick {
-                                    isCreatingNewProfile = false
-                                    showAdvancedAiOptions = false
-                                    showAiConfigDrawer = true
-                                },
+                                .bounceClick { onOpenAiHub() },
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
@@ -889,7 +886,7 @@ fun SettingsScreen(
                                 tonalElevation = 0.dp
                             ) {
                                 Text(
-                                    text = if (!hasKey) "去配置" else "管理",
+                                    text = if (!hasKey) "去配置" else "模型中心",
                                     style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.SemiBold,
                                     color = tokens.accentBlue,
@@ -3856,7 +3853,7 @@ private fun DashedEditableSlotPill(
     }
 }
 
-private fun shortPresetTitle(preset: AiProviderPreset): String =
+internal fun shortPresetTitle(preset: AiProviderPreset): String =
     preset.displayName.substringBefore(" /")
 
 @Composable
@@ -3935,7 +3932,7 @@ private fun CardGroupHeader(icon: ImageVector, tint: Color, title: String, subti
 }
 
 @Composable
-private fun ObsidianSwitchRow(
+internal fun ObsidianSwitchRow(
     title: String,
     subtitle: String,
     checked: Boolean,
