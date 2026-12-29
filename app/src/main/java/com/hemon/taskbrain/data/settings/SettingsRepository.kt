@@ -128,6 +128,28 @@ enum class TodayLeftSwipeAction(
 }
 
 /**
+ * 底部常驻输入栏可自定义多功能采集按键（语音 / 拍照 / 相册 / 附件）
+ * - 勾选外显的按键按顺序展示在输入条右侧（0..3 项），未外显项自动收纳进「+」液态玻璃悬浮气泡条
+ */
+enum class CaptureBarTool(
+    val id: String,
+    val label: String,
+    val description: String
+) {
+    VOICE("VOICE", "语音", "点击免提录音转文字（输入框内麦克风仍常驻）"),
+    CAMERA("CAMERA", "拍照", "拍摄纸质单据、白板或笔记直接 AI 拆解"),
+    GALLERY("GALLERY", "相册", "选取聊天或邮件截图批量识别任务"),
+    DOCUMENT("DOCUMENT", "附件", "导入 Word / Excel / PPT / PDF / 文本文件");
+
+    companion object {
+        val DEFAULT_PINNED: List<CaptureBarTool> = listOf(CAMERA, GALLERY, DOCUMENT)
+
+        fun fromId(id: String?): CaptureBarTool? =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) }
+    }
+}
+
+/**
  * 内置主流 OpenAI 兼容厂商预设（支持下拉快选 + 自定义中转站）
  */
 enum class AiProviderPreset(
@@ -155,8 +177,8 @@ enum class AiProviderPreset(
         id = "deepseek",
         displayName = "DeepSeek",
         baseUrl = "https://api.deepseek.com",
-        defaultModel = "deepseek-chat",
-        suggestedModels = listOf("deepseek-chat", "deepseek-reasoner")
+        defaultModel = "deepseek-flash",
+        suggestedModels = listOf("deepseek-flash", "deepseek-v4-pro")
     ),
     QWEN(
         id = "qwen",
@@ -451,6 +473,7 @@ data class SettingsState(
     val todayLeftSwipeAction: TodayLeftSwipeAction = TodayLeftSwipeAction.TOMORROW_930,
     val leftSwipeWheelEnabled: Boolean = true,
     val leftSwipeWheelSlots: List<TodayLeftSwipeAction> = TodayLeftSwipeAction.DEFAULT_WHEEL_SLOTS,
+    val pinnedCaptureTools: List<CaptureBarTool> = CaptureBarTool.DEFAULT_PINNED,
     val tempFocusTaskId: Long? = null,
     val tempFocusUntilMillis: Long = 0L,
     val tempFocusDefaultMinutes: Int = 10,
@@ -574,6 +597,7 @@ class SettingsRepository(private val context: Context) {
         val TODAY_LEFT_SWIPE_ACTION = stringPreferencesKey("today_left_swipe_action")
         val LEFT_SWIPE_WHEEL_ENABLED = booleanPreferencesKey("left_swipe_wheel_enabled")
         val LEFT_SWIPE_WHEEL_SLOTS = stringPreferencesKey("left_swipe_wheel_slots")
+        val PINNED_CAPTURE_TOOLS = stringPreferencesKey("pinned_capture_tools")
         val TEMP_FOCUS_TASK_ID = longPreferencesKey("temp_focus_task_id")
         val TEMP_FOCUS_UNTIL_MILLIS = longPreferencesKey("temp_focus_until_millis")
         val TEMP_FOCUS_DEFAULT_MINUTES = intPreferencesKey("temp_focus_default_minutes")
@@ -628,6 +652,7 @@ class SettingsRepository(private val context: Context) {
             todayLeftSwipeAction = TodayLeftSwipeAction.fromId(prefs[Keys.TODAY_LEFT_SWIPE_ACTION]),
             leftSwipeWheelEnabled = prefs[Keys.LEFT_SWIPE_WHEEL_ENABLED] ?: true,
             leftSwipeWheelSlots = decodeWheelSlots(prefs[Keys.LEFT_SWIPE_WHEEL_SLOTS]),
+            pinnedCaptureTools = decodePinnedCaptureTools(prefs[Keys.PINNED_CAPTURE_TOOLS]),
             tempFocusTaskId = rawFocusId.takeIf { it > 0L },
             tempFocusUntilMillis = prefs[Keys.TEMP_FOCUS_UNTIL_MILLIS] ?: 0L,
             tempFocusDefaultMinutes = (prefs[Keys.TEMP_FOCUS_DEFAULT_MINUTES] ?: 10).coerceIn(5, 120),
@@ -657,6 +682,15 @@ class SettingsRepository(private val context: Context) {
             .map { TodayLeftSwipeAction.fromId(it.trim()) }
             .filter { it != TodayLeftSwipeAction.DISABLED }
         return if (parsed.size == 3) parsed else TodayLeftSwipeAction.DEFAULT_WHEEL_SLOTS
+    }
+
+    private fun decodePinnedCaptureTools(raw: String?): List<CaptureBarTool> {
+        if (raw == null) return CaptureBarTool.DEFAULT_PINNED
+        if (raw == "__NONE__" || raw.isBlank()) return emptyList()
+        return raw.split(",")
+            .mapNotNull { CaptureBarTool.fromId(it) }
+            .distinct()
+            .take(3)
     }
 
     private fun decodeTagColorConfigs(raw: String?): Map<String, TagColorConfig> {
@@ -984,6 +1018,18 @@ class SettingsRepository(private val context: Context) {
     suspend fun setTodayLeftSwipeAction(action: TodayLeftSwipeAction) {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.TODAY_LEFT_SWIPE_ACTION] = action.id
+        }
+    }
+
+    /** 保存底部常驻输入栏自定义外显按键有序列表（0..3 项，空列表表示全部收纳进「+」键） */
+    suspend fun setPinnedCaptureTools(tools: List<CaptureBarTool>) {
+        val cleaned = tools.distinct().take(3)
+        context.settingsDataStore.edit { prefs ->
+            prefs[Keys.PINNED_CAPTURE_TOOLS] = if (cleaned.isEmpty()) {
+                "__NONE__"
+            } else {
+                cleaned.joinToString(",") { it.id }
+            }
         }
     }
 

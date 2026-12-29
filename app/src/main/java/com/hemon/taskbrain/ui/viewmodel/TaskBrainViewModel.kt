@@ -20,6 +20,7 @@ import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
 import com.hemon.taskbrain.data.repository.DoneResult
 import com.hemon.taskbrain.data.repository.TaskRepository
+import com.hemon.taskbrain.data.settings.CaptureBarTool
 import com.hemon.taskbrain.data.settings.CardQuickAction
 import com.hemon.taskbrain.data.settings.SettingsState
 import com.hemon.taskbrain.data.settings.TagCeramicPalette
@@ -35,6 +36,7 @@ import com.hemon.taskbrain.util.TimeUtils
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -52,6 +54,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeout
 import java.io.File
 import java.time.Instant
 import java.time.LocalDate
@@ -415,15 +418,22 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             _captureBarState.update { it.copy(isTranscribingVoice = true) }
             try {
-                val settings = settingsRepo.getCurrentSettings()
-                aiClient.transcribeAudio(settings, wavFile).fold(
-                    onSuccess = { text ->
-                        appendVoiceText(text)
-                    },
-                    onFailure = { err ->
-                        emitToast(err.message ?: "语音转文字失败")
-                    }
-                )
+                withTimeout(48_000L) {
+                    val settings = settingsRepo.getCurrentSettings()
+                    aiClient.transcribeAudio(settings, wavFile).fold(
+                        onSuccess = { text ->
+                            appendVoiceText(text)
+                        },
+                        onFailure = { err ->
+                            emitToast(err.message ?: "语音转文字失败")
+                        }
+                    )
+                }
+            } catch (_: TimeoutCancellationException) {
+                emitToast("语音识别超时，请重试")
+            } catch (e: Throwable) {
+                if (e is CancellationException) throw e
+                emitToast(e.message ?: "语音转文字异常，请重试")
             } finally {
                 runCatching { wavFile.delete() }
                 _captureBarState.update { it.copy(isTranscribingVoice = false) }
@@ -587,76 +597,94 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         activeParseJob = viewModelScope.launch {
             _captureBarState.update { it.copy(isAnalyzing = true) }
             try {
-                val currentSettings = settingsRepo.getCurrentSettings()
+                withTimeout(52_000L) {
+                    val currentSettings = settingsRepo.getCurrentSettings()
 
-                // 合并用户图片 + PDF 文档渲染页（上限 8 张，防止超出多模态接口图片数限制）
-                val allImageUris = (state.imageUris + state.attachedDocs.flatMap { it.renderedPageUris }).take(8)
-                val compressedImages = allImageUris.mapNotNull { uri ->
-                    ImageCompressor.compressUriToDataUrl(app, uri)
-                }
-                if (myGen != parseGenId) return@launch
-
-                val documentTexts = state.attachedDocs
-                    .filter { it.extractedText.isNotBlank() }
-                    .map { it.displayName to it.extractedText }
-
-                val (briefs, snapshotMap) = taskRepo.buildTodoSnapshots(currentSettings.timezone)
-                val nowFormatted = TimeUtils.formatNowForPrompt(currentSettings.timezone)
-
-                val result = aiClient.parseTasksBatch(
-                    settings = currentSettings,
-                    nowFormatted = nowFormatted,
-                    existingTodos = briefs,
-                    userInput = state.inputText,
-                    imageDataUrls = compressedImages,
-                    documentTexts = documentTexts
-                )
-                if (myGen != parseGenId) return@launch
-
-                result.fold(
-                    onSuccess = { drafts ->
-                        val previewItems = taskRepo.prepareBatchPreviewItems(
-                            drafts = drafts,
-                            snapshotMap = snapshotMap,
-                            forceFirstAsTopPriority = state.setAsTopPriority,
-                            timezone = currentSettings.timezone,
-                            quietConfig = currentSettings.quietHoursConfig
-                        )
-                        if (myGen != parseGenId) return@launch
-                        lastSnapshotMap = snapshotMap
-
-                        // 审计铁律：仅「单条 create + 无查重警告 + 开启自动入库」直接静默入库；
-                        // 凡拆出 >=2 条、或包含 update、或有查重告警，一律弹出批量预览勾选卡
-                        val canAutoCommit = currentSettings.autoSaveAfterAi &&
-                            previewItems.size == 1 &&
-                            previewItems[0].draft.normalizedAction == "create" &&
-                            previewItems[0].warningBanner == null
-
-                        if (canAutoCommit) {
-                            val commit = taskRepo.commitBatchPreview(previewItems, snapshotMap, currentSettings.timezone)
-                            val first = previewItems[0].draft
-                            _captureBarState.value = CaptureBarUiState()
-                            if (commit.topPriorityTaskId != null) {
-                                activateTempFocus(commit.topPriorityTaskId)
-                            } else if (commit.createdCount > 0) {
-                                emitToast("已入库：[${first.weight}] ${first.title}")
+                    // 合并用户图片 + PDF 文档渲染页（上限 8 张，防止超出多模态接口图片数限制），并在 IO 线程压缩防卡主线程
+                    val allImageUris = (state.imageUris + state.attachedDocs.flatMap { it.renderedPageUris }).take(8)
+                    val compressedImages = if (allImageUris.isEmpty()) {
+                        emptyList()
+                    } else {
+                        withContext(Dispatchers.IO) {
+                            allImageUris.mapNotNull { uri ->
+                                ImageCompressor.compressUriToDataUrl(app, uri)
                             }
-                        } else {
-                            _captureBarState.update { it.copy(isAnalyzing = false) }
-                            _isBatchPreviewMinimized.value = false
-                            _batchPreviewItems.value = previewItems
                         }
-                    },
-                    onFailure = { error ->
-                        if (myGen != parseGenId) return@launch
-                        _captureBarState.update { it.copy(isAnalyzing = false) }
-                        emitToast(error.message ?: "AI 解析失败，请检查网络或 API 配置")
                     }
-                )
+                    if (myGen != parseGenId) return@withTimeout
+
+                    val documentTexts = state.attachedDocs
+                        .filter { it.extractedText.isNotBlank() }
+                        .map { it.displayName to it.extractedText }
+
+                    val (briefs, snapshotMap) = taskRepo.buildTodoSnapshots(currentSettings.timezone)
+                    val nowFormatted = TimeUtils.formatNowForPrompt(currentSettings.timezone)
+
+                    val result = aiClient.parseTasksBatch(
+                        settings = currentSettings,
+                        nowFormatted = nowFormatted,
+                        existingTodos = briefs,
+                        userInput = state.inputText,
+                        imageDataUrls = compressedImages,
+                        documentTexts = documentTexts
+                    )
+                    if (myGen != parseGenId) return@withTimeout
+
+                    result.fold(
+                        onSuccess = { drafts ->
+                            val previewItems = taskRepo.prepareBatchPreviewItems(
+                                drafts = drafts,
+                                snapshotMap = snapshotMap,
+                                forceFirstAsTopPriority = state.setAsTopPriority,
+                                timezone = currentSettings.timezone,
+                                quietConfig = currentSettings.quietHoursConfig
+                            )
+                            if (myGen != parseGenId) return@withTimeout
+                            lastSnapshotMap = snapshotMap
+
+                            // 审计铁律：仅「单条 create + 无查重警告 + 开启自动入库」直接静默入库；
+                            // 凡拆出 >=2 条、或包含 update、或有查重告警，一律弹出批量预览勾选卡
+                            val canAutoCommit = currentSettings.autoSaveAfterAi &&
+                                previewItems.size == 1 &&
+                                previewItems[0].draft.normalizedAction == "create" &&
+                                previewItems[0].warningBanner == null
+
+                            if (canAutoCommit) {
+                                val commit = taskRepo.commitBatchPreview(previewItems, snapshotMap, currentSettings.timezone)
+                                val first = previewItems[0].draft
+                                _captureBarState.value = CaptureBarUiState()
+                                if (commit.topPriorityTaskId != null) {
+                                    activateTempFocus(commit.topPriorityTaskId)
+                                } else if (commit.createdCount > 0) {
+                                    emitToast("已入库：[${first.weight}] ${first.title}")
+                                }
+                            } else {
+                                _captureBarState.update { it.copy(isAnalyzing = false) }
+                                _isBatchPreviewMinimized.value = false
+                                _batchPreviewItems.value = previewItems
+                            }
+                        },
+                        onFailure = { error ->
+                            if (myGen != parseGenId) return@withTimeout
+                            _captureBarState.update { it.copy(isAnalyzing = false) }
+                            emitToast(error.message ?: "AI 解析失败，请检查网络或 API 配置")
+                        }
+                    )
+                }
+            } catch (_: TimeoutCancellationException) {
+                aiClient.cancelActiveParse()
+                if (myGen == parseGenId) {
+                    emitToast("AI 解析超时，请检查网络或切换更快的模型")
+                }
             } catch (_: CancellationException) {
                 // 用户主动取消或新分享打断，静默退出且不覆盖新请求状态
+            } catch (e: Throwable) {
+                if (myGen == parseGenId) {
+                    emitToast(e.message ?: "AI 解析异常，请检查 API 配置后重试")
+                }
             } finally {
                 if (myGen == parseGenId) {
+                    _captureBarState.update { it.copy(isAnalyzing = false) }
                     activeParseJob = null
                 }
             }
@@ -1807,6 +1835,10 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun updateCardSlot(slotIndex: Int, action: CardQuickAction) {
         viewModelScope.launch { settingsRepo.updateCardSlot(slotIndex, action) }
+    }
+
+    fun updatePinnedCaptureTools(tools: List<CaptureBarTool>) {
+        viewModelScope.launch { settingsRepo.setPinnedCaptureTools(tools) }
     }
 
     fun setTodayLeftSwipeAction(action: TodayLeftSwipeAction) {

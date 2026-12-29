@@ -28,23 +28,29 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Snackbar
 import androidx.compose.material3.SnackbarDuration
@@ -73,7 +79,10 @@ import androidx.core.content.ContextCompat
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.repeatOnLifecycle
+import com.hemon.taskbrain.data.settings.CaptureBarTool
 import com.hemon.taskbrain.reminder.NotificationHelper
+import com.hemon.taskbrain.ui.components.CaptureBarCustomizeContent
+import com.hemon.taskbrain.ui.components.ObsidianInWindowBottomSheet
 import com.hemon.taskbrain.ui.components.PermanentQuickCaptureBar
 import com.hemon.taskbrain.ui.components.TaskBrainCanvas
 import com.hemon.taskbrain.ui.components.TaskBrainMotion
@@ -323,6 +332,8 @@ class MainActivity : ComponentActivity() {
                         currentRoute = AppRoute.Focus
                     }
 
+                    var showCaptureToolCustomizeSheet by remember { mutableStateOf(false) }
+
                     Box(modifier = Modifier.fillMaxSize()) {
                         AnimatedContent(
                             targetState = currentRoute,
@@ -359,6 +370,7 @@ class MainActivity : ComponentActivity() {
                                         viewModel = viewModel,
                                         onOpenSettings = { currentRoute = AppRoute.Settings },
                                         onOpenTaskDetail = { id -> currentRoute = AppRoute.Detail(id) },
+                                        onOpenCaptureToolCustomize = { showCaptureToolCustomizeSheet = true },
                                         onRequestCamera = ::launchCameraCapture,
                                         onRequestGallery = { galleryPickerLauncher.launch("image/*") },
                                         onRequestDocument = ::launchDocumentPicker
@@ -395,6 +407,8 @@ class MainActivity : ComponentActivity() {
                         MainOverlaysHost(
                             viewModel = viewModel,
                             currentRoute = currentRoute,
+                            showCaptureToolCustomizeSheet = showCaptureToolCustomizeSheet,
+                            onDismissCaptureToolCustomizeSheet = { showCaptureToolCustomizeSheet = false },
                             onNavigateToDetail = { id -> currentRoute = AppRoute.Detail(id) },
                             onNavigateToSettings = { currentRoute = AppRoute.Settings }
                         )
@@ -409,6 +423,7 @@ class MainActivity : ComponentActivity() {
         viewModel: TaskBrainViewModel,
         onOpenSettings: () -> Unit,
         onOpenTaskDetail: (Long) -> Unit,
+        onOpenCaptureToolCustomize: () -> Unit,
         onRequestCamera: () -> Unit,
         onRequestGallery: () -> Unit,
         onRequestDocument: () -> Unit
@@ -486,6 +501,8 @@ class MainActivity : ComponentActivity() {
                 CaptureBarHost(
                     viewModel = viewModel,
                     defaultTempFocusMinutes = settings.tempFocusDefaultMinutes,
+                    pinnedTools = settings.pinnedCaptureTools,
+                    onOpenToolCustomize = onOpenCaptureToolCustomize,
                     onRequestCamera = onRequestCamera,
                     onRequestGallery = onRequestGallery,
                     onRequestDocument = onRequestDocument
@@ -499,6 +516,8 @@ class MainActivity : ComponentActivity() {
     private fun CaptureBarHost(
         viewModel: TaskBrainViewModel,
         defaultTempFocusMinutes: Int,
+        pinnedTools: List<CaptureBarTool>,
+        onOpenToolCustomize: () -> Unit,
         onRequestCamera: () -> Unit,
         onRequestGallery: () -> Unit,
         onRequestDocument: () -> Unit
@@ -513,6 +532,8 @@ class MainActivity : ComponentActivity() {
             isTranscribingVoice = captureBarState.isTranscribingVoice,
             setAsTopPriority = captureBarState.setAsTopPriority,
             defaultTempFocusMinutes = defaultTempFocusMinutes,
+            pinnedTools = pinnedTools,
+            onOpenToolCustomize = onOpenToolCustomize,
             onTextChange = viewModel::updateCaptureText,
             onToggleTopPriority = viewModel::toggleCaptureTopPriority,
             onVoiceAudioRecorded = viewModel::transcribeVoiceAudio,
@@ -608,6 +629,7 @@ class MainActivity : ComponentActivity() {
             onSetTodayLeftSwipeAction = viewModel::setTodayLeftSwipeAction,
             onSetLeftSwipeWheelEnabled = viewModel::setLeftSwipeWheelEnabled,
             onUpdateLeftSwipeWheelSlot = viewModel::updateLeftSwipeWheelSlot,
+            onUpdatePinnedCaptureTools = viewModel::updatePinnedCaptureTools,
             onSaveAiProfile = viewModel::saveAiProfile,
             onSelectAiProfile = viewModel::selectAiProfile,
             onDeleteAiProfile = viewModel::deleteAiProfile,
@@ -660,6 +682,8 @@ class MainActivity : ComponentActivity() {
     private fun MainOverlaysHost(
         viewModel: TaskBrainViewModel,
         currentRoute: AppRoute,
+        showCaptureToolCustomizeSheet: Boolean,
+        onDismissCaptureToolCustomizeSheet: () -> Unit,
         onNavigateToDetail: (Long) -> Unit,
         onNavigateToSettings: () -> Unit
     ) {
@@ -682,10 +706,22 @@ class MainActivity : ComponentActivity() {
                     activeSnackJob?.cancelAndJoin()
                 }
                 val hasAction = banner.actionLabel != null
+                val isErrorNotice = !hasAction && (
+                    banner.text.contains("失败") ||
+                        banner.text.contains("超时") ||
+                        banner.text.contains("异常") ||
+                        banner.text.contains("HTTP ") ||
+                        banner.text.contains("请检查")
+                    )
                 activeSnackJob = launch {
                     val timeoutJob = launch {
-                        // 紧凑停留时长：带撤销动作给 2.5s 反应窗口，普通状态条 1.5s 即退场，避免久占屏幕底部
-                        delay(if (hasAction) 2_500L else 1_500L)
+                        // 紧凑停留时长：普通状态条 1.5s、带撤销动作 2.5s，仅报错提示留 3.5s 方便看清原因
+                        val stayMs = when {
+                            hasAction -> 2_500L
+                            isErrorNotice -> 3_500L
+                            else -> 1_500L
+                        }
+                        delay(stayMs)
                         snackbarHostState.currentSnackbarData?.dismiss()
                     }
                     try {
@@ -860,6 +896,51 @@ class MainActivity : ComponentActivity() {
                     contentColor = tokens.textPrimary,
                     actionColor = tokens.accentBlue
                 )
+            }
+
+            // 首页直达：底部输入栏按键自定义抽屉（长按「+」键或点击气泡条「自定义」弹出，实时热生效）
+            ObsidianInWindowBottomSheet(
+                visible = showCaptureToolCustomizeSheet,
+                onDismiss = onDismissCaptureToolCustomizeSheet,
+                containerColor = tokens.surfaceCardElevated,
+                maxHeightFraction = 0.82f
+            ) { _ ->
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                        .verticalScroll(rememberScrollState())
+                        .padding(horizontal = 18.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "底部输入栏按键",
+                                style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.textPrimary
+                            )
+                            Text(
+                                text = "勾选直接外显（最多 3 项），其余自动收纳进「+」气泡条",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary
+                            )
+                        }
+                        IconButton(onClick = onDismissCaptureToolCustomizeSheet) {
+                            Icon(Icons.Default.Close, contentDescription = "关闭", tint = tokens.textSecondary)
+                        }
+                    }
+                    CaptureBarCustomizeContent(
+                        pinnedTools = settings.pinnedCaptureTools,
+                        onUpdatePinnedTools = viewModel::updatePinnedCaptureTools
+                    )
+                    Spacer(modifier = Modifier.height(10.dp))
+                }
             }
 
             // 低余额提醒弹窗（支持「已知晓，后续不弹出」）

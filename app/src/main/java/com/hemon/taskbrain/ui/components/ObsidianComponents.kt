@@ -123,7 +123,9 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.PhotoCamera
+import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -186,14 +188,22 @@ import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Popup
+import androidx.compose.ui.window.PopupPositionProvider
+import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.zIndex
 import com.hemon.taskbrain.data.local.RecurrenceRule
 import com.hemon.taskbrain.data.local.SubStepEntity
 import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
+import com.hemon.taskbrain.data.settings.CaptureBarTool
 import com.hemon.taskbrain.data.settings.CardQuickAction
 import com.hemon.taskbrain.data.settings.TagColorSpectrum
 import com.hemon.taskbrain.data.settings.TodayLeftSwipeAction
@@ -3652,6 +3662,8 @@ fun PermanentQuickCaptureBar(
     isTranscribingVoice: Boolean = false,
     setAsTopPriority: Boolean,
     defaultTempFocusMinutes: Int,
+    pinnedTools: List<CaptureBarTool> = CaptureBarTool.DEFAULT_PINNED,
+    onOpenToolCustomize: () -> Unit = {},
     onTextChange: (String) -> Unit,
     onToggleTopPriority: () -> Unit,
     onVoiceAudioRecorded: (java.io.File) -> Unit = {},
@@ -3726,21 +3738,100 @@ fun PermanentQuickCaptureBar(
         val voiceRecorder = remember(context) { VoiceRecorder(context.applicationContext) }
         var isInputFocused by remember { mutableStateOf(false) }
         var isRecordingVoice by remember { mutableStateOf(false) }
+        var isTapRecording by remember { mutableStateOf(false) }
         var isCancelVoiceZone by remember { mutableStateOf(false) }
+        var recordingElapsedSec by remember { mutableIntStateOf(0) }
+        var pendingTapRecordAfterPermission by remember { mutableStateOf(false) }
+        var autoStartVoiceNonce by remember { mutableIntStateOf(0) }
         var voiceAmplitude by remember { mutableFloatStateOf(0f) }
         val latestOnVoiceAudioRecorded by rememberUpdatedState(onVoiceAudioRecorded)
         val latestIsInputFocused by rememberUpdatedState(isInputFocused)
-        val latestCanRecord by rememberUpdatedState(!isAnalyzing && !isTranscribingVoice)
+        val latestCanRecord by rememberUpdatedState(!isAnalyzing && !isTranscribingVoice && !isRecordingVoice)
         val cancelSlidePx = remember(barDensity) { with(barDensity) { 52.dp.toPx() } }
         val moveSlopPx = remember(barDensity) { with(barDensity) { 18.dp.toPx() } }
 
         val micPermissionLauncher = rememberLauncherForActivityResult(
             contract = ActivityResultContracts.RequestPermission()
         ) { granted ->
+            val autoStart = pendingTapRecordAfterPermission
+            pendingTapRecordAfterPermission = false
             if (granted) {
-                Toast.makeText(context, "麦克风已授权，按住底部输入框即可说话转文字", Toast.LENGTH_SHORT).show()
+                if (autoStart) {
+                    autoStartVoiceNonce++
+                } else {
+                    Toast.makeText(context, "麦克风已授权，点麦克风或按住输入框即可说话", Toast.LENGTH_SHORT).show()
+                }
             } else {
-                Toast.makeText(context, "需要麦克风权限才能按住说话", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "需要麦克风权限才能语音输入", Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        fun finishTapVoiceRecording(cancel: Boolean) {
+            if (!isRecordingVoice) return
+            isRecordingVoice = false
+            isTapRecording = false
+            isCancelVoiceZone = false
+            voiceAmplitude = 0f
+            if (cancel) {
+                voiceRecorder.cancel()
+            } else {
+                barScope.launch {
+                    val wav = voiceRecorder.stopAndBuildWav()
+                    if (wav != null) {
+                        barView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                        latestOnVoiceAudioRecorded(wav)
+                    } else {
+                        Toast.makeText(context, "说话时间太短，已取消", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+        }
+
+        fun startTapVoiceRecording() {
+            if (!latestCanRecord) return
+            val hasMicPerm = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!hasMicPerm) {
+                pendingTapRecordAfterPermission = true
+                barView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                return
+            }
+            focusManager.clearFocus()
+            keyboardController?.hide()
+            val started = voiceRecorder.start { amp -> voiceAmplitude = amp }
+            if (!started) {
+                Toast.makeText(context, "麦克风启动失败，请检查录音权限", Toast.LENGTH_SHORT).show()
+                return
+            }
+            isTapRecording = true
+            isRecordingVoice = true
+            isCancelVoiceZone = false
+            voiceAmplitude = 0.15f
+            barView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        }
+
+        LaunchedEffect(autoStartVoiceNonce) {
+            if (autoStartVoiceNonce > 0) {
+                startTapVoiceRecording()
+            }
+        }
+
+        LaunchedEffect(isRecordingVoice, isTapRecording) {
+            if (!isRecordingVoice) {
+                recordingElapsedSec = 0
+                return@LaunchedEffect
+            }
+            recordingElapsedSec = 0
+            while (recordingElapsedSec < 60) {
+                delay(1_000L)
+                recordingElapsedSec++
+            }
+            // 满 60 秒自动结束并送去语音转文字（点按免提模式）
+            if (isTapRecording && isRecordingVoice) {
+                finishTapVoiceRecording(cancel = false)
             }
         }
 
@@ -3761,8 +3852,90 @@ fun PermanentQuickCaptureBar(
 
         val expandedInput = isInputFocused && !isRecordingVoice
         val reduceMotionBar = rememberReduceMotion()
+        val externalTools = remember(pinnedTools) { pinnedTools.distinct().take(3) }
+        val foldedTools = remember(externalTools) { CaptureBarTool.entries.filterNot { it in externalTools } }
+        // 防冗余：当外显刚好为默认 3 项（拍照/相册/附件）且仅「语音」未外显时，输入框内已常驻麦克风，自动隐藏多余的「+」键
+        val onlyVoiceUnpinned = externalTools.size == 3 && foldedTools.size == 1 && foldedTools[0] == CaptureBarTool.VOICE
+        val showPlusWhenUnfocused = foldedTools.isNotEmpty() && !onlyVoiceUnpinned
+        val hasExternalTiles = externalTools.isNotEmpty()
+
+        var isToolTrayOpen by remember { mutableStateOf(false) }
+        var lastTrayDismissAtMs by remember { mutableLongStateOf(0L) }
+        val popoverTools = remember(expandedInput, foldedTools) {
+            if (expandedInput) CaptureBarTool.entries else foldedTools
+        }
+
+        // 录音 / 解析 / 列表为空时自动关闭浮层，不挡操作
+        LaunchedEffect(isRecordingVoice, isAnalyzing, isParsingDocs, isTranscribingVoice, popoverTools) {
+            if (isRecordingVoice || isAnalyzing || isParsingDocs || isTranscribingVoice || popoverTools.isEmpty()) {
+                isToolTrayOpen = false
+            }
+        }
+        BackHandler(enabled = isToolTrayOpen) {
+            isToolTrayOpen = false
+        }
+
+        // 遵循 choreograph + emil-design-eng：整体入场 180ms / 退场 130ms（强 EaseOut），可随时打断反转，零逐项 stagger
+        val trayProgress by animateFloatAsState(
+            targetValue = if (isToolTrayOpen) 1f else 0f,
+            animationSpec = tween(
+                durationMillis = if (reduceMotionBar) 110 else if (isToolTrayOpen) 180 else 130,
+                easing = TaskBrainMotion.EaseOut
+            ),
+            label = "captureToolTrayProgress"
+        )
+
+        fun toggleToolTray() {
+            if (isToolTrayOpen) {
+                isToolTrayOpen = false
+            } else if (SystemClock.elapsedRealtime() - lastTrayDismissAtMs > 260L) {
+                barView.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                isToolTrayOpen = true
+            }
+        }
+
+        fun triggerCaptureTool(tool: CaptureBarTool) {
+            isToolTrayOpen = false
+            when (tool) {
+                CaptureBarTool.VOICE -> startTapVoiceRecording()
+                CaptureBarTool.CAMERA -> {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                    onRequestCamera()
+                }
+                CaptureBarTool.GALLERY -> {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                    onRequestGallery()
+                }
+                CaptureBarTool.DOCUMENT -> {
+                    focusManager.clearFocus()
+                    keyboardController?.hide()
+                    onRequestDocument()
+                }
+            }
+        }
+
+        val aboveBarPositionProvider = remember(barDensity) {
+            object : PopupPositionProvider {
+                override fun calculatePosition(
+                    anchorBounds: IntRect,
+                    windowSize: IntSize,
+                    layoutDirection: LayoutDirection,
+                    popupContentSize: IntSize
+                ): IntOffset {
+                    val gapPx = with(barDensity) { 10.dp.roundToPx() }
+                    val marginPx = with(barDensity) { 14.dp.roundToPx() }
+                    val maxX = (windowSize.width - popupContentSize.width - marginPx).coerceAtLeast(marginPx)
+                    val x = (anchorBounds.right - popupContentSize.width).coerceIn(marginPx, maxX)
+                    val y = (anchorBounds.top - popupContentSize.height - gapPx).coerceAtLeast(marginPx)
+                    return IntOffset(x, y)
+                }
+            }
+        }
+
         val toolsExpandProgress by animateFloatAsState(
-            targetValue = if (expandedInput) 0f else 1f,
+            targetValue = if (!hasExternalTiles || expandedInput) 0f else 1f,
             animationSpec = if (reduceMotionBar) {
                 tween(110)
             } else {
@@ -3929,6 +4102,11 @@ fun PermanentQuickCaptureBar(
             ) {
                 if (isRecordingVoice) {
                     val recTint = if (isCancelVoiceZone) tokens.semanticUrgent else tokens.accentBlue
+                    val timerText = remember(recordingElapsedSec) {
+                        val m = recordingElapsedSec / 60
+                        val s = recordingElapsedSec % 60
+                        "$m:${s.toString().padStart(2, '0')}"
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -3951,13 +4129,67 @@ fun PermanentQuickCaptureBar(
                             }
                         }
                         Text(
-                            text = if (isCancelVoiceZone) "松手取消录音" else "松手转文字 · 上滑取消",
+                            text = timerText,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                            fontWeight = FontWeight.SemiBold,
+                            color = recTint,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = when {
+                                isTapRecording -> "正在录音..."
+                                isCancelVoiceZone -> "松手取消"
+                                else -> "松手转文字 · 上滑取消"
+                            },
                             style = MaterialTheme.typography.labelMedium,
                             fontWeight = FontWeight.SemiBold,
                             color = recTint,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
+                        if (isTapRecording) {
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(tokens.surfaceSubtle)
+                                    .bounceClick { finishTapVoiceRecording(cancel = true) },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "取消录音",
+                                    tint = tokens.textSecondary,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(tokens.accentBlue)
+                                    .bounceClick { finishTapVoiceRecording(cancel = false) }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = "完成录音并转文字",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(13.dp)
+                                )
+                                Text(
+                                    text = "完成",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
                     }
                 } else if (isTranscribingVoice) {
                     Row(
@@ -4034,6 +4266,23 @@ fun PermanentQuickCaptureBar(
                     )
                 }
 
+                if (!isAnalyzing && !isTranscribingVoice && !isRecordingVoice) {
+                    Box(
+                        modifier = Modifier
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .bounceClick { startTapVoiceRecording() },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Mic,
+                            contentDescription = "点击语音输入（或长按输入框说话）",
+                            tint = tokens.textMuted.copy(alpha = 0.82f),
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+
                 if (canSend) {
                     Row(
                         modifier = Modifier
@@ -4068,166 +4317,249 @@ fun PermanentQuickCaptureBar(
                 }
             }
 
-            // 2. 预挂载零冷重组 + 单弹簧液态挤压融合（输入框右推时三枚方砖横向压扁、纵向微鼓，如液滴融进「+」钮）
+            // 2. 自定义外显方砖 +「+」收纳折叠键 + 键盘液态挤压融合 + 锚定式悬浮气泡条
             val iconGlidePx = remember(barDensity) { with(barDensity) { 18.dp.toPx() } }
+            val traySlidePx = remember(barDensity) { with(barDensity) { 8.dp.toPx() } }
 
-            Layout(
-                content = {
-                    // Child 0: 展开键盘时的「+」收起钮（承接液滴融合后的横向压扁再饱满回弹；减弱动效时原地纯淡入淡出）
-                    Box(
-                        modifier = Modifier.graphicsLayer {
-                            val plusVis = (1f - toolsExpandProgress * 1.95f).coerceIn(0f, 1f)
-                            alpha = plusVis
-                            if (reduceMotionBar) {
-                                scaleX = 1f
-                                scaleY = 1f
-                                rotationZ = 0f
-                            } else {
-                                val mergeBulge = kotlin.math.sin(plusVis * kotlin.math.PI).toFloat()
-                                transformOrigin = TransformOrigin(0.5f, 0.5f)
-                                scaleX = (0.58f + 0.42f * plusVis - mergeBulge * 0.10f).coerceIn(0.45f, 1.15f)
-                                scaleY = (0.72f + 0.28f * plusVis + mergeBulge * 0.14f).coerceIn(0.55f, 1.18f)
-                                rotationZ = (1f - plusVis) * 45f
-                            }
-                        }
-                    ) {
-                        DetachedGlassIconCircle(
-                            icon = Icons.Rounded.Add,
-                            contentDescription = "收起键盘并切换拍照/相册/附件",
-                            enabled = !isAnalyzing && toolsExpandProgress < 0.5f,
-                            iconSize = 24.dp,
-                            onClick = {
-                                focusManager.clearFocus()
-                                keyboardController?.hide()
-                            }
+            Box(contentAlignment = Alignment.CenterEnd) {
+                if ((isToolTrayOpen || trayProgress > 0.01f) && popoverTools.isNotEmpty()) {
+                    Popup(
+                        popupPositionProvider = aboveBarPositionProvider,
+                        onDismissRequest = {
+                            isToolTrayOpen = false
+                            lastTrayDismissAtMs = SystemClock.elapsedRealtime()
+                        },
+                        properties = PopupProperties(
+                            focusable = false,
+                            dismissOnBackPress = true,
+                            dismissOnClickOutside = true
                         )
-                    }
-
-                    // Child 1: 拍照 / 相册 / 附件三枚图标（向右壁贴边液态挤压；减弱动效时原地纯淡入淡出）
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        val toolsClickable = !isAnalyzing && !isParsingDocs && toolsExpandProgress > 0.5f
-                        // 拍照（最左，最先被输入胶囊推挤变形）
-                        Box(
-                            modifier = Modifier.graphicsLayer {
-                                val p = ((toolsExpandProgress - 0.12f) / 0.88f).coerceIn(0f, 1.14f)
-                                val clamped = p.coerceIn(0f, 1f)
-                                alpha = clamped
-                                if (reduceMotionBar) {
-                                    scaleX = 1f
-                                    scaleY = 1f
-                                    translationX = 0f
-                                } else {
-                                    val bulge = kotlin.math.sin((1f - clamped) * kotlin.math.PI).toFloat()
-                                    transformOrigin = TransformOrigin(1f, 0.5f)
-                                    scaleX = (0.36f + 0.64f * p).coerceIn(0.32f, 1.10f)
-                                    scaleY = (0.76f + 0.24f * clamped + bulge * 0.17f - (p - clamped) * 0.35f).coerceIn(0.68f, 1.18f)
-                                    translationX = (1f - p.coerceIn(0f, 1.06f)) * iconGlidePx * 1.45f
+                        // 单层整体液态玻璃气泡条：从「+」锚点 scale(0.92→1) + alpha(0→1) + Y(+8dp→0)，无暗色遮罩，零子项 stagger
+                        Row(
+                            modifier = Modifier
+                                .graphicsLayer {
+                                    val p = trayProgress.coerceIn(0f, 1f)
+                                    alpha = p
+                                    if (reduceMotionBar) {
+                                        scaleX = 1f
+                                        scaleY = 1f
+                                        translationY = 0f
+                                    } else {
+                                        transformOrigin = TransformOrigin(0.86f, 1f)
+                                        val s = 0.92f + 0.08f * p
+                                        scaleX = s
+                                        scaleY = s
+                                        translationY = (1f - p) * traySlidePx
+                                    }
                                 }
-                            }
+                                .liquidGlassSurface(
+                                    cornerRadius = 18.dp,
+                                    tokens = tokens,
+                                    elevation = if (tokens.isDark) 12.dp else 14.dp
+                                )
+                                .padding(horizontal = 8.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            DetachedGlassIconCircle(
-                                icon = Icons.Rounded.PhotoCamera,
-                                contentDescription = "拍照",
-                                enabled = toolsClickable,
-                                auroraPhaseOffset = -0.10f,
-                                onClick = {
-                                    focusManager.clearFocus()
-                                    keyboardController?.hide()
-                                    onRequestCamera()
-                                }
-                            )
-                        }
-                        // 相册（中间，波浪传递液态挤压）
-                        Box(
-                            modifier = Modifier.graphicsLayer {
-                                val p = ((toolsExpandProgress - 0.06f) / 0.94f).coerceIn(0f, 1.14f)
-                                val clamped = p.coerceIn(0f, 1f)
-                                alpha = clamped
-                                if (reduceMotionBar) {
-                                    scaleX = 1f
-                                    scaleY = 1f
-                                    translationX = 0f
-                                } else {
-                                    val bulge = kotlin.math.sin((1f - clamped) * kotlin.math.PI).toFloat()
-                                    transformOrigin = TransformOrigin(1f, 0.5f)
-                                    scaleX = (0.40f + 0.60f * p).coerceIn(0.36f, 1.10f)
-                                    scaleY = (0.78f + 0.22f * clamped + bulge * 0.15f - (p - clamped) * 0.32f).coerceIn(0.70f, 1.16f)
-                                    translationX = (1f - p.coerceIn(0f, 1.06f)) * iconGlidePx
-                                }
+                            popoverTools.forEach { tool ->
+                                CaptureBarTrayItem(
+                                    tool = tool,
+                                    enabled = isToolTrayOpen && !isAnalyzing && !isParsingDocs && !isTranscribingVoice,
+                                    onClick = { triggerCaptureTool(tool) }
+                                )
                             }
-                        ) {
-                            DetachedGlassIconCircle(
-                                icon = Icons.Rounded.Image,
-                                contentDescription = "相册",
-                                enabled = toolsClickable,
-                                auroraPhaseOffset = -0.13f,
-                                onClick = {
-                                    focusManager.clearFocus()
-                                    keyboardController?.hide()
-                                    onRequestGallery()
-                                }
+                            Box(
+                                modifier = Modifier
+                                    .padding(horizontal = 2.dp)
+                                    .width(0.75.dp)
+                                    .height(26.dp)
+                                    .background(tokens.rimBorder.copy(alpha = 0.65f))
                             )
-                        }
-                        // 附件（最右，贴近星芒键回弹舒展）
-                        Box(
-                            modifier = Modifier.graphicsLayer {
-                                val p = (toolsExpandProgress * 1.08f).coerceIn(0f, 1.14f)
-                                val clamped = p.coerceIn(0f, 1f)
-                                alpha = clamped
-                                if (reduceMotionBar) {
-                                    scaleX = 1f
-                                    scaleY = 1f
-                                    translationX = 0f
-                                } else {
-                                    val bulge = kotlin.math.sin((1f - clamped) * kotlin.math.PI).toFloat()
-                                    transformOrigin = TransformOrigin(1f, 0.5f)
-                                    scaleX = (0.46f + 0.54f * p).coerceIn(0.42f, 1.10f)
-                                    scaleY = (0.80f + 0.20f * clamped + bulge * 0.12f - (p - clamped) * 0.28f).coerceIn(0.72f, 1.14f)
-                                    translationX = (1f - p.coerceIn(0f, 1.06f)) * iconGlidePx * 0.6f
-                                }
+                            Column(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .bounceClick {
+                                        isToolTrayOpen = false
+                                        onOpenToolCustomize()
+                                    }
+                                    .padding(horizontal = 8.dp, vertical = 5.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Tune,
+                                    contentDescription = "自定义底部按键",
+                                    tint = tokens.textSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "自定义",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    fontWeight = FontWeight.Medium,
+                                    color = tokens.textMuted,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
-                        ) {
-                            DetachedGlassIconCircle(
-                                icon = Icons.Rounded.AttachFile,
-                                contentDescription = "附件",
-                                enabled = toolsClickable,
-                                iconRotation = 45f,
-                                auroraPhaseOffset = -0.15f,
-                                onClick = {
-                                    focusManager.clearFocus()
-                                    keyboardController?.hide()
-                                    onRequestDocument()
-                                }
-                            )
                         }
                     }
                 }
-            ) { measurables, constraints ->
-                val loose = constraints.copy(minWidth = 0, maxWidth = androidx.compose.ui.unit.Constraints.Infinity)
-                val plusPlaceable = measurables[0].measure(loose)
-                val rowPlaceable = measurables[1].measure(loose)
-                val collapsedW = plusPlaceable.width
-                val expandedW = rowPlaceable.width.coerceAtLeast(collapsedW)
-                val maxAllowedW = if (constraints.hasBoundedWidth) constraints.maxWidth.coerceAtLeast(collapsedW) else Int.MAX_VALUE
-                val rawWidth = collapsedW + (expandedW - collapsedW) * toolsExpandProgress
-                val maxAnimW = (expandedW * 1.06f).roundToInt().coerceAtMost(maxAllowedW)
-                val width = rawWidth.roundToInt().coerceIn(collapsedW.coerceAtMost(maxAnimW), maxAnimW).coerceAtLeast(0)
-                val height = maxOf(plusPlaceable.height, rowPlaceable.height)
-                layout(width, height) {
-                    if (toolsExpandProgress < 0.65f) {
-                        plusPlaceable.placeRelative(
-                            x = width - plusPlaceable.width,
-                            y = (height - plusPlaceable.height) / 2
-                        )
-                    }
-                    if (toolsExpandProgress > 0.02f) {
-                        rowPlaceable.placeRelative(
-                            x = width - rowPlaceable.width,
-                            y = (height - rowPlaceable.height) / 2
-                        )
+
+                if (!hasExternalTiles) {
+                    // 纯极简全收纳模式：仅保留 1 枚「+」键，键盘弹起时原地零位移、点击即弹出全部 4 项工具
+                    DetachedGlassIconCircle(
+                        icon = Icons.Rounded.Add,
+                        contentDescription = if (isToolTrayOpen) "收起工具条" else "展开语音/拍照/相册/附件（长按自定义）",
+                        enabled = !isAnalyzing && !isParsingDocs,
+                        iconSize = 24.dp,
+                        iconRotation = if (reduceMotionBar) (if (isToolTrayOpen) 45f else 0f) else trayProgress * 45f,
+                        onClick = { toggleToolTray() },
+                        onLongClick = {
+                            isToolTrayOpen = false
+                            barView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                            onOpenToolCustomize()
+                        }
+                    )
+                } else {
+                    Layout(
+                        content = {
+                            // Child 0: 展开键盘时收敛成的唯一「+」键（点击原地弹出全 4 项气泡条，长按直达自定义）
+                            Box(
+                                modifier = Modifier.graphicsLayer {
+                                    val plusVis = (1f - toolsExpandProgress * 1.95f).coerceIn(0f, 1f)
+                                    alpha = plusVis
+                                    if (reduceMotionBar) {
+                                        scaleX = 1f
+                                        scaleY = 1f
+                                        rotationZ = 0f
+                                    } else {
+                                        val mergeBulge = kotlin.math.sin(plusVis * kotlin.math.PI).toFloat()
+                                        transformOrigin = TransformOrigin(0.5f, 0.5f)
+                                        scaleX = (0.58f + 0.42f * plusVis - mergeBulge * 0.10f).coerceIn(0.45f, 1.15f)
+                                        scaleY = (0.72f + 0.28f * plusVis + mergeBulge * 0.14f).coerceIn(0.55f, 1.18f)
+                                        rotationZ = (1f - plusVis) * 45f
+                                    }
+                                }
+                            ) {
+                                DetachedGlassIconCircle(
+                                    icon = Icons.Rounded.Add,
+                                    contentDescription = if (isToolTrayOpen) "收起工具条" else "展开采集工具（长按自定义）",
+                                    enabled = !isAnalyzing && toolsExpandProgress < 0.5f,
+                                    iconSize = 24.dp,
+                                    iconRotation = if (reduceMotionBar) (if (isToolTrayOpen) 45f else 0f) else trayProgress * 45f,
+                                    onClick = { toggleToolTray() },
+                                    onLongClick = {
+                                        isToolTrayOpen = false
+                                        barView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                        onOpenToolCustomize()
+                                    }
+                                )
+                            }
+
+                            // Child 1: 用户自定义外显方砖（按设定顺序）+ 按需尾随「+」收纳键
+                            val totalUnfocusedTiles = externalTools.size + if (showPlusWhenUnfocused) 1 else 0
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(if (totalUnfocusedTiles >= 4) 5.dp else 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val toolsClickable = !isAnalyzing && !isParsingDocs && toolsExpandProgress > 0.5f
+                                externalTools.forEachIndexed { idx, tool ->
+                                    val fromRight = (totalUnfocusedTiles - 1 - idx).coerceAtLeast(0)
+                                    val delayFrac = (fromRight * 0.05f).coerceAtMost(0.15f)
+                                    val glideMult = (0.6f + fromRight * 0.35f).coerceAtMost(1.55f)
+                                    val phaseOffset = -0.10f - idx * 0.025f
+                                    Box(
+                                        modifier = Modifier.graphicsLayer {
+                                            val denom = (1f - delayFrac).coerceAtLeast(0.7f)
+                                            val p = ((toolsExpandProgress - delayFrac) / denom).coerceIn(0f, 1.14f)
+                                            val clamped = p.coerceIn(0f, 1f)
+                                            alpha = clamped
+                                            if (reduceMotionBar) {
+                                                scaleX = 1f
+                                                scaleY = 1f
+                                                translationX = 0f
+                                            } else {
+                                                val bulge = kotlin.math.sin((1f - clamped) * kotlin.math.PI).toFloat()
+                                                transformOrigin = TransformOrigin(1f, 0.5f)
+                                                scaleX = (0.38f + 0.62f * p).coerceIn(0.32f, 1.10f)
+                                                scaleY = (0.76f + 0.24f * clamped + bulge * 0.15f - (p - clamped) * 0.32f).coerceIn(0.68f, 1.18f)
+                                                translationX = (1f - p.coerceIn(0f, 1.06f)) * iconGlidePx * glideMult
+                                            }
+                                        }
+                                    ) {
+                                        DetachedGlassIconCircle(
+                                            icon = captureToolIcon(tool),
+                                            contentDescription = tool.label,
+                                            enabled = toolsClickable && (tool != CaptureBarTool.VOICE || !isTranscribingVoice),
+                                            iconRotation = captureToolIconRotation(tool),
+                                            auroraPhaseOffset = phaseOffset,
+                                            onClick = { triggerCaptureTool(tool) }
+                                        )
+                                    }
+                                }
+                                if (showPlusWhenUnfocused) {
+                                    Box(
+                                        modifier = Modifier.graphicsLayer {
+                                            val p = (toolsExpandProgress * 1.08f).coerceIn(0f, 1.14f)
+                                            val clamped = p.coerceIn(0f, 1f)
+                                            alpha = clamped
+                                            if (reduceMotionBar) {
+                                                scaleX = 1f
+                                                scaleY = 1f
+                                                translationX = 0f
+                                            } else {
+                                                val bulge = kotlin.math.sin((1f - clamped) * kotlin.math.PI).toFloat()
+                                                transformOrigin = TransformOrigin(1f, 0.5f)
+                                                scaleX = (0.46f + 0.54f * p).coerceIn(0.42f, 1.10f)
+                                                scaleY = (0.80f + 0.20f * clamped + bulge * 0.12f - (p - clamped) * 0.28f).coerceIn(0.72f, 1.14f)
+                                                translationX = (1f - p.coerceIn(0f, 1.06f)) * iconGlidePx * 0.55f
+                                            }
+                                        }
+                                    ) {
+                                        DetachedGlassIconCircle(
+                                            icon = Icons.Rounded.Add,
+                                            contentDescription = if (isToolTrayOpen) "收起更多工具" else "展开更多工具（长按自定义）",
+                                            enabled = toolsClickable,
+                                            iconSize = 24.dp,
+                                            iconRotation = if (reduceMotionBar) (if (isToolTrayOpen) 45f else 0f) else trayProgress * 45f,
+                                            auroraPhaseOffset = -0.15f,
+                                            onClick = { toggleToolTray() },
+                                            onLongClick = {
+                                                isToolTrayOpen = false
+                                                barView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                                onOpenToolCustomize()
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    ) { measurables, constraints ->
+                        val loose = constraints.copy(minWidth = 0, maxWidth = androidx.compose.ui.unit.Constraints.Infinity)
+                        val plusPlaceable = measurables[0].measure(loose)
+                        val rowPlaceable = measurables[1].measure(loose)
+                        val collapsedW = plusPlaceable.width
+                        val expandedW = rowPlaceable.width.coerceAtLeast(collapsedW)
+                        val maxAllowedW = if (constraints.hasBoundedWidth) constraints.maxWidth.coerceAtLeast(collapsedW) else Int.MAX_VALUE
+                        val rawWidth = collapsedW + (expandedW - collapsedW) * toolsExpandProgress
+                        val maxAnimW = (expandedW * 1.06f).roundToInt().coerceAtMost(maxAllowedW)
+                        val width = rawWidth.roundToInt().coerceIn(collapsedW.coerceAtMost(maxAnimW), maxAnimW).coerceAtLeast(0)
+                        val height = maxOf(plusPlaceable.height, rowPlaceable.height)
+                        layout(width, height) {
+                            if (toolsExpandProgress < 0.65f) {
+                                plusPlaceable.placeRelative(
+                                    x = width - plusPlaceable.width,
+                                    y = (height - plusPlaceable.height) / 2
+                                )
+                            }
+                            if (toolsExpandProgress > 0.02f) {
+                                rowPlaceable.placeRelative(
+                                    x = width - rowPlaceable.width,
+                                    y = (height - rowPlaceable.height) / 2
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -4275,6 +4607,7 @@ fun PermanentQuickCaptureBar(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DetachedGlassIconCircle(
     icon: ImageVector,
@@ -4283,13 +4616,39 @@ private fun DetachedGlassIconCircle(
     iconSize: Dp = 22.dp,
     iconRotation: Float = 0f,
     auroraPhaseOffset: Float = -0.15f,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    onLongClick: (() -> Unit)? = null
 ) {
     val tokens = LocalTaskBrainTokens.current
+    val interactionModifier = if (onLongClick != null) {
+        val interactionSource = remember { MutableInteractionSource() }
+        val isPressed by interactionSource.collectIsPressedAsState()
+        val reduceMotion = rememberReduceMotion()
+        val scale by animateFloatAsState(
+            targetValue = if (isPressed && enabled) 0.94f else 1f,
+            animationSpec = if (reduceMotion) tween(0) else tween(TaskBrainMotion.PRESS_MS, easing = TaskBrainMotion.EaseOut),
+            label = "glassTileLongPressScale"
+        )
+        Modifier
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .combinedClickable(
+                interactionSource = interactionSource,
+                indication = null,
+                enabled = enabled,
+                onClick = onClick,
+                onLongClick = onLongClick
+            )
+    } else {
+        Modifier.bounceClick(enabled = enabled, onClick = onClick)
+    }
+
     Box(
         modifier = Modifier
             .size(40.dp)
-            .bounceClick(enabled = enabled, onClick = onClick)
+            .then(interactionModifier)
             .auroraSquircleTileSurface(
                 cornerRadius = 10.5.dp,
                 tokens = tokens,
@@ -4307,6 +4666,418 @@ private fun DetachedGlassIconCircle(
                 .size(iconSize)
                 .then(if (iconRotation != 0f) Modifier.rotate(iconRotation) else Modifier)
         )
+    }
+}
+
+private fun captureToolIcon(tool: CaptureBarTool): ImageVector = when (tool) {
+    CaptureBarTool.VOICE -> Icons.Rounded.Mic
+    CaptureBarTool.CAMERA -> Icons.Rounded.PhotoCamera
+    CaptureBarTool.GALLERY -> Icons.Rounded.Image
+    CaptureBarTool.DOCUMENT -> Icons.Rounded.AttachFile
+}
+
+private fun captureToolIconRotation(tool: CaptureBarTool): Float =
+    if (tool == CaptureBarTool.DOCUMENT) 45f else 0f
+
+@Composable
+private fun CaptureBarTrayItem(
+    tool: CaptureBarTool,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    val tokens = LocalTaskBrainTokens.current
+    Column(
+        modifier = Modifier
+            .clip(RoundedCornerShape(12.dp))
+            .bounceClick(enabled = enabled, onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 5.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        val iconRot = captureToolIconRotation(tool)
+        Icon(
+            imageVector = captureToolIcon(tool),
+            contentDescription = tool.label,
+            tint = if (enabled) tokens.textPrimary else tokens.textMuted,
+            modifier = Modifier
+                .size(20.dp)
+                .then(if (iconRot != 0f) Modifier.rotate(iconRot) else Modifier)
+        )
+        Text(
+            text = tool.label,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+            fontWeight = FontWeight.SemiBold,
+            color = if (enabled) tokens.textPrimary else tokens.textMuted,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+/**
+ * 底部输入栏多功能按键自定义面板（设置页折叠卡与首页长按「+」直达抽屉共享同一套实现）
+ * - 顶部迷你实时预览条 + 一键切换「极简全收纳 (+) / 默认 3 项」
+ * - 勾选外显 0..3 项，未勾选自动归入「+」悬浮气泡条，并支持左右调整外显顺序
+ */
+@Composable
+fun CaptureBarCustomizeContent(
+    pinnedTools: List<CaptureBarTool>,
+    onUpdatePinnedTools: (List<CaptureBarTool>) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalTaskBrainTokens.current
+    val context = LocalContext.current
+    val cleanPinned = remember(pinnedTools) { pinnedTools.distinct().take(3) }
+    val foldedTools = remember(cleanPinned) { CaptureBarTool.entries.filterNot { it in cleanPinned } }
+    val onlyVoiceUnpinned = cleanPinned.size == 3 && foldedTools.size == 1 && foldedTools[0] == CaptureBarTool.VOICE
+    val showPlusInPreview = foldedTools.isNotEmpty() && !onlyVoiceUnpinned
+    val isAllFolded = cleanPinned.isEmpty()
+    val isDefaultPreset = cleanPinned == CaptureBarTool.DEFAULT_PINNED
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        // 1. 所见即所得迷你底栏预览
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(15.dp),
+            color = tokens.surfaceSubtle.copy(alpha = if (tokens.isDark) 0.65f else 0.90f),
+            border = BorderStroke(0.75.dp, tokens.rimBorderStrong),
+            tonalElevation = 0.dp
+        ) {
+            Column(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "实时底栏预览",
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.SemiBold,
+                        color = tokens.textSecondary
+                    )
+                    Text(
+                        text = when {
+                            isAllFolded -> "极简全收纳 · 点 + 弹出全部"
+                            showPlusInPreview -> "外显 ${cleanPinned.size} 项 + 「+」收纳 ${foldedTools.size} 项"
+                            else -> "外显 3 项（输入框含麦克风）"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = tokens.accentBlue
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    // 模拟左侧输入胶囊（含内嵌麦克风）
+                    Surface(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(34.dp),
+                        shape = RoundedCornerShape(17.dp),
+                        color = tokens.surfaceCard,
+                        border = BorderStroke(0.75.dp, tokens.rimBorder),
+                        tonalElevation = 0.dp
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(horizontal = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "输入或长按说话…",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Icon(
+                                imageVector = Icons.Rounded.Mic,
+                                contentDescription = null,
+                                tint = tokens.textMuted,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
+                    }
+                    cleanPinned.forEach { tool ->
+                        Surface(
+                            modifier = Modifier.size(34.dp),
+                            shape = RoundedCornerShape(9.5.dp),
+                            color = tokens.surfaceCard,
+                            border = BorderStroke(0.75.dp, tokens.accentBlue.copy(alpha = 0.45f)),
+                            tonalElevation = 0.dp
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                val iconRot = captureToolIconRotation(tool)
+                                Icon(
+                                    imageVector = captureToolIcon(tool),
+                                    contentDescription = tool.label,
+                                    tint = tokens.textPrimary,
+                                    modifier = Modifier
+                                        .size(17.dp)
+                                        .then(if (iconRot != 0f) Modifier.rotate(iconRot) else Modifier)
+                                )
+                            }
+                        }
+                    }
+                    if (showPlusInPreview) {
+                        Surface(
+                            modifier = Modifier.size(34.dp),
+                            shape = RoundedCornerShape(9.5.dp),
+                            color = tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.20f else 0.12f),
+                            border = BorderStroke(0.8.dp, tokens.accentBlue.copy(alpha = 0.6f)),
+                            tonalElevation = 0.dp
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Add,
+                                    contentDescription = "收纳键",
+                                    tint = tokens.accentBlue,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                        }
+                    }
+                    Surface(
+                        modifier = Modifier.size(34.dp),
+                        shape = RoundedCornerShape(9.5.dp),
+                        color = tokens.surfaceCard,
+                        border = BorderStroke(0.75.dp, tokens.rimBorder),
+                        tonalElevation = 0.dp
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            GeminiFourPointStarIcon(size = 18.dp, auroraPhaseOffset = -0.17f)
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. 一键模式快切：极简全收纳 vs 默认 3 项
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .bounceClick { onUpdatePinnedTools(emptyList()) },
+                shape = RoundedCornerShape(12.dp),
+                color = if (isAllFolded) {
+                    tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.20f else 0.12f)
+                } else tokens.surfaceSubtle,
+                border = BorderStroke(
+                    if (isAllFolded) 0.9.dp else 0.65.dp,
+                    if (isAllFolded) tokens.accentBlue else tokens.rimBorder
+                ),
+                tonalElevation = 0.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = "全部收纳进「+」",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (isAllFolded) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isAllFolded) tokens.accentBlue else tokens.textPrimary
+                    )
+                }
+            }
+            Surface(
+                modifier = Modifier
+                    .weight(1f)
+                    .bounceClick { onUpdatePinnedTools(CaptureBarTool.DEFAULT_PINNED) },
+                shape = RoundedCornerShape(12.dp),
+                color = if (isDefaultPreset) {
+                    tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.20f else 0.12f)
+                } else tokens.surfaceSubtle,
+                border = BorderStroke(
+                    if (isDefaultPreset) 0.9.dp else 0.65.dp,
+                    if (isDefaultPreset) tokens.accentBlue else tokens.rimBorder
+                ),
+                tonalElevation = 0.dp
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = "默认 3 项外显",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (isDefaultPreset) FontWeight.Bold else FontWeight.Medium,
+                        color = if (isDefaultPreset) tokens.accentBlue else tokens.textPrimary
+                    )
+                }
+            }
+        }
+
+        // 3. 逐项勾选外显（上限 3 项）与外显顺序调整
+        Column(verticalArrangement = Arrangement.spacedBy(7.dp)) {
+            val orderedRows = remember(cleanPinned) {
+                cleanPinned + CaptureBarTool.entries.filterNot { it in cleanPinned }
+            }
+            orderedRows.forEach { tool ->
+                val pinnedIdx = cleanPinned.indexOf(tool)
+                val isPinned = pinnedIdx >= 0
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .bounceClick {
+                            if (isPinned) {
+                                onUpdatePinnedTools(cleanPinned.filterNot { it == tool })
+                            } else if (cleanPinned.size >= 3) {
+                                Toast.makeText(context, "最多同时外显 3 枚按键，请先取消 1 项", Toast.LENGTH_SHORT).show()
+                            } else {
+                                onUpdatePinnedTools(cleanPinned + tool)
+                            }
+                        },
+                    shape = RoundedCornerShape(13.dp),
+                    color = if (isPinned) {
+                        tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.13f else 0.08f)
+                    } else tokens.surfaceSubtle.copy(alpha = 0.72f),
+                    border = BorderStroke(
+                        if (isPinned) 0.85.dp else 0.65.dp,
+                        if (isPinned) tokens.accentBlue.copy(alpha = 0.55f) else tokens.rimBorder
+                    ),
+                    tonalElevation = 0.dp
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(30.dp)
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(
+                                    if (isPinned) tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.22f else 0.14f)
+                                    else tokens.surfaceCard
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            val iconRot = captureToolIconRotation(tool)
+                            Icon(
+                                imageVector = captureToolIcon(tool),
+                                contentDescription = null,
+                                tint = if (isPinned) tokens.accentBlue else tokens.textSecondary,
+                                modifier = Modifier
+                                    .size(17.dp)
+                                    .then(if (iconRot != 0f) Modifier.rotate(iconRot) else Modifier)
+                            )
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(1.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = tool.label,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = tokens.textPrimary
+                                )
+                                Text(
+                                    text = if (isPinned) "外显 #${pinnedIdx + 1}" else "收纳于「+」",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (isPinned) tokens.accentBlue else tokens.textMuted
+                                )
+                            }
+                            Text(
+                                text = tool.description,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = tokens.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (isPinned && cleanPinned.size > 1) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(CircleShape)
+                                        .background(tokens.surfaceCard.copy(alpha = if (pinnedIdx > 0) 1f else 0.4f))
+                                        .bounceClick(enabled = pinnedIdx > 0) {
+                                            val next = cleanPinned.toMutableList()
+                                            val item = next.removeAt(pinnedIdx)
+                                            next.add(pinnedIdx - 1, item)
+                                            onUpdatePinnedTools(next)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronLeft,
+                                        contentDescription = "左移一位",
+                                        tint = if (pinnedIdx > 0) tokens.textPrimary else tokens.textMuted.copy(alpha = 0.4f),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(26.dp)
+                                        .clip(CircleShape)
+                                        .background(tokens.surfaceCard.copy(alpha = if (pinnedIdx < cleanPinned.lastIndex) 1f else 0.4f))
+                                        .bounceClick(enabled = pinnedIdx < cleanPinned.lastIndex) {
+                                            val next = cleanPinned.toMutableList()
+                                            val item = next.removeAt(pinnedIdx)
+                                            next.add(pinnedIdx + 1, item)
+                                            onUpdatePinnedTools(next)
+                                        },
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.ChevronRight,
+                                        contentDescription = "右移一位",
+                                        tint = if (pinnedIdx < cleanPinned.lastIndex) tokens.textPrimary else tokens.textMuted.copy(alpha = 0.4f),
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(22.dp)
+                                .clip(CircleShape)
+                                .background(if (isPinned) tokens.accentBlue else Color.Transparent)
+                                .border(
+                                    width = if (isPinned) 0.dp else 1.2.dp,
+                                    color = if (isPinned) Color.Transparent else tokens.rimBorderStrong,
+                                    shape = CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (isPinned) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = "已外显",
+                                    tint = Color.White,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

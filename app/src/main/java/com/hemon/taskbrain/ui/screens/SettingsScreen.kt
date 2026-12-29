@@ -114,11 +114,13 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.hemon.taskbrain.TaskBrainApp
 import com.hemon.taskbrain.ai.ApiPingResult
 import com.hemon.taskbrain.data.settings.AiProviderPreset
+import com.hemon.taskbrain.data.settings.CaptureBarTool
 import com.hemon.taskbrain.data.settings.CardQuickAction
 import com.hemon.taskbrain.data.settings.SettingsState
 import com.hemon.taskbrain.data.settings.TagCeramicPalette
 import com.hemon.taskbrain.data.settings.ThemeMode
 import com.hemon.taskbrain.data.settings.TodayLeftSwipeAction
+import com.hemon.taskbrain.ui.components.CaptureBarCustomizeContent
 import com.hemon.taskbrain.ui.components.ObsidianCard
 import com.hemon.taskbrain.ui.components.ObsidianGlassCircleButton
 import com.hemon.taskbrain.ui.components.ObsidianIconSquircle
@@ -156,6 +158,7 @@ fun SettingsScreen(
     onSetTodayLeftSwipeAction: (TodayLeftSwipeAction) -> Unit = {},
     onSetLeftSwipeWheelEnabled: (Boolean) -> Unit = {},
     onUpdateLeftSwipeWheelSlot: (Int, TodayLeftSwipeAction) -> Unit = { _, _ -> },
+    onUpdatePinnedCaptureTools: (List<CaptureBarTool>) -> Unit = {},
     onSaveAiProfile: (String, String, String, String, String, Boolean, String?) -> Unit = { _, _, _, _, _, _, _ -> },
     onSelectAiProfile: (String) -> Unit = {},
     onDeleteAiProfile: (String) -> Unit = {},
@@ -770,6 +773,27 @@ fun SettingsScreen(
                                 }
                             }
                         }
+                }
+                }
+
+                // ==================== 分组 2.5：底部输入栏按键自定义（支持选放外显 + 一键收纳进「+」） ====================
+                item(key = "settings_capture_bar_tools") {
+                val pinned = settings.pinnedCaptureTools
+                val barSummary = if (pinned.isEmpty()) {
+                    "极简全收纳 · 点击「+」弹出全部 4 项"
+                } else {
+                    "外显 ${pinned.size} 项 · ${pinned.joinToString(" / ") { it.label }}"
+                }
+                CollapsibleSettingsCard(
+                    icon = Icons.Default.Tune,
+                    tint = tokens.semanticIndigo,
+                    title = "底部输入栏按键",
+                    subtitle = barSummary
+                ) {
+                    CaptureBarCustomizeContent(
+                        pinnedTools = settings.pinnedCaptureTools,
+                        onUpdatePinnedTools = onUpdatePinnedCaptureTools
+                    )
                 }
                 }
 

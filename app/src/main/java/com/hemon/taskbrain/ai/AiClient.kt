@@ -33,7 +33,10 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import java.io.File
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.SocketTimeoutException
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicReference
 
@@ -52,11 +55,30 @@ class AiClient {
         coerceInputValues = true
     }
 
+    // 日常 AI 解析/拆解/救场客户端：强制 45s 全链路 callTimeout，防止中转站或弱网慢包无限转圈
     private val httpClient = OkHttpClient.Builder()
-        .connectTimeout(25, TimeUnit.SECONDS)
-        .readTimeout(120, TimeUnit.SECONDS)
-        .writeTimeout(60, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
+        .writeTimeout(30, TimeUnit.SECONDS)
+        .callTimeout(45, TimeUnit.SECONDS)
         .build()
+
+    // 一键 AI 重排客户端（共享连接池，允许长思维链，硬上限 110s）
+    private val reorderHttpClient = httpClient.newBuilder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(95, TimeUnit.SECONDS)
+        .callTimeout(110, TimeUnit.SECONDS)
+        .build()
+
+    // 轻量探测客户端（连通性测试 / 余额 / 模型列表，硬上限 18s）
+    private val quickHttpClient = httpClient.newBuilder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(15, TimeUnit.SECONDS)
+        .callTimeout(18, TimeUnit.SECONDS)
+        .build()
+
+    // 缓存已确认不支持 thinking 字段的 (endpoint|model)，避免重复 400/422 往返
+    private val thinkingUnsupportedKeys = ConcurrentHashMap.newKeySet<String>()
 
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val activeParseCall = AtomicReference<Call?>(null)
@@ -98,14 +120,27 @@ class AiClient {
                 documentTexts = documentTexts
             )
 
-            val rawContent = executeChatCompletion(
-                settings = settings,
-                systemPrompt = systemPrompt,
-                userText = userContextText,
-                imageDataUrls = imageDataUrls,
-                maxTokens = 2048,
-                trackAsParseCall = true
-            )
+            val rawContent = try {
+                executeChatCompletion(
+                    settings = settings,
+                    systemPrompt = systemPrompt,
+                    userText = userContextText,
+                    imageDataUrls = imageDataUrls,
+                    maxTokens = 2048,
+                    trackAsParseCall = true
+                )
+            } catch (_: LengthTruncatedException) {
+                // 若开启了默认思考模式（如 deepseek-flash 默认 high effort）导致思考超长截断，自动切非思考并扩至 3072 重试一次
+                executeChatCompletion(
+                    settings = settings,
+                    systemPrompt = systemPrompt,
+                    userText = userContextText,
+                    imageDataUrls = imageDataUrls,
+                    maxTokens = 3072,
+                    trackAsParseCall = true,
+                    thinkingMode = ThinkingMode.DISABLED
+                )
+            }
 
             val cleaned = stripWrappers(rawContent)
             val element = json.parseToJsonElement(cleaned)
@@ -277,7 +312,8 @@ class AiClient {
                     imageDataUrls = emptyList(),
                     maxTokens = primaryMaxTokens,
                     trackAsParseCall = false,
-                    thinkingMode = reorderThinkingMode
+                    thinkingMode = reorderThinkingMode,
+                    client = reorderHttpClient
                 )
             } catch (_: LengthTruncatedException) {
                 // 深度思考思维链超长或中转站忽略关思考参数导致 length 截断时，自动降级关思考并放大预算重试一次
@@ -290,7 +326,8 @@ class AiClient {
                         imageDataUrls = emptyList(),
                         maxTokens = fallbackMaxTokens,
                         trackAsParseCall = false,
-                        thinkingMode = ThinkingMode.DISABLED
+                        thinkingMode = ThinkingMode.DISABLED,
+                        client = reorderHttpClient
                     )
                 } catch (_: LengthTruncatedException) {
                     throw IllegalStateException("AI 思考或输出超出长度上限，可在设置→AI高级选项关闭「重排允许深度思考」后重试")
@@ -340,7 +377,8 @@ class AiClient {
                 userText = "Reply with OK only.",
                 imageDataUrls = emptyList(),
                 maxTokens = 16,
-                trackAsParseCall = false
+                trackAsParseCall = false,
+                client = quickHttpClient
             )
             val latency = System.currentTimeMillis() - start
             ApiPingResult(
@@ -384,7 +422,7 @@ class AiClient {
                 .addHeader("Authorization", "Bearer ${settings.apiKey.trim()}")
                 .get()
                 .build()
-            httpClient.newCall(req).execute().use { resp ->
+            quickHttpClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     return@runCatching ApiBalanceResult(
@@ -435,7 +473,7 @@ class AiClient {
             if (settings.apiKey.isNotBlank()) {
                 reqBuilder.addHeader("Authorization", "Bearer ${settings.apiKey.trim()}")
             }
-            httpClient.newCall(reqBuilder.build()).execute().use { resp ->
+            quickHttpClient.newCall(reqBuilder.build()).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
                     throw IOException("HTTP ${resp.code}: ${raw.take(180).ifBlank { "无法拉取模型列表" }}")
@@ -452,9 +490,10 @@ class AiClient {
     }
 
     /**
-     * 调用兼容 /audio/transcriptions 接口将本地 WAV 语音转文字：
-     * - 智谱 BigModel 自动使用官方 glm-asr-2512；OpenAI 兼容接口使用 whisper-1
-     * - 若当前主模型为 DeepSeek/豆包（无原生语音转写端点），自动尝试借用已保存的智谱或自定义方案 Key
+     * 调用原生 / 兼容语音识别接口将本地 16kHz 16-bit PCM WAV 转文字：
+     * - DeepSeek 官方直连 POST /v1/tools/asr（自动识别语种，仅传 file 字段）
+     * - 智谱 BigModel 自动使用官方 glm-asr-2512；Groq / SiliconFlow / OpenAI 兼容接口走 /audio/transcriptions
+     * - 若当前主模型无原生语音端点（如豆包），自动从已保存的多套 AI 配置中借用支持 ASR 的方案 Key
      */
     suspend fun transcribeAudio(
         settings: SettingsState,
@@ -463,9 +502,12 @@ class AiClient {
         runCatching {
             val (targetBaseUrl, targetApiKey, targetModel) = resolveTranscriptionConfig(settings)
             val endpoint = buildTranscriptionUrl(targetBaseUrl)
-            val multipart = MultipartBody.Builder()
+            val multipartBuilder = MultipartBody.Builder()
                 .setType(MultipartBody.FORM)
-                .addFormDataPart("model", targetModel)
+            if (targetModel.isNotBlank()) {
+                multipartBuilder.addFormDataPart("model", targetModel)
+            }
+            val multipart = multipartBuilder
                 .addFormDataPart(
                     "file",
                     audioFile.name,
@@ -482,8 +524,17 @@ class AiClient {
             httpClient.newCall(req).execute().use { resp ->
                 val raw = resp.body?.string().orEmpty()
                 if (!resp.isSuccessful) {
-                    val snippet = raw.take(180).ifBlank { "语音转写失败" }
-                    throw IOException("HTTP ${resp.code}: $snippet")
+                    val friendly = when (resp.code) {
+                        413 -> "语音文件超过 8 MiB 上限，请缩短录音时长"
+                        429 -> "语音识别请求过于频繁，请稍后重试"
+                        503 -> "语音识别服务繁忙，请稍后重试"
+                        504, 408 -> "语音识别超时，请重试"
+                        else -> {
+                            val snippet = raw.take(180).ifBlank { "语音转写失败" }
+                            "HTTP ${resp.code}: $snippet"
+                        }
+                    }
+                    throw IOException(friendly)
                 }
                 val root = runCatching { json.parseToJsonElement(raw) as? JsonObject }.getOrNull()
                 val text = (root?.get("text") as? JsonPrimitive)?.contentOrNull?.trim()
@@ -500,8 +551,10 @@ class AiClient {
     private fun resolveTranscriptionConfig(settings: SettingsState): Triple<String, String, String> {
         fun isDirectAsrCapable(providerId: String, baseUrl: String): Boolean {
             if (baseUrl.isBlank()) return false
-            val low = baseUrl.lowercase()
-            return providerId == "zhipu" ||
+            val low = baseUrl.lowercase(Locale.US)
+            return providerId == "deepseek" ||
+                low.contains("deepseek.com") ||
+                providerId == "zhipu" ||
                 low.contains("bigmodel.cn") ||
                 low.contains("openai.com") ||
                 low.contains("groq.com") ||
@@ -509,9 +562,11 @@ class AiClient {
                 providerId == "custom"
         }
 
-        fun pickModel(baseUrl: String): String {
-            val low = baseUrl.lowercase()
+        fun pickModel(providerId: String, baseUrl: String): String {
+            val low = baseUrl.lowercase(Locale.US)
             return when {
+                // DeepSeek /v1/tools/asr 不接收 model 参数，仅传 multipart file 字段
+                providerId == "deepseek" || low.contains("deepseek.com") -> ""
                 low.contains("bigmodel.cn") -> "glm-asr-2512"
                 low.contains("groq.com") -> "whisper-large-v3-turbo"
                 low.contains("siliconflow") -> "FunAudioLLM/SenseVoiceSmall"
@@ -520,23 +575,33 @@ class AiClient {
         }
 
         if (settings.apiKey.isNotBlank() && isDirectAsrCapable(settings.providerId, settings.baseUrl)) {
-            return Triple(settings.baseUrl, settings.apiKey, pickModel(settings.baseUrl))
+            return Triple(settings.baseUrl, settings.apiKey, pickModel(settings.providerId, settings.baseUrl))
         }
 
-        // 当前为 DeepSeek 等纯文本服务商时，自动从已保存的多套 AI 配置中借用智谱 / 兼容方案
+        // 当前主模型不支持原生语音识别时，自动从已保存的多套 AI 配置中借用 DeepSeek / 智谱 / 兼容方案
         val fallback = settings.savedAiProfiles.firstOrNull {
             it.apiKey.isNotBlank() && isDirectAsrCapable(it.providerId, it.baseUrl)
         }
         if (fallback != null) {
-            return Triple(fallback.baseUrl, fallback.apiKey, pickModel(fallback.baseUrl))
+            return Triple(fallback.baseUrl, fallback.apiKey, pickModel(fallback.providerId, fallback.baseUrl))
         }
 
-        throw IllegalStateException("当前服务商不支持语音转写，请在设置→AI模型配置中保存一套智谱或支持 Whisper 的配置方案")
+        throw IllegalStateException("当前服务商不支持语音转写，请在设置→AI模型配置中保存一套 DeepSeek、智谱或支持 Whisper 的配置方案")
     }
 
     private fun buildTranscriptionUrl(baseUrl: String): String {
         val trimmed = baseUrl.trim().trimEnd('/')
+        val low = trimmed.lowercase(Locale.US)
+        if (low.contains("deepseek.com")) {
+            if (low.endsWith("/tools/asr")) return trimmed
+            val root = trimmed
+                .removeSuffix("/chat/completions")
+                .removeSuffix("/v1")
+                .trimEnd('/')
+            return "$root/v1/tools/asr"
+        }
         return when {
+            trimmed.endsWith("/tools/asr") -> trimmed
             trimmed.endsWith("/audio/transcriptions") -> trimmed
             trimmed.endsWith("/chat/completions") -> trimmed.removeSuffix("/chat/completions") + "/audio/transcriptions"
             else -> "$trimmed/audio/transcriptions"
@@ -562,6 +627,27 @@ class AiClient {
         DISABLED
     }
 
+    private fun supportsThinkingParam(endpoint: String, model: String): Boolean {
+        val cacheKey = "$endpoint|$model"
+        if (cacheKey in thinkingUnsupportedKeys) return false
+        val lower = endpoint.lowercase(Locale.US)
+        // 以下主流 OpenAI 兼容端点不采用 DeepSeek/智谱/火山风格的 thinking:{type} 扩展字段，避免盲发触发 400/422 甚至网关卡死
+        // 注意：DeepSeek V4.1 (deepseek-flash / deepseek-v4-pro) 默认开启思考模式，必须保留 thinking:{type:"disabled"/"enabled"}
+        val knownUnsupportedHosts = listOf(
+            "hunyuan.cloud.tencent.com",
+            "lkeap.cloud.tencent.com",
+            "dashscope.aliyuncs.com",
+            "api.moonshot.cn",
+            "api.minimax.chat",
+            "generativelanguage.googleapis.com",
+            "api.openai.com",
+            "api.groq.com",
+            "openrouter.ai",
+            "api.siliconflow.cn"
+        )
+        return knownUnsupportedHosts.none { lower.contains(it) }
+    }
+
     private suspend fun executeChatCompletion(
         settings: SettingsState,
         systemPrompt: String,
@@ -569,34 +655,54 @@ class AiClient {
         imageDataUrls: List<String>,
         maxTokens: Int,
         trackAsParseCall: Boolean,
-        thinkingMode: ThinkingMode = if (settings.disableThinking) ThinkingMode.DISABLED else ThinkingMode.DEFAULT
+        thinkingMode: ThinkingMode = if (settings.disableThinking) ThinkingMode.DISABLED else ThinkingMode.DEFAULT,
+        client: OkHttpClient = httpClient
     ): String {
         val endpoint = buildEndpointUrl(settings.baseUrl)
+        val modelTrimmed = settings.model.trim()
+        val effectiveThinkingMode = if (
+            thinkingMode != ThinkingMode.DEFAULT && !supportsThinkingParam(endpoint, modelTrimmed)
+        ) {
+            ThinkingMode.DEFAULT
+        } else {
+            thinkingMode
+        }
+        val reasoningEffort = if (
+            effectiveThinkingMode == ThinkingMode.ENABLED &&
+            endpoint.contains("deepseek.com", ignoreCase = true)
+        ) {
+            "low"
+        } else {
+            null
+        }
         val firstBody = buildRequestBody(
-            model = settings.model.trim(),
+            model = modelTrimmed,
             systemPrompt = systemPrompt,
             userText = userText,
             imageDataUrls = imageDataUrls,
-            thinkingMode = thinkingMode,
-            maxTokens = maxTokens
+            thinkingMode = effectiveThinkingMode,
+            maxTokens = maxTokens,
+            reasoningEffort = reasoningEffort
         )
 
-        val firstResponse = postJson(endpoint, settings.apiKey.trim(), firstBody, trackAsParseCall)
-        if (firstResponse.code == 400 && thinkingMode != ThinkingMode.DEFAULT) {
-            val fallbackTokens = if (thinkingMode == ThinkingMode.DISABLED) {
-                maxOf(maxTokens, 6144)
+        val firstResponse = postJson(endpoint, settings.apiKey.trim(), firstBody, trackAsParseCall, client)
+        if ((firstResponse.code == 400 || firstResponse.code == 422) && effectiveThinkingMode != ThinkingMode.DEFAULT) {
+            thinkingUnsupportedKeys.add("$endpoint|$modelTrimmed")
+            val fallbackTokens = if (effectiveThinkingMode == ThinkingMode.DISABLED) {
+                maxOf(maxTokens, 3072)
             } else {
                 maxTokens
             }
             val fallbackBody = buildRequestBody(
-                model = settings.model.trim(),
+                model = modelTrimmed,
                 systemPrompt = systemPrompt,
                 userText = userText,
                 imageDataUrls = imageDataUrls,
                 thinkingMode = ThinkingMode.DEFAULT,
-                maxTokens = fallbackTokens
+                maxTokens = fallbackTokens,
+                reasoningEffort = null
             )
-            val retryResponse = postJson(endpoint, settings.apiKey.trim(), fallbackBody, trackAsParseCall)
+            val retryResponse = postJson(endpoint, settings.apiKey.trim(), fallbackBody, trackAsParseCall, client)
             return parseAssistantContent(retryResponse)
         }
         return parseAssistantContent(firstResponse)
@@ -608,7 +714,8 @@ class AiClient {
         userText: String,
         imageDataUrls: List<String>,
         thinkingMode: ThinkingMode,
-        maxTokens: Int
+        maxTokens: Int,
+        reasoningEffort: String? = null
     ): String {
         val payload = buildJsonObject {
             put("model", model)
@@ -618,6 +725,9 @@ class AiClient {
                 ThinkingMode.DISABLED -> put("thinking", buildJsonObject { put("type", "disabled") })
                 ThinkingMode.ENABLED -> put("thinking", buildJsonObject { put("type", "enabled") })
                 ThinkingMode.DEFAULT -> Unit
+            }
+            if (!reasoningEffort.isNullOrBlank()) {
+                put("reasoning_effort", reasoningEffort)
             }
             put("messages", buildJsonArray {
                 add(buildJsonObject {
@@ -654,7 +764,8 @@ class AiClient {
         url: String,
         apiKey: String,
         jsonBody: String,
-        trackAsParseCall: Boolean
+        trackAsParseCall: Boolean,
+        client: OkHttpClient = httpClient
     ): HttpReply {
         val request = Request.Builder()
             .url(url)
@@ -663,7 +774,7 @@ class AiClient {
             .post(jsonBody.toRequestBody(jsonMediaType))
             .build()
 
-        val call = httpClient.newCall(request)
+        val call = client.newCall(request)
         if (trackAsParseCall) {
             activeParseCall.getAndSet(call)?.cancel()
         }
@@ -680,7 +791,12 @@ class AiClient {
                         activeParseCall.compareAndSet(call, null)
                     }
                     if (cont.isActive) {
-                        cont.resumeWithException(e)
+                        val mapped = if (!call.isCanceled() && (e is SocketTimeoutException || e is InterruptedIOException)) {
+                            IOException("AI 响应超时，请检查网络或切换更快的模型", e)
+                        } else {
+                            e
+                        }
+                        cont.resumeWithException(mapped)
                     }
                 }
 
@@ -692,9 +808,14 @@ class AiClient {
                         if (cont.isActive) {
                             cont.resume(reply)
                         }
-                    } catch (e: Exception) {
+                    } catch (e: Throwable) {
                         if (cont.isActive) {
-                            cont.resumeWithException(e)
+                            val mapped = if (!call.isCanceled() && (e is SocketTimeoutException || e is InterruptedIOException)) {
+                                IOException("AI 读取响应超时，请稍后重试", e)
+                            } else {
+                                e
+                            }
+                            cont.resumeWithException(mapped)
                         }
                     } finally {
                         if (trackAsParseCall) {
