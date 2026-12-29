@@ -1260,7 +1260,8 @@ internal fun VendorEmblemBadge(
         tokens.isDark && providerId in setOf(
             AiProviderPreset.QWEN.id,
             AiProviderPreset.ZHIPU.id,
-            AiProviderPreset.SILICONFLOW.id
+            AiProviderPreset.SILICONFLOW.id,
+            AiProviderPreset.MODELSCOPE.id
         )
     }
 
@@ -1335,6 +1336,7 @@ internal fun vendorOfficialLogoRes(providerId: String, isDark: Boolean): Int? = 
     AiProviderPreset.TENCENT_LKEAP.id -> R.drawable.ic_provider_tencent_lkeap
     AiProviderPreset.NVIDIA.id -> R.drawable.ic_provider_nvidia
     AiProviderPreset.SILICONFLOW.id -> R.drawable.ic_provider_siliconflow
+    AiProviderPreset.MODELSCOPE.id -> R.drawable.ic_provider_modelscope
     AiProviderPreset.MOONSHOT.id -> if (isDark) R.drawable.ic_provider_moonshot_dark else R.drawable.ic_provider_moonshot_light
     AiProviderPreset.MINIMAX.id -> R.drawable.ic_provider_minimax
     AiProviderPreset.GEMINI.id -> R.drawable.ic_provider_gemini
@@ -1358,6 +1360,7 @@ private fun vendorOrbTint(providerId: String): Color = when (providerId) {
     AiProviderPreset.OPENROUTER.id -> Color(0xFFA78BFA)
     AiProviderPreset.GROQ.id -> Color(0xFFFB923C)
     AiProviderPreset.SILICONFLOW.id -> Color(0xFF8B5CF6)
+    AiProviderPreset.MODELSCOPE.id -> Color(0xFF7C6CF6)
     else -> Color(0xFF94A3B8)
 }
 
@@ -1401,6 +1404,8 @@ private fun AiProfileEditorSheetContent(
     val suggestedNewPreset = remember(settings.providerId, settings.savedAiProfiles) {
         val usedIds = settings.savedAiProfiles.map { it.providerId }.toSet()
         listOf(
+            AiProviderPreset.MODELSCOPE,
+            AiProviderPreset.SILICONFLOW,
             AiProviderPreset.ZHIPU,
             AiProviderPreset.NVIDIA,
             AiProviderPreset.DEEPSEEK,

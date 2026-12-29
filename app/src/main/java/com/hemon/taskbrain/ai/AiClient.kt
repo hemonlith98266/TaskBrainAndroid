@@ -402,7 +402,7 @@ class AiClient {
                 systemPrompt = "You are a connectivity probe.",
                 userText = "Reply with OK only.",
                 imageDataUrls = emptyList(),
-                maxTokens = 16,
+                maxTokens = 64,
                 trackAsParseCall = false,
                 client = quickHttpClient,
                 allowFailover = false
@@ -507,7 +507,11 @@ class AiClient {
     private fun fetchRawModelsSync(baseUrl: String, apiKey: String): List<String> {
         if (baseUrl.isBlank()) throw IllegalArgumentException("请先填写 Base URL")
         val base = baseUrl.trim().trimEnd('/').removeSuffix("/chat/completions")
-        val modelsUrl = "$base/models"
+        val modelsUrl = if (base.contains("api.siliconflow.cn", ignoreCase = true)) {
+            "$base/models?type=text&sub_type=chat"
+        } else {
+            "$base/models"
+        }
         val reqBuilder = Request.Builder().url(modelsUrl).get()
         if (apiKey.isNotBlank()) {
             reqBuilder.addHeader("Authorization", "Bearer ${apiKey.trim()}")
@@ -596,7 +600,9 @@ class AiClient {
             "moderation", "realtime", "starcoder", "codellama",
             "decider", "router", "reward", "judge", "ocr", "parse",
             "cosmos", "paligemma", "deplot", "kosmos", "retriever",
-            "bge-", "e5-", "safety", "shield", "nemoguard"
+            "bge-", "e5-", "safety", "shield", "nemoguard",
+            "image-edit", "z-image", "moss-image", "lora/", "captioner",
+            "antangelmed", "gui-owl", "autoglm-phone", "xiyansql", "-mt-", "-0.3b"
         )
         val chatOnly = models.filter { id ->
             val low = id.lowercase(Locale.US)
@@ -604,36 +610,51 @@ class AiClient {
         }
         val pool = if (chatOnly.isNotEmpty()) chatOnly else models
         val preferredOrder = listOf(
-            "deepseek-flash", "deepseek-v4", "deepseek-v3", "deepseek-chat", "deepseek",
-            "glm-4.7-flash", "glm-4.6v-flashx", "glm-4.7", "glm-5", "glm-4.6", "glm-4.5",
-            "qwen4-35b", "qwen4", "qwen3", "qwen-flash", "qwen-turbo", "qwen-plus", "qwen",
-            "doubao-seed", "hunyuan-turbo", "hunyuan-lite",
+            "qwen4-35b", "qwen3.8-flash", "qwen3.8-27b",
+            "deepseek-flash", "deepseek-v3.2", "deepseek-v4.1-flash", "deepseek-v4", "deepseek-v3", "deepseek-chat", "deepseek",
+            "glm-4.7-flash", "glm-4.6v-flashx", "glm-4.5-air", "glm-5.3-flash", "glm-4.7", "glm-5", "glm-4.6", "glm-4.5",
+            "qwen3.6-35b", "qwen4", "qwen3", "qwen-flash", "qwen-turbo", "qwen-plus", "qwen",
+            "ling-3.0-flash", "hy4.1-flash", "doubao-seed", "hunyuan-turbo", "hunyuan-lite",
             "kimi", "moonshot", "minimax",
             "gemini-2.5-flash", "gemini-2.5", "gpt-4o-mini", "gpt-4.1-mini", "gpt-4o", "claude-sonnet",
             "gemma-3", "llama-3.3", "nemotron-3.5-lightning"
         )
-        val specializedDeprioritize = listOf("poolside", "laguna", "coder", "codestral", "devstral")
+        val specializedDeprioritize = listOf("poolside", "laguna", "coder", "codestral", "devstral", "-code")
         return pool.sortedWith(
             compareBy<String> { id ->
                 val low = id.lowercase(Locale.US)
+                val proPenalty = if (low.startsWith("pro/")) 500 else 0
+                val autoPenalty = if (low.endsWith(":auto")) 120 else 0
                 when {
-                    specializedDeprioritize.any { low.contains(it) } -> 2000
+                    specializedDeprioritize.any { low.contains(it) } -> 2000 + proPenalty
                     else -> {
                         val rank = preferredOrder.indexOfFirst { low.contains(it) }
-                        if (rank >= 0) rank else 999
+                        (if (rank >= 0) rank else 999) + proPenalty + autoPenalty
                     }
                 }
             }.thenBy { it.lowercase(Locale.US) }
         )
     }
 
-    /** 404 模型下线自愈：在线拉取该端点最新 /models，优先匹配同家族前缀，其次选最推荐的在线对话模型 */
+    /** 404/无节点模型下线自愈：在线拉取该端点最新 /models，优先匹配同家族前缀，其次选最推荐的在线对话模型 */
     private fun findBestReplacementModel(baseUrl: String, apiKey: String, oldModel: String): String? {
         val liveModels = runCatching { filterAndRankChatModels(fetchRawModelsSync(baseUrl, apiKey)) }
             .getOrNull()
             ?.filterNot { it.equals(oldModel.trim(), ignoreCase = true) }
             .orEmpty()
         if (liveModels.isEmpty()) return null
+        if (baseUrl.contains("modelscope.cn", ignoreCase = true)) {
+            val verifiedDirect = listOf(
+                "Qwen/Qwen4-35B-A3B",
+                "Qwen/Qwen3.8-Flash-Next",
+                "Qwen/Qwen3.8-27B",
+                "inclusionAI/Ling-3.0-flash:auto"
+            )
+            verifiedDirect.firstOrNull { candidate ->
+                !candidate.equals(oldModel.trim(), ignoreCase = true) &&
+                    liveModels.any { it.equals(candidate, ignoreCase = true) }
+            }?.let { return it }
+        }
         val oldLow = oldModel.trim().lowercase(Locale.US)
         val vendorPrefix = oldLow.substringBefore("/", missingDelimiterValue = "")
         if (vendorPrefix.isNotEmpty()) {
@@ -864,9 +885,11 @@ class AiClient {
     private fun isModelDeprecatedError(code: Int, rawBody: String): Boolean {
         if (code == 404) return true
         val low = rawBody.lowercase(Locale.US)
-        return code == 400 && (
+        return (code == 400 || code == 401) && (
             low.contains("model_not_found") ||
                 low.contains("model not found") ||
+                low.contains("invalid_model") ||
+                low.contains("has no provider supported") ||
                 low.contains("does not exist") ||
                 low.contains("deprecated") ||
                 low.contains("unknown model") ||
@@ -899,10 +922,20 @@ class AiClient {
     }
 
     private fun isFailoverEligible(code: Int, rawBody: String, hasImages: Boolean): Boolean {
-        if (code in setOf(402, 404, 408, 429, 500, 502, 503, 504)) return true
+        if (code in setOf(402, 404, 408, 409, 429, 500, 502, 503, 504)) return true
         if (isContentFilteredError(code, rawBody)) return true
         val low = rawBody.lowercase(Locale.US)
-        if (low.contains("insufficient") || low.contains("balance") || low.contains("quota") || low.contains("余额不足") || low.contains("1305")) {
+        if (
+            low.contains("insufficient") ||
+            low.contains("balance") ||
+            low.contains("quota") ||
+            low.contains("余额不足") ||
+            low.contains("30001") ||
+            low.contains("1305") ||
+            low.contains("has no provider supported") ||
+            low.contains("provider_api_key_not_configured") ||
+            low.contains("magicubes")
+        ) {
             return true
         }
         if (hasImages && code == 400 && (low.contains("image") || low.contains("vision") || low.contains("multimodal") || low.contains("图片"))) {
@@ -915,17 +948,21 @@ class AiClient {
     private fun formatFriendlyAiError(code: Int, rawBody: String, providerId: String, apiKey: String): String {
         val low = rawBody.lowercase(Locale.US)
         return when {
-            code == 401 -> {
+            code == 401 && !low.contains("invalid_model") -> {
                 if ((providerId == "zhipu" || low.contains("令牌")) && !apiKey.contains('.')) {
                     "智谱 API Key 不完整（缺少中间小数点后的密钥部分），请点控制台复制图标重填"
                 } else {
                     "API Key 无效或已过期，请检查是否复制完整"
                 }
             }
-            code == 402 || low.contains("insufficient") || low.contains("余额不足") || low.contains("arrearage") ->
-                "当前 API 账户余额不足，请充值或添加免费备用方案"
+            code == 402 || low.contains("insufficient") || low.contains("余额不足") || low.contains("arrearage") || low.contains("30001") ->
+                "当前 API 账户余额不足或该 Key 限额已用尽，请充值/调整限额或添加免费备用方案"
+            code == 409 || low.contains("provider_api_key_not_configured") || low.contains("magicubes") ->
+                "魔搭社区魔力币不足或该模型未开放免费路由，请换选 Qwen/Qwen4-35B-A3B 等千问直连模型"
+            low.contains("has no provider supported") ->
+                "该模型在平台暂无可用推理节点，请到「AI 模型中心」改选 Qwen/Qwen4-35B-A3B 等推荐模型"
             isModelDeprecatedError(code, rawBody) ->
-                "当前模型已下线或名称有误，请到「AI 模型配置」点「拉取」改选最新模型"
+                "当前模型已下线或无访问权限，请到「AI 模型中心」点「拉取」改选最新模型"
             isContentFilteredError(code, rawBody) ->
                 "触发了服务商内容安全审核（部分平台已默认开启内容风控），可换个表述、检查截图文字，或在「AI 模型配置」添加备用方案自动兜底"
             code == 429 || low.contains("1305") || low.contains("rate limit") ->

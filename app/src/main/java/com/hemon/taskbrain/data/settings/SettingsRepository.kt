@@ -226,9 +226,30 @@ enum class AiProviderPreset(
         id = "siliconflow",
         displayName = "硅基流动 SiliconFlow",
         baseUrl = "https://api.siliconflow.cn/v1",
-        defaultModel = "deepseek-ai/DeepSeek-V3",
-        suggestedModels = listOf("deepseek-ai/DeepSeek-V3", "deepseek-ai/DeepSeek-R1", "Qwen/Qwen2.5-72B-Instruct"),
-        tagline = "国内多模型聚合 · 支持 SenseVoice 语音"
+        defaultModel = "deepseek-ai/DeepSeek-V3.2",
+        suggestedModels = listOf(
+            "deepseek-ai/DeepSeek-V3.2",
+            "deepseek-ai/DeepSeek-V4.1-Flash",
+            "zai-org/GLM-4.5-Air",
+            "Qwen/Qwen3.6-35B-A3B",
+            "zai-org/GLM-5.3-Flash",
+            "Qwen/Qwen3-VL-8B-Instruct"
+        ),
+        tagline = "国内多模型聚合 · 支持 SenseVoice 语音（需账户有余额）"
+    ),
+    MODELSCOPE(
+        id = "modelscope",
+        displayName = "魔搭社区 ModelScope",
+        baseUrl = "https://api-inference.modelscope.cn/v1",
+        defaultModel = "Qwen/Qwen4-35B-A3B",
+        suggestedModels = listOf(
+            "Qwen/Qwen4-35B-A3B",
+            "Qwen/Qwen3.8-Flash-Next",
+            "Qwen/Qwen3.8-27B",
+            "inclusionAI/Ling-3.0-flash:auto",
+            "ZhipuAI/GLM-5.3-Flash:auto"
+        ),
+        tagline = "阿里魔搭社区推理 · 千问 4 / 3.8 直连实测稳快"
     ),
     MOONSHOT(
         id = "moonshot",
@@ -304,6 +325,8 @@ enum class AiProviderPreset(
             if (k.length < 12) return null
             return when {
                 k.startsWith("nvapi-") -> NVIDIA
+                k.startsWith("ms-") -> MODELSCOPE
+                k.startsWith("pk-") -> SILICONFLOW
                 k.startsWith("gsk_") -> GROQ
                 k.startsWith("sk-or-v1-") -> OPENROUTER
                 k.startsWith("AIza") -> GEMINI
@@ -337,27 +360,51 @@ private val MODEL_PARAM_SIZE_REGEX = Regex("""(?<!\d)(\d{1,3})b\b""")
 fun describeAiModel(modelId: String, providerId: String = ""): AiModelInsight {
     val low = modelId.trim().lowercase(Locale.US)
     val isNvidia = providerId == AiProviderPreset.NVIDIA.id
+    val isModelScope = providerId == AiProviderPreset.MODELSCOPE.id
+    val isSiliconFlow = providerId == AiProviderPreset.SILICONFLOW.id
+    val isProOnly = isSiliconFlow && low.startsWith("pro/")
     val isVision = low.contains("-vl") || low.contains("vision") || low.contains("4.6v") ||
         low.contains("4.5v") || low.contains("glm-4v") || low.contains("gemini") ||
         low.contains("gpt-4o") || low.contains("gpt-4.1")
 
     return when {
         low.contains("decider") || low.contains("router") || low.contains("judge") ||
-            low.contains("reward") || low.contains("guard") || low.contains("shield") || low.contains("safety") ->
-            AiModelInsight("辅助专用", "路由/判分/风控专用模型，不是日常对话模型，不建议选", AiModelTier.SPECIALIZED)
+            low.contains("reward") || low.contains("guard") || low.contains("shield") || low.contains("safety") ||
+            low.contains("image-edit") || low.contains("captioner") || low.contains("ocr") ||
+            low.contains("gui-owl") || low.contains("autoglm-phone") || low.contains("antangelmed") ->
+            AiModelInsight("辅助专用", "路由/视觉工具/风控专用模型，不是日常对话模型，不建议选", AiModelTier.SPECIALIZED)
 
         low.contains("poolside") || low.contains("laguna") || low.contains("coder") ||
-            low.contains("codestral") || low.contains("devstral") || low.contains("starcoder") ->
+            low.contains("codestral") || low.contains("devstral") || low.contains("starcoder") ||
+            low.contains("xiyansql") || low.contains("-code") ->
             AiModelInsight("代码专用", "面向编程写代码的模型，不建议用来拆解日常待办", AiModelTier.SPECIALIZED)
 
-        low.contains("deepseek-flash") || low.contains("deepseek-chat") ->
-            AiModelInsight("主力推荐", "DeepSeek 极速主力，中文待办拆解准、响应快、性价比极高", AiModelTier.RECOMMENDED)
+        low.contains("deepseek-v3.2") ->
+            AiModelInsight(
+                badge = if (isProOnly) "Pro · 需现金" else "推荐 · 极速",
+                summary = if (isProOnly) "DeepSeek V3.2 付费专享档（仅扣充值余额），直出 JSON 极稳"
+                else "DeepSeek V3.2 主力档，直出中文待办无多余思考耗时、响应稳快",
+                tier = if (isProOnly) AiModelTier.STANDARD else AiModelTier.RECOMMENDED
+            )
+
+        low.contains("deepseek-v4.1-flash") || low.contains("deepseek-v4-flash") || low.contains("deepseek-flash") || low.contains("deepseek-chat") ->
+            AiModelInsight(
+                badge = if (isModelScope) "魔搭慎选" else "主力推荐",
+                summary = if (isModelScope) "魔搭节点常需魔力币或第三方 Key 才可调用，容易报 400/409，建议改选千问直连"
+                else "DeepSeek 极速主力，中文待办拆解准、响应快、性价比极高",
+                tier = if (isModelScope) AiModelTier.SPECIALIZED else AiModelTier.RECOMMENDED
+            )
 
         low.contains("deepseek-v4-pro") || low.contains("deepseek-reasoner") || low.contains("deepseek-r1") || low.endsWith("/r1") ->
             AiModelInsight("深度推理", "逻辑推理极强，适合复杂任务重排；日常单条记事略慢", AiModelTier.STANDARD)
 
         low.contains("deepseek") ->
-            AiModelInsight("推荐", "DeepSeek 通用对话模型，中文理解与待办拆解稳", AiModelTier.RECOMMENDED)
+            AiModelInsight(
+                badge = if (isProOnly) "Pro · 需现金" else "推荐",
+                summary = if (isProOnly) "DeepSeek Pro 付费通道（需充值余额），中文理解与待办拆解稳"
+                else "DeepSeek 通用对话模型，中文理解与待办拆解稳",
+                tier = if (isProOnly) AiModelTier.STANDARD else AiModelTier.RECOMMENDED
+            )
 
         low.contains("glm-4.6v") || low.contains("glm-4.5v") || low.contains("glm-4v") ->
             AiModelInsight("推荐 · 识图", "智谱视觉快模型，秒级响应 + 支持聊天/账单截图识图", AiModelTier.RECOMMENDED, supportsVision = true)
@@ -366,30 +413,75 @@ fun describeAiModel(modelId: String, providerId: String = ""): AiModelInsight {
             AiModelInsight("推荐 · 极速", "智谱低价独享通道，比免费版并发更稳更快", AiModelTier.RECOMMENDED)
 
         low.contains("glm-4.7-flash") || low.contains("glm-4-flash") ->
-            AiModelInsight("推荐 · 免费", "智谱免费高速文字模型，日常待办拆解零成本够用", AiModelTier.RECOMMENDED)
+            AiModelInsight(
+                badge = if (isModelScope) "易限流" else "推荐 · 免费",
+                summary = if (isModelScope) "智谱免费档在魔搭高峰期极易触发 429 拥堵，建议优先选千问直连"
+                else "智谱免费高速文字模型，日常待办拆解零成本够用",
+                tier = if (isModelScope) AiModelTier.STANDARD else AiModelTier.RECOMMENDED
+            )
+
+        low.contains("glm-4.5-air") ->
+            AiModelInsight("推荐 · 轻量", "智谱轻量快模型，实测响应极快（约 2 秒），日常待办性价比高", AiModelTier.RECOMMENDED)
+
+        low.contains("glm-5.3-flash") ->
+            AiModelInsight(
+                badge = if (isModelScope) "备选 · 慢些" else "推荐 · 新版",
+                summary = if (isModelScope) "魔搭可调用的智谱新版快模型，但自带思考链耗时约 4 秒，次于千问 4"
+                else "智谱新版轻量主力，中文理解扎实、适合日常拆解待办",
+                tier = if (isModelScope) AiModelTier.STANDARD else AiModelTier.RECOMMENDED
+            )
 
         low.contains("glm") ->
             AiModelInsight(
-                badge = if (isNvidia) "备选" else "推荐",
+                badge = if (isNvidia || isModelScope) "备选" else "推荐",
                 summary = if (isNvidia) "智谱新版中文大模型，理解扎实，但 NVIDIA 海外节点偶发偏慢"
                 else "智谱通用大模型，中文理解与结构化提取表现扎实",
-                tier = if (isNvidia) AiModelTier.STANDARD else AiModelTier.RECOMMENDED,
+                tier = if (isNvidia || isModelScope) AiModelTier.STANDARD else AiModelTier.RECOMMENDED,
                 supportsVision = isVision
             )
 
         low.contains("qwen") && isVision ->
             AiModelInsight("推荐 · 识图", "通义千问视觉模型，擅长识别聊天记录、日程与票据截图", AiModelTier.RECOMMENDED, supportsVision = true)
 
-        low.contains("qwen4") || low.contains("qwen3") || low.contains("qwen-flash") || low.contains("qwen-turbo") || low.contains("qwen-plus") ->
+        low.contains("qwen4-35b") || low.contains("qwen3.8-flash") || low.contains("qwen3.8-27b") ->
             AiModelInsight(
-                badge = "推荐 · 快稳",
-                summary = if (isNvidia) "通义千问轻快主力（实测 NVIDIA 稳定可用），中文待办与时间推算准确"
-                else "通义千问轻快主力，阿里云机房稳、中文待办拆解好用",
+                badge = "主力推荐",
+                summary = when {
+                    isModelScope -> "魔搭实测直连秒回（1.4–2.3秒）且支持关思考，中文待办极稳"
+                    isNvidia -> "通义千问轻快主力（实测 NVIDIA 稳定可用），中文待办与时间推算准确"
+                    else -> "通义千问新版轻快主力，中文待办拆解与时间解析极稳"
+                },
                 tier = AiModelTier.RECOMMENDED
+            )
+
+        low.contains("qwen4") || low.contains("qwen3.6") || low.contains("qwen3") || low.contains("qwen-flash") || low.contains("qwen-turbo") || low.contains("qwen-plus") ->
+            AiModelInsight(
+                badge = if (isProOnly) "Pro · 需现金" else "推荐 · 快稳",
+                summary = when {
+                    isNvidia -> "通义千问轻快主力（实测 NVIDIA 稳定可用），中文待办与时间推算准确"
+                    isModelScope && low.contains("qwen3.5") -> "魔搭该旧版节点常无推理提供商（易报 400），请改选 Qwen4-35B-A3B"
+                    else -> "通义千问轻快主力，中文待办拆解与时间推算稳定好用"
+                },
+                tier = if ((isModelScope && low.contains("qwen3.5")) || isProOnly) AiModelTier.STANDARD else AiModelTier.RECOMMENDED
             )
 
         low.contains("qwen") ->
             AiModelInsight("推荐", "通义千问中文大模型，日常拆解任务与时间解析稳定", AiModelTier.RECOMMENDED)
+
+        low.contains("ling-3.0-flash") || low.contains("ling-flash") || low.contains("ling-2.6") ->
+            AiModelInsight("推荐 · 快稳", "蚂蚁百灵轻量快模型，魔搭实测约 2 秒直出中文待办，适合做备用", AiModelTier.RECOMMENDED)
+
+        low.contains("hy4.1") ->
+            AiModelInsight("推荐 · 轻量", "腾讯混元 4.1 轻量快模型，中文日常对话与任务拆解响应快", AiModelTier.RECOMMENDED)
+
+        low.contains("longcat") ->
+            AiModelInsight("备选", "美团龙猫国产通用大模型，中文口语理解不错，可作次级备选", AiModelTier.STANDARD)
+
+        low.contains("mimo") ->
+            AiModelInsight("备选", "小米 MiMo 轻量推理模型，魔搭路由可能受魔力币限制", AiModelTier.STANDARD)
+
+        low.contains("ernie") ->
+            AiModelInsight("备选", "百度文心开源模型，部分社区节点权限受限，建议先测连接", AiModelTier.STANDARD)
 
         low.contains("doubao") ->
             AiModelInsight(
