@@ -618,6 +618,7 @@ class MainActivity : ComponentActivity() {
         val isProbingModels by viewModel.isProbingModels.collectAsState()
         val modelProbeMessage by viewModel.modelProbeMessage.collectAsState()
         val draftFetchedModels by viewModel.draftFetchedModels.collectAsState()
+        val isEnrichingModelInsights by viewModel.isEnrichingModelInsights.collectAsState()
 
         SettingsScreen(
             settings = settings,
@@ -667,14 +668,23 @@ class MainActivity : ComponentActivity() {
             isProbingModels = isProbingModels,
             modelProbeMessage = modelProbeMessage,
             draftFetchedModels = draftFetchedModels,
+            isEnrichingModelInsights = isEnrichingModelInsights,
             onCheckApiBalance = { viewModel.checkApiBalance(manual = true) },
             onUpdateLowBalanceAlertEnabled = viewModel::updateLowBalanceAlertEnabled,
             onUpdateLowBalanceThreshold = viewModel::updateLowBalanceThreshold,
-            onProbeOfficialModels = { baseUrl, apiKey ->
+            onProbeOfficialModels = { providerId, baseUrl, apiKey ->
                 viewModel.probeOfficialModels(
                     manual = true,
                     draftBaseUrl = baseUrl,
-                    draftApiKey = apiKey
+                    draftApiKey = apiKey,
+                    draftProviderId = providerId
+                )
+            },
+            onEnrichModelsWithMainApi = { providerId, models ->
+                viewModel.enrichFetchedModelsWithMainApi(
+                    modelIds = models,
+                    targetProviderId = providerId,
+                    forceRefresh = true
                 )
             },
             onClearDraftFetchedModels = viewModel::clearDraftFetchedModels,

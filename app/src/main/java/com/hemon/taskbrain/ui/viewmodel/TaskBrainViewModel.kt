@@ -20,12 +20,14 @@ import com.hemon.taskbrain.data.local.TaskStatus
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
 import com.hemon.taskbrain.data.repository.DoneResult
 import com.hemon.taskbrain.data.repository.TaskRepository
+import com.hemon.taskbrain.data.settings.AiProviderPreset
 import com.hemon.taskbrain.data.settings.CaptureBarTool
 import com.hemon.taskbrain.data.settings.CardQuickAction
 import com.hemon.taskbrain.data.settings.SettingsState
 import com.hemon.taskbrain.data.settings.TagCeramicPalette
 import com.hemon.taskbrain.data.settings.ThemeMode
 import com.hemon.taskbrain.data.settings.TodayLeftSwipeAction
+import com.hemon.taskbrain.data.settings.describeAiModel
 import com.hemon.taskbrain.util.AppUpdateInfo
 import com.hemon.taskbrain.util.AppUpdateManager
 import com.hemon.taskbrain.util.AttachedDocument
@@ -325,6 +327,9 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
 
     private val _draftFetchedModels = MutableStateFlow<List<String>>(emptyList())
     val draftFetchedModels: StateFlow<List<String>> = _draftFetchedModels.asStateFlow()
+
+    private val _isEnrichingModelInsights = MutableStateFlow(false)
+    val isEnrichingModelInsights: StateFlow<Boolean> = _isEnrichingModelInsights.asStateFlow()
 
     private val _showLowBalanceDialog = MutableStateFlow(false)
     val showLowBalanceDialog: StateFlow<Boolean> = _showLowBalanceDialog.asStateFlow()
@@ -2262,11 +2267,12 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         _modelProbeMessage.value = null
     }
 
-    /** 拉取当前草稿或已保存配置对应的可用模型列表（OpenAI 兼容 GET /models） */
+    /** 拉取当前草稿或已保存配置对应的可用模型列表（OpenAI 兼容 GET /models），若主 API 可用则自动用主 AI 解读未知模型并永久缓存 */
     fun probeOfficialModels(
         manual: Boolean = false,
         draftBaseUrl: String? = null,
-        draftApiKey: String? = null
+        draftApiKey: String? = null,
+        draftProviderId: String? = null
     ) {
         if (_isProbingModels.value) return
         viewModelScope.launch {
@@ -2275,6 +2281,7 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                 val cur = settingsRepo.getCurrentSettings()
                 val targetBaseUrl = (draftBaseUrl ?: cur.baseUrl).trim()
                 val targetApiKey = (draftApiKey ?: cur.apiKey).trim()
+                val targetProviderId = draftProviderId ?: cur.providerId
                 if (targetBaseUrl.isBlank()) {
                     val msg = "请先填写 Base URL"
                     _modelProbeMessage.value = msg
@@ -2302,14 +2309,37 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                                 versionCode = com.hemon.taskbrain.BuildConfig.VERSION_CODE
                             )
                         }
+                        val hasMainApi = cur.apiKey.isNotBlank() && cur.baseUrl.isNotBlank() && cur.model.isNotBlank()
+                        val uncachedTargets = if (hasMainApi) {
+                            models.filter { id ->
+                                val key = id.trim().lowercase(Locale.US)
+                                if (key in cur.cachedModelInsights) {
+                                    false
+                                } else {
+                                    // 拉取其他服务商模型或本地未收录的冷门模型时，自动交由可用主 API 解读并缓存
+                                    !isSameAsSaved || describeAiModel(id, targetProviderId).isFallback
+                                }
+                            }
+                        } else emptyList()
+
                         val msg = when {
                             models.isEmpty() -> "接口未返回可用模型，请手动输入模型名称"
-                            manual -> "已拉取 ${models.size} 个可用模型，可点选或手动修改"
+                            manual && uncachedTargets.isNotEmpty() ->
+                                "已筛选 ${models.size} 个对话模型，主 AI 正在为你解读其中 ${uncachedTargets.size.coerceAtMost(24)} 个并保存到本地…"
+                            manual -> "已筛选 ${models.size} 个对话模型，按中文待办好用度排序（优先选前排推荐款）"
                             newOnes.isNotEmpty() -> "探测到 ${models.size} 个模型，发现 ${newOnes.size} 个新模型"
                             else -> "已探测官网动态（共 ${models.size} 个可用模型，暂无新增）"
                         }
                         _modelProbeMessage.value = msg
                         if (manual) emitToast(msg)
+
+                        if (manual && uncachedTargets.isNotEmpty()) {
+                            enrichFetchedModelsWithMainApi(
+                                modelIds = uncachedTargets,
+                                targetProviderId = targetProviderId,
+                                forceRefresh = false
+                            )
+                        }
                     },
                     onFailure = { err ->
                         val msg = "拉取模型失败：${err.message ?: "请检查 API Key 或 Base URL"}"
@@ -2319,6 +2349,55 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                 )
             } finally {
                 _isProbingModels.value = false
+            }
+        }
+    }
+
+    /** 借助当前已保存且可用的主 API，批量解读其他 API 拉取的模型并持久化到本地 DataStore */
+    fun enrichFetchedModelsWithMainApi(
+        modelIds: List<String>,
+        targetProviderId: String,
+        forceRefresh: Boolean = false
+    ) {
+        if (_isEnrichingModelInsights.value) return
+        viewModelScope.launch {
+            val cur = settingsRepo.getCurrentSettings()
+            if (cur.apiKey.isBlank() || cur.baseUrl.isBlank() || cur.model.isBlank()) {
+                if (forceRefresh) emitToast("请先保存一套可用的主力 API，再用它帮您解读模型")
+                return@launch
+            }
+            val targets = modelIds
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .distinct()
+                .filter { forceRefresh || it.lowercase(Locale.US) !in cur.cachedModelInsights }
+                .take(24)
+            if (targets.isEmpty()) {
+                if (forceRefresh) emitToast("当前列表模型均已解读并缓存")
+                return@launch
+            }
+            _isEnrichingModelInsights.value = true
+            try {
+                val providerName = AiProviderPreset.fromId(targetProviderId).displayName
+                aiClient.describeModelsWithMainApi(cur, targets, providerName).fold(
+                    onSuccess = { insights ->
+                        if (insights.isNotEmpty()) {
+                            settingsRepo.saveModelInsights(insights)
+                            val doneMsg = "主 AI 已解读 ${insights.size} 个模型并永久保存到本地"
+                            _modelProbeMessage.value = doneMsg
+                            if (forceRefresh) emitToast(doneMsg)
+                        } else if (forceRefresh) {
+                            emitToast("主 AI 未返回有效模型说明，请稍后重试")
+                        }
+                    },
+                    onFailure = { err ->
+                        if (forceRefresh) {
+                            emitToast("主 AI 解读失败：${err.message ?: "请检查主力 API 是否可用"}")
+                        }
+                    }
+                )
+            } finally {
+                _isEnrichingModelInsights.value = false
             }
         }
     }

@@ -314,6 +314,164 @@ enum class AiProviderPreset(
     }
 }
 
+enum class AiModelTier {
+    RECOMMENDED,
+    STANDARD,
+    SPECIALIZED
+}
+
+@Immutable
+data class AiModelInsight(
+    val badge: String,
+    val summary: String,
+    val tier: AiModelTier,
+    val supportsVision: Boolean = false,
+    val isFallback: Boolean = false
+)
+
+private val MODEL_PARAM_SIZE_REGEX = Regex("""(?<!\d)(\d{1,3})b\b""")
+
+/**
+ * 把晦涩的英文模型 ID 翻译成小白一眼看懂的中文用途与适用度建议（专治 NVIDIA / 聚合站杂乱模型列表）
+ */
+fun describeAiModel(modelId: String, providerId: String = ""): AiModelInsight {
+    val low = modelId.trim().lowercase(Locale.US)
+    val isNvidia = providerId == AiProviderPreset.NVIDIA.id
+    val isVision = low.contains("-vl") || low.contains("vision") || low.contains("4.6v") ||
+        low.contains("4.5v") || low.contains("glm-4v") || low.contains("gemini") ||
+        low.contains("gpt-4o") || low.contains("gpt-4.1")
+
+    return when {
+        low.contains("decider") || low.contains("router") || low.contains("judge") ||
+            low.contains("reward") || low.contains("guard") || low.contains("shield") || low.contains("safety") ->
+            AiModelInsight("辅助专用", "路由/判分/风控专用模型，不是日常对话模型，不建议选", AiModelTier.SPECIALIZED)
+
+        low.contains("poolside") || low.contains("laguna") || low.contains("coder") ||
+            low.contains("codestral") || low.contains("devstral") || low.contains("starcoder") ->
+            AiModelInsight("代码专用", "面向编程写代码的模型，不建议用来拆解日常待办", AiModelTier.SPECIALIZED)
+
+        low.contains("deepseek-flash") || low.contains("deepseek-chat") ->
+            AiModelInsight("主力推荐", "DeepSeek 极速主力，中文待办拆解准、响应快、性价比极高", AiModelTier.RECOMMENDED)
+
+        low.contains("deepseek-v4-pro") || low.contains("deepseek-reasoner") || low.contains("deepseek-r1") || low.endsWith("/r1") ->
+            AiModelInsight("深度推理", "逻辑推理极强，适合复杂任务重排；日常单条记事略慢", AiModelTier.STANDARD)
+
+        low.contains("deepseek") ->
+            AiModelInsight("推荐", "DeepSeek 通用对话模型，中文理解与待办拆解稳", AiModelTier.RECOMMENDED)
+
+        low.contains("glm-4.6v") || low.contains("glm-4.5v") || low.contains("glm-4v") ->
+            AiModelInsight("推荐 · 识图", "智谱视觉快模型，秒级响应 + 支持聊天/账单截图识图", AiModelTier.RECOMMENDED, supportsVision = true)
+
+        low.contains("glm-4.7-flashx") ->
+            AiModelInsight("推荐 · 极速", "智谱低价独享通道，比免费版并发更稳更快", AiModelTier.RECOMMENDED)
+
+        low.contains("glm-4.7-flash") || low.contains("glm-4-flash") ->
+            AiModelInsight("推荐 · 免费", "智谱免费高速文字模型，日常待办拆解零成本够用", AiModelTier.RECOMMENDED)
+
+        low.contains("glm") ->
+            AiModelInsight(
+                badge = if (isNvidia) "备选" else "推荐",
+                summary = if (isNvidia) "智谱新版中文大模型，理解扎实，但 NVIDIA 海外节点偶发偏慢"
+                else "智谱通用大模型，中文理解与结构化提取表现扎实",
+                tier = if (isNvidia) AiModelTier.STANDARD else AiModelTier.RECOMMENDED,
+                supportsVision = isVision
+            )
+
+        low.contains("qwen") && isVision ->
+            AiModelInsight("推荐 · 识图", "通义千问视觉模型，擅长识别聊天记录、日程与票据截图", AiModelTier.RECOMMENDED, supportsVision = true)
+
+        low.contains("qwen4") || low.contains("qwen3") || low.contains("qwen-flash") || low.contains("qwen-turbo") || low.contains("qwen-plus") ->
+            AiModelInsight(
+                badge = "推荐 · 快稳",
+                summary = if (isNvidia) "通义千问轻快主力（实测 NVIDIA 稳定可用），中文待办与时间推算准确"
+                else "通义千问轻快主力，阿里云机房稳、中文待办拆解好用",
+                tier = AiModelTier.RECOMMENDED
+            )
+
+        low.contains("qwen") ->
+            AiModelInsight("推荐", "通义千问中文大模型，日常拆解任务与时间解析稳定", AiModelTier.RECOMMENDED)
+
+        low.contains("doubao") ->
+            AiModelInsight(
+                badge = if (isVision) "推荐 · 识图" else "推荐 · 极速",
+                summary = "字节豆包主力模型，响应极快，适合高频日常待办记录",
+                tier = AiModelTier.RECOMMENDED,
+                supportsVision = isVision
+            )
+
+        low.contains("hunyuan-lite") ->
+            AiModelInsight("推荐 · 免费", "腾讯混元永久免费档，大厂机房极稳，很适合做备用兜底", AiModelTier.RECOMMENDED)
+
+        low.contains("hunyuan") ->
+            AiModelInsight(
+                badge = if (isVision) "推荐 · 识图" else "推荐",
+                summary = "腾讯云混元大模型，机房稳定，中文指令遵循度高",
+                tier = AiModelTier.RECOMMENDED,
+                supportsVision = isVision
+            )
+
+        low.contains("kimi") || low.contains("moonshot") ->
+            AiModelInsight("推荐 · 长文", "月之暗面 Kimi，擅长把大段会议纪要/聊天记录归纳成待办", AiModelTier.RECOMMENDED)
+
+        low.contains("minimax") ->
+            AiModelInsight(
+                badge = if (isNvidia) "备选" else "通用",
+                summary = if (isNvidia) "MiniMax 国产对话模型，中文自然，但 NVIDIA 节点高峰易超时"
+                else "MiniMax 国产对话模型，中文表达自然、性价比高",
+                tier = AiModelTier.STANDARD
+            )
+
+        low.contains("stepfun") || low.contains("step-") ->
+            AiModelInsight("备选", "阶跃星辰国产大模型，中文对话可用，可作为次级备选", AiModelTier.STANDARD)
+
+        low.contains("gemini") ->
+            AiModelInsight("推荐 · 识图", "Google 多模态快模型，识图与结构化提取能力极强（需海外网络）", AiModelTier.RECOMMENDED, supportsVision = true)
+
+        low.contains("gpt-4o") || low.contains("gpt-4.1") || low.startsWith("o3") || low.startsWith("o4") ->
+            AiModelInsight("推荐 · 识图", "OpenAI 主力模型，结构化输出极稳，支持截图识图", AiModelTier.RECOMMENDED, supportsVision = isVision)
+
+        low.contains("claude") ->
+            AiModelInsight("推荐", "Anthropic Claude，语义理解与格式遵循顶尖，单价偏高", AiModelTier.RECOMMENDED, supportsVision = true)
+
+        low.contains("gemma") ->
+            AiModelInsight("轻量备选", "Google 开源轻量模型，响应快，复杂中文格式偶有小偏差", AiModelTier.STANDARD)
+
+        low.contains("llama") ->
+            AiModelInsight("偏英文", "Meta 开源大模型，英文表现强，中文待办拆解略逊于千问/DeepSeek", AiModelTier.STANDARD)
+
+        low.contains("mistral") || low.contains("mixtral") ->
+            AiModelInsight("偏英文", "欧洲开源通用模型，英文处理稳，中文口语理解一般", AiModelTier.STANDARD)
+
+        low.contains("nemotron") ->
+            AiModelInsight("NVIDIA 自研", "英伟达自研推理模型，偏英文场景，中文待办拆解表现一般", AiModelTier.STANDARD)
+
+        else -> {
+            val sizeB = MODEL_PARAM_SIZE_REGEX.find(low)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            when {
+                sizeB != null && sizeB <= 14 ->
+                    AiModelInsight("冷门 · 轻量", "未收录的小参数模型（约 ${sizeB}B），速度快但中文格式稳定性未知", AiModelTier.SPECIALIZED, isFallback = true)
+                sizeB != null && sizeB >= 70 ->
+                    AiModelInsight("冷门 · 大杯", "未收录的大参数模型（约 ${sizeB}B），可能响应偏慢，建议优先选上方推荐款", AiModelTier.SPECIALIZED, isFallback = true)
+                low.contains("mini") || low.contains("xs") || low.contains("small") || low.contains("flash") || low.contains("lite") ->
+                    AiModelInsight("冷门 · 轻量", "未收录的第三方轻量模型，建议先点「测试连接」验证中文效果", AiModelTier.SPECIALIZED, isFallback = true)
+                else ->
+                    AiModelInsight("冷门模型", "未收录的第三方模型，中文待办效果未知，建议优先选上方推荐款", AiModelTier.SPECIALIZED, isFallback = true)
+            }
+        }
+    }
+}
+
+/** 优先读取已持久化保存的主 AI 解读缓存，未命中时回落到本地规则字典 */
+fun resolveAiModelInsight(
+    modelId: String,
+    providerId: String = "",
+    cachedInsights: Map<String, AiModelInsight> = emptyMap()
+): AiModelInsight {
+    val key = modelId.trim().lowercase(Locale.US)
+    cachedInsights[key]?.let { return it }
+    return describeAiModel(modelId, providerId)
+}
+
 /**
  * 柔和陶瓷标签色板（支持每个标签独立开关自动标色与自定义配色）
  */
@@ -535,7 +693,8 @@ data class SettingsState(
     val lastModelProbeAtMillis: Long = 0L,
     val lastModelProbeVersionCode: Int = 0,
     val discoveredModels: List<String> = emptyList(),
-    val pendingNewModels: List<String> = emptyList()
+    val pendingNewModels: List<String> = emptyList(),
+    val cachedModelInsights: Map<String, AiModelInsight> = emptyMap()
 ) {
     /** 当前低余额提醒抑制 Key（服务商 / 币种 / 阈值变更时会自动失效并重新提醒） */
     val currentLowBalanceDismissKey: String
@@ -661,6 +820,7 @@ class SettingsRepository(private val context: Context) {
         val LAST_MODEL_PROBE_VERSION_CODE = intPreferencesKey("last_model_probe_version_code")
         val DISCOVERED_MODELS = stringPreferencesKey("discovered_models")
         val PENDING_NEW_MODELS = stringPreferencesKey("pending_new_models")
+        val CACHED_MODEL_INSIGHTS = stringPreferencesKey("cached_model_insights_json")
     }
 
     val settingsFlow: Flow<SettingsState> = context.settingsDataStore.data
@@ -720,8 +880,53 @@ class SettingsRepository(private val context: Context) {
             discoveredModels = prefs[Keys.DISCOVERED_MODELS]?.split(",")
                 ?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct() ?: emptyList(),
             pendingNewModels = prefs[Keys.PENDING_NEW_MODELS]?.split(",")
-                ?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct() ?: emptyList()
+                ?.map { it.trim() }?.filter { it.isNotEmpty() }?.distinct() ?: emptyList(),
+            cachedModelInsights = decodeCachedModelInsights(prefs[Keys.CACHED_MODEL_INSIGHTS])
         )
+    }
+
+    private fun decodeCachedModelInsights(raw: String?): Map<String, AiModelInsight> {
+        if (raw.isNullOrBlank()) return emptyMap()
+        return runCatching {
+            val arr = JSONArray(raw)
+            val map = LinkedHashMap<String, AiModelInsight>()
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val key = obj.optString("id").trim().lowercase(Locale.US)
+                val badge = obj.optString("badge").trim()
+                val summary = obj.optString("summary").trim()
+                if (key.isEmpty() || summary.isEmpty()) continue
+                val tier = when (obj.optString("tier").trim().uppercase(Locale.US)) {
+                    "RECOMMENDED" -> AiModelTier.RECOMMENDED
+                    "SPECIALIZED" -> AiModelTier.SPECIALIZED
+                    else -> AiModelTier.STANDARD
+                }
+                map[key] = AiModelInsight(
+                    badge = badge.ifBlank { "AI 解读" },
+                    summary = summary,
+                    tier = tier,
+                    supportsVision = obj.optBoolean("vision", false),
+                    isFallback = false
+                )
+            }
+            map
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun encodeCachedModelInsights(map: Map<String, AiModelInsight>): String {
+        val arr = JSONArray()
+        map.entries.toList().takeLast(120).forEach { (id, insight) ->
+            arr.put(
+                JSONObject().apply {
+                    put("id", id.trim().lowercase(Locale.US))
+                    put("badge", insight.badge)
+                    put("summary", insight.summary)
+                    put("tier", insight.tier.name)
+                    put("vision", insight.supportsVision)
+                }
+            )
+        }
+        return arr.toString()
     }
 
     private fun decodeWheelSlots(raw: String?): List<TodayLeftSwipeAction> {
@@ -1244,6 +1449,25 @@ class SettingsRepository(private val context: Context) {
     suspend fun clearPendingNewModels() {
         context.settingsDataStore.edit { prefs ->
             prefs[Keys.PENDING_NEW_MODELS] = ""
+        }
+    }
+
+    /** 将主 AI 解读生成的模型简介合并持久化到本地 DataStore（跨服务商共享，最多保留最近 120 条） */
+    suspend fun saveModelInsights(newInsights: Map<String, AiModelInsight>) {
+        if (newInsights.isEmpty()) return
+        context.settingsDataStore.edit { prefs ->
+            val merged = LinkedHashMap<String, AiModelInsight>(
+                decodeCachedModelInsights(prefs[Keys.CACHED_MODEL_INSIGHTS])
+            )
+            newInsights.forEach { (rawId, insight) ->
+                val key = rawId.trim().lowercase(Locale.US)
+                if (key.isNotEmpty() && insight.summary.isNotBlank()) {
+                    // 先移除再放入，保证最新解读排在尾部不被裁剪
+                    merged.remove(key)
+                    merged[key] = insight.copy(isFallback = false)
+                }
+            }
+            prefs[Keys.CACHED_MODEL_INSIGHTS] = encodeCachedModelInsights(merged)
         }
     }
 

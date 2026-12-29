@@ -2,6 +2,8 @@ package com.hemon.taskbrain.ai
 
 import com.hemon.taskbrain.data.local.TaskEntity
 import com.hemon.taskbrain.data.local.TaskWithSubSteps
+import com.hemon.taskbrain.data.settings.AiModelInsight
+import com.hemon.taskbrain.data.settings.AiModelTier
 import com.hemon.taskbrain.data.settings.AiProviderPreset
 import com.hemon.taskbrain.data.settings.SettingsState
 import kotlinx.coroutines.CancellationException
@@ -14,6 +16,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -524,12 +527,76 @@ class AiClient {
         }
     }
 
-    /** 过滤向量/安全审核/翻译/语音专用模型，并把适合任务拆解的主流对话模型排在前面（专治 NVIDIA / 聚合站杂乱模型列表） */
+    /**
+     * 当主 API 可用时，批量让主 AI 解读其他 API 拉取到的模型 ID（返回简短中文用途、好不好用及适用分层，供本地持久化缓存）
+     */
+    suspend fun describeModelsWithMainApi(
+        settings: SettingsState,
+        modelIds: List<String>,
+        targetProviderName: String
+    ): Result<Map<String, AiModelInsight>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanIds = modelIds.map { it.trim() }.filter { it.isNotEmpty() }.distinct().take(24)
+            if (cleanIds.isEmpty()) return@runCatching emptyMap()
+            val systemPrompt = """
+                你是移动待办 App 的 AI 模型选型顾问。用户刚从「$targetProviderName」拉取了一批模型 ID。
+                请用大白话中文为每个模型写出极简画像，帮助普通用户一眼判断「它是干嘛的、拿来拆中文待办好不好用」。
+                要求：
+                1. 只输出严格 JSON 对象，禁止任何多余解释或 Markdown 代码块：
+                   {"models":[{"id":"原样返回模型ID","badge":"2-5字标签，如推荐·快稳/推荐·识图/备选/偏英文/代码专用/冷门","summary":"16-34字中文说明：它是什么+拿来拆中文待办好不好用","tier":"RECOMMENDED或STANDARD或SPECIALIZED","vision":false}]}
+                2. 诚实客观：中文拆解强且快标 RECOMMENDED；一般/偏英文/偏慢标 STANDARD；纯代码/专用工具/完全不认识的冷门模型标 SPECIALIZED（不确定的模型可据前缀与参数规模如实说明，勿编造）。
+            """.trimIndent()
+            val userText = "请依次解读以下 ${cleanIds.size} 个模型：\n" + cleanIds.joinToString("\n") { "- $it" }
+            val raw = executeChatCompletion(
+                settings = settings,
+                systemPrompt = systemPrompt,
+                userText = userText,
+                imageDataUrls = emptyList(),
+                maxTokens = 1800,
+                trackAsParseCall = false,
+                thinkingMode = ThinkingMode.DISABLED,
+                client = httpClient,
+                allowFailover = true
+            )
+            val cleaned = stripWrappers(raw)
+            val root = json.parseToJsonElement(cleaned).jsonObject
+            val arr = root["models"]?.jsonArray ?: return@runCatching emptyMap()
+            val result = LinkedHashMap<String, AiModelInsight>()
+            for (elem in arr) {
+                val obj = elem as? JsonObject ?: continue
+                val id = obj["id"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val summary = obj["summary"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (id.isEmpty() || summary.isEmpty()) continue
+                val badge = obj["badge"]?.jsonPrimitive?.contentOrNull?.trim()
+                    ?.take(12)?.ifBlank { "AI 解读" } ?: "AI 解读"
+                val tier = when (obj["tier"]?.jsonPrimitive?.contentOrNull?.trim()?.uppercase(Locale.US)) {
+                    "RECOMMENDED" -> AiModelTier.RECOMMENDED
+                    "SPECIALIZED" -> AiModelTier.SPECIALIZED
+                    else -> AiModelTier.STANDARD
+                }
+                val vision = obj["vision"]?.jsonPrimitive?.booleanOrNull ?: false
+                result[id.lowercase(Locale.US)] = AiModelInsight(
+                    badge = badge,
+                    summary = summary.take(48),
+                    tier = tier,
+                    supportsVision = vision,
+                    isFallback = false
+                )
+            }
+            result
+        }
+    }
+
+    /** 过滤向量/路由/安全审核/OCR/翻译/语音/视频专用模型，并把适合中文待办拆解的主流对话模型排在前面（专治 NVIDIA / 聚合站杂乱模型列表） */
     private fun filterAndRankChatModels(models: List<String>): List<String> {
         val nonChatMarkers = listOf(
             "embed", "rerank", "guard", "nvclip", "clip", "gliner", "pii",
             "detector", "calibration", "translate", "whisper", "tts", "asr",
-            "audio", "diffusion", "flux", "dall-e", "moderation", "realtime", "starcoder"
+            "audio", "speech", "voice", "video", "diffusion", "flux", "dall-e",
+            "moderation", "realtime", "starcoder", "codellama",
+            "decider", "router", "reward", "judge", "ocr", "parse",
+            "cosmos", "paligemma", "deplot", "kosmos", "retriever",
+            "bge-", "e5-", "safety", "shield", "nemoguard"
         )
         val chatOnly = models.filter { id ->
             val low = id.lowercase(Locale.US)
@@ -537,17 +604,25 @@ class AiClient {
         }
         val pool = if (chatOnly.isNotEmpty()) chatOnly else models
         val preferredOrder = listOf(
-            "deepseek-flash", "deepseek-v4", "deepseek-v3", "deepseek",
+            "deepseek-flash", "deepseek-v4", "deepseek-v3", "deepseek-chat", "deepseek",
             "glm-4.7-flash", "glm-4.6v-flashx", "glm-4.7", "glm-5", "glm-4.6", "glm-4.5",
-            "qwen4", "qwen3", "qwen-flash", "qwen-plus", "qwen",
+            "qwen4-35b", "qwen4", "qwen3", "qwen-flash", "qwen-turbo", "qwen-plus", "qwen",
             "doubao-seed", "hunyuan-turbo", "hunyuan-lite",
-            "kimi", "minimax", "gemini-2.5", "gpt-4o-mini", "gemma-3", "nemotron-3.5-lightning", "llama-3.3"
+            "kimi", "moonshot", "minimax",
+            "gemini-2.5-flash", "gemini-2.5", "gpt-4o-mini", "gpt-4.1-mini", "gpt-4o", "claude-sonnet",
+            "gemma-3", "llama-3.3", "nemotron-3.5-lightning"
         )
+        val specializedDeprioritize = listOf("poolside", "laguna", "coder", "codestral", "devstral")
         return pool.sortedWith(
             compareBy<String> { id ->
                 val low = id.lowercase(Locale.US)
-                val rank = preferredOrder.indexOfFirst { low.contains(it) }
-                if (rank >= 0) rank else 999
+                when {
+                    specializedDeprioritize.any { low.contains(it) } -> 2000
+                    else -> {
+                        val rank = preferredOrder.indexOfFirst { low.contains(it) }
+                        if (rank >= 0) rank else 999
+                    }
+                }
             }.thenBy { it.lowercase(Locale.US) }
         )
     }
