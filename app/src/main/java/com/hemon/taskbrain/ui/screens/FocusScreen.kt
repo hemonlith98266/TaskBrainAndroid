@@ -3418,7 +3418,7 @@ private fun SelectableTaskWrapper(
                                 change.consume()
                                 latestOnDragDelta(dragAmount.y)
                             },
-                            onDragEnd = { latestOnDragEnd() },
+                            onDragEnd = { latestOnDragEnd(true) },
                             onDragCancel = { latestOnDragCancel() }
                         )
                     },
