@@ -2035,16 +2035,14 @@ private fun FocusTabTaskList(
         }
     }
 
-    LaunchedEffect(isSelectionMode, isTabActive) {
-        if (!isSelectionMode || !isTabActive) {
+    LaunchedEffect(isTabActive) {
+        if (!isTabActive) {
             draggingTaskId = null
             dragOriginIndex = -1
             dragHoverIndex = -1
             dragOffsetY = 0f
             draggedItemStepPx = 0f
             dragStartedFromNormalMode = false
-        }
-        if (!isTabActive) {
             settlingTaskId = null
             pendingOrderedIds = null
             settlingOffsetY.snapTo(0f)
@@ -2535,9 +2533,9 @@ private fun FocusTabTaskList(
                                 }
                             }
                         },
-                        onDragEnd = {
+                        onDragEnd = { hasMoved ->
                             val target = dragHoverIndex
-                            val shouldExitSelection = dragStartedFromNormalMode
+                            val startedFromNormal = dragStartedFromNormalMode
                             val releaseOffset = dragOffsetY
                             val stepPx = draggedItemStepPx
                             val finalOrder = orderedTicketList.map { it.task.id }.toMutableList()
@@ -2579,11 +2577,12 @@ private fun FocusTabTaskList(
                                     delay(450L)
                                     if (pendingOrderedIds == expectedOrder) pendingOrderedIds = null
                                 }
+                            } else if (startedFromNormal && !hasMoved) {
+                                // 正常态长按浮起后原地未移动就松手 → 顺滑进入多选并勾选该卡
+                                onEnterMultiSelect(item.task.id)
                             }
-                            if (shouldExitSelection) { onExitMultiSelect() }
                         },
                         onDragCancel = {
-                            val shouldExitSelection = dragStartedFromNormalMode
                             val cancelOffset = dragOffsetY
                             draggingTaskId = null
                             dragOriginIndex = -1
@@ -2603,7 +2602,6 @@ private fun FocusTabTaskList(
                                     if (settlingTaskId == settleId) settlingTaskId = null
                                 }
                             }
-                            if (shouldExitSelection) { onExitMultiSelect() }
                         }
                     ) {
                         val deltaW = aiReorderFeedback?.weightDeltas?.get(item.task.id)
@@ -2628,6 +2626,7 @@ private fun FocusTabTaskList(
                                 onKeycapDoubleTap = { onActivateTempFocus(item.task.id, null) },
                                 enableRightSwipe = allowRightSwipeComplete,
                                 enableLeftSwipe = tab != FocusTab.DONE_AND_ARCHIVED,
+                                suppressHorizontalSwipe = isThisDragging,
                                 flyOutOnDefer = tab == FocusTab.TODAY_AND_OVERDUE,
                                 todayLeftSwipeAction = if (tab != FocusTab.DONE_AND_ARCHIVED) effectiveLeftAction else TodayLeftSwipeAction.DISABLED,
                                 leftSwipeWheelEnabled = settings.leftSwipeWheelEnabled,
@@ -3206,7 +3205,7 @@ private fun SelectableTaskWrapper(
     settleOffsetYProvider: () -> Float = { 0f },
     onDragStart: (fromNormalMode: Boolean) -> Unit = {},
     onDragDelta: (Float) -> Unit = {},
-    onDragEnd: () -> Unit = {},
+    onDragEnd: (hasMoved: Boolean) -> Unit = {},
     onDragCancel: () -> Unit = {},
     content: @Composable () -> Unit
 ) {
@@ -3215,7 +3214,6 @@ private fun SelectableTaskWrapper(
     val reduceMotion = rememberReduceMotion()
     val view = LocalView.current
     val latestIsSelectionMode by rememberUpdatedState(isSelectionMode)
-    val latestOnEnterMultiSelect by rememberUpdatedState(onEnterMultiSelect)
     val latestOnDragStart by rememberUpdatedState(onDragStart)
     val latestOnDragDelta by rememberUpdatedState(onDragDelta)
     val latestOnDragEnd by rememberUpdatedState(onDragEnd)
@@ -3308,51 +3306,37 @@ private fun SelectableTaskWrapper(
             modifier = Modifier
                 .weight(1f)
                 .then(
-                    // 通道一：正常态长按震动进入多选；若不松手直接上下拖超过 6dp 即无缝起拖排序，松手自动落位退出多选；若长按后直接松手则留在多选态
+                    // 长按直接浮起起拖（绝不中途切多选导致整屏重排/断手势）；若原地未拖就松手再平滑进入多选
                     if (enableDragReorder) {
                         Modifier.pointerInput(taskId, enableDragReorder) {
-                            val dragStartSlopPx = 6.dp.toPx()
-                            var hasStartedDrag = false
-                            var pendingDeltaY = 0f
+                            val dragMoveSlopPx = 8.dp.toPx()
+                            var hasMovedEnough = false
+                            var accumulatedAbsY = 0f
                             detectDragGesturesAfterLongPress(
                                 onDragStart = {
                                     val startedFromNormal = !latestIsSelectionMode
-                                    hasStartedDrag = false
-                                    pendingDeltaY = 0f
+                                    hasMovedEnough = false
+                                    accumulatedAbsY = 0f
                                     view.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                                    if (startedFromNormal) {
-                                        latestOnEnterMultiSelect()
-                                    } else {
-                                        hasStartedDrag = true
-                                        latestOnDragStart(false)
-                                    }
+                                    latestOnDragStart(startedFromNormal)
                                 },
                                 onDrag = { change, dragAmount ->
                                     change.consume()
-                                    if (!hasStartedDrag) {
-                                        pendingDeltaY += dragAmount.y
-                                        if (abs(pendingDeltaY) > dragStartSlopPx) {
-                                            hasStartedDrag = true
-                                            latestOnDragStart(true)
-                                            latestOnDragDelta(pendingDeltaY)
-                                        }
-                                    } else {
-                                        latestOnDragDelta(dragAmount.y)
+                                    accumulatedAbsY += abs(dragAmount.y)
+                                    if (accumulatedAbsY > dragMoveSlopPx) {
+                                        hasMovedEnough = true
                                     }
+                                    latestOnDragDelta(dragAmount.y)
                                 },
                                 onDragEnd = {
-                                    if (hasStartedDrag) {
-                                        latestOnDragEnd()
-                                    }
-                                    hasStartedDrag = false
-                                    pendingDeltaY = 0f
+                                    latestOnDragEnd(hasMovedEnough)
+                                    hasMovedEnough = false
+                                    accumulatedAbsY = 0f
                                 },
                                 onDragCancel = {
-                                    if (hasStartedDrag) {
-                                        latestOnDragCancel()
-                                    }
-                                    hasStartedDrag = false
-                                    pendingDeltaY = 0f
+                                    latestOnDragCancel()
+                                    hasMovedEnough = false
+                                    accumulatedAbsY = 0f
                                 }
                             )
                         }

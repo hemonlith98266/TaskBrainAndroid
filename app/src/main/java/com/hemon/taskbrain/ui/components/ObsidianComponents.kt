@@ -2737,6 +2737,7 @@ fun CustomizableTaskTicketCard(
     onKeycapDoubleTap: (() -> Unit)? = null,
     enableRightSwipe: Boolean = true,
     enableLeftSwipe: Boolean = enableRightSwipe,
+    suppressHorizontalSwipe: Boolean = false,
     flyOutOnDefer: Boolean = enableRightSwipe,
     todayLeftSwipeAction: TodayLeftSwipeAction = TodayLeftSwipeAction.DISABLED,
     leftSwipeWheelEnabled: Boolean = true,
@@ -2802,6 +2803,7 @@ fun CustomizableTaskTicketCard(
     val latestFlyOutOnDefer by rememberUpdatedState(flyOutOnDefer)
     val latestOnTodayLeftSwipeAction by rememberUpdatedState(onTodayLeftSwipeAction)
     val latestWheelSlots by rememberUpdatedState(wheelSlots)
+    val latestSuppressHorizontalSwipe by rememberUpdatedState(suppressHorizontalSwipe)
     val useWheel = leftSwipeWheelEnabled && onTodayLeftSwipeAction != null
     val canTodoLeftSwipe = isTodo && enableLeftSwipe && (useWheel || (todayLeftSwipeAction != TodayLeftSwipeAction.DISABLED && onTodayLeftSwipeAction != null))
     val todoLeftAccent = leftSwipeActionAccent(todayLeftSwipeAction, tokens)
@@ -3090,12 +3092,13 @@ fun CustomizableTaskTicketCard(
                             val rubberDim = tearThresholdPx * 1.4f
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
-                                if (isCompleting) return@awaitEachGesture
+                                if (isCompleting || latestSuppressHorizontalSwipe) return@awaitEachGesture
                                 velocityTracker.resetTracking()
                                 var rawDragX = swipeOffsetX.value
                                 var rawDragY = 0f
                                 var allowGesture = false
                                 val slop = awaitHorizontalTouchSlopOrCancellation(down.id) { change, over ->
+                                    if (latestSuppressHorizontalSwipe) return@awaitHorizontalTouchSlopOrCancellation
                                     val canDir = when {
                                         isDone -> true
                                         over > 0f -> isTodo && enableRightSwipe
@@ -3108,7 +3111,7 @@ fun CustomizableTaskTicketCard(
                                         allowGesture = true
                                     }
                                 }
-                                if (slop == null || !allowGesture) return@awaitEachGesture
+                                if (slop == null || !allowGesture || latestSuppressHorizontalSwipe) return@awaitEachGesture
 
                                 dragVisualX.floatValue = swipeOffsetX.value
                                 isDraggingSwipe.value = true
@@ -3118,6 +3121,10 @@ fun CustomizableTaskTicketCard(
 
                                 var cancelled = false
                                 while (true) {
+                                    if (latestSuppressHorizontalSwipe) {
+                                        cancelled = true
+                                        break
+                                    }
                                     val event = awaitPointerEvent()
                                     val ch = event.changes.firstOrNull { it.id == down.id }
                                     if (ch == null) {

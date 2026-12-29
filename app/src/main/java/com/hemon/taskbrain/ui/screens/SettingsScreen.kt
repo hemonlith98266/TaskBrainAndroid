@@ -845,12 +845,20 @@ fun SettingsScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                ObsidianIconSquircle(
-                                    icon = Icons.Default.AutoAwesome,
-                                    tint = tokens.accentBlue,
-                                    size = 36.dp,
-                                    iconSize = 19.dp
-                                )
+                                if (hasKey && vendorOfficialLogoRes(settings.providerId, tokens.isDark) != null) {
+                                    VendorEmblemBadge(
+                                        providerId = settings.providerId,
+                                        size = 36.dp,
+                                        isCore = false
+                                    )
+                                } else {
+                                    ObsidianIconSquircle(
+                                        icon = Icons.Default.AutoAwesome,
+                                        tint = tokens.accentBlue,
+                                        size = 36.dp,
+                                        iconSize = 19.dp
+                                    )
+                                }
                                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,

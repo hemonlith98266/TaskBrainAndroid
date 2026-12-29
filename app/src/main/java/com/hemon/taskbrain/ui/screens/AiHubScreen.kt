@@ -1,5 +1,6 @@
 package com.hemon.taskbrain.ui.screens
 
+import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -17,6 +18,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -47,21 +49,15 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.AutoAwesome
-import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Cloud
 import androidx.compose.material.icons.filled.DeleteOutline
-import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Memory
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.NetworkCheck
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.SmartToy
 import androidx.compose.material.icons.filled.SwapVert
-import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -95,9 +91,11 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -107,6 +105,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import com.hemon.taskbrain.R
 import com.hemon.taskbrain.ai.ApiPingResult
 import com.hemon.taskbrain.data.settings.AiModelTier
 import com.hemon.taskbrain.data.settings.AiProviderPreset
@@ -936,7 +935,7 @@ private fun BackupSatelliteGlassOrb(
         ) {
             VendorEmblemBadge(
                 providerId = profile.providerId,
-                size = 36.dp,
+                size = 42.dp,
                 isCore = false
             )
             Spacer(modifier = Modifier.height(7.dp))
@@ -1179,7 +1178,7 @@ private fun MainCoreDomeHub(
         ) {
             VendorEmblemBadge(
                 providerId = settings.providerId,
-                size = 54.dp,
+                size = 56.dp,
                 isCore = true,
                 highlightCapture = isHoveringCapture
             )
@@ -1241,42 +1240,108 @@ private fun MainCoreDomeHub(
     }
 }
 
-/** 厂商辨识度徽章（柔和光晕 + 专属图形图标，绝不用千篇一律灰圆点） */
+/**
+ * 真实厂商原版品牌 Logo 徽章（离线内置 14 家主流 AI 服务商原装高清 PNG，不擅自重绘或增减图形）
+ * - 悬浮球与底部主力穹顶采用轻透微光托底，让原版透明 Logo 像参考图实体图标一样自然悬浮
+ * - 黑白单色系原版 Logo（OpenAI / OpenRouter / Groq / Kimi）自动随深浅主题切换官方暗色/浅色原图
+ */
 @Composable
-private fun VendorEmblemBadge(
+internal fun VendorEmblemBadge(
     providerId: String,
     size: androidx.compose.ui.unit.Dp,
     isCore: Boolean,
     highlightCapture: Boolean = false
 ) {
     val tokens = LocalTaskBrainTokens.current
-    val accent = remember(providerId) { vendorOrbTint(providerId) }
-    val icon = remember(providerId) { vendorIcon(providerId) }
-    val corner = if (isCore) 16.dp else 12.dp
-    Surface(
-        modifier = Modifier.size(size),
-        shape = RoundedCornerShape(corner),
-        color = if (highlightCapture) {
-            tokens.accentBlue.copy(alpha = 0.34f)
-        } else {
-            accent.copy(alpha = if (tokens.isDark) (if (isCore) 0.24f else 0.18f) else (if (isCore) 0.16f else 0.13f))
-        },
-        border = BorderStroke(
-            width = if (isCore) 1.dp else 0.8.dp,
-            color = if (highlightCapture) tokens.accentBlue
-            else accent.copy(alpha = if (tokens.isDark) 0.52f else 0.36f)
-        ),
-        tonalElevation = 0.dp
-    ) {
-        Box(contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = if (tokens.isDark) accent.copy(alpha = 0.96f) else accent,
-                modifier = Modifier.size(size * 0.54f)
+    val logoRes = remember(providerId, tokens.isDark) {
+        vendorOfficialLogoRes(providerId = providerId, isDark = tokens.isDark)
+    }
+    val needsSoftLightBackplate = remember(providerId, tokens.isDark) {
+        tokens.isDark && providerId in setOf(
+            AiProviderPreset.QWEN.id,
+            AiProviderPreset.ZHIPU.id,
+            AiProviderPreset.SILICONFLOW.id
+        )
+    }
+
+    if (logoRes != null) {
+        Box(
+            modifier = Modifier.size(size),
+            contentAlignment = Alignment.Center
+        ) {
+            if (highlightCapture || needsSoftLightBackplate || isCore) {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val glowColor = when {
+                        highlightCapture -> tokens.accentBlue.copy(alpha = 0.36f)
+                        needsSoftLightBackplate -> Color.White.copy(alpha = 0.24f)
+                        isCore && tokens.isDark -> Color.White.copy(alpha = 0.14f)
+                        else -> Color.Transparent
+                    }
+                    if (glowColor != Color.Transparent) {
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(glowColor, Color.Transparent),
+                                center = center,
+                                radius = this.size.minDimension * 0.62f
+                            )
+                        )
+                    }
+                }
+            }
+            Image(
+                painter = painterResource(id = logoRes),
+                contentDescription = AiProviderPreset.fromId(providerId).displayName,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.size(size * 0.88f)
             )
         }
+    } else {
+        // 仅「自定义 OpenAI 兼容」无固定品牌，保持简洁通用服务图标
+        val accent = vendorOrbTint(providerId)
+        val corner = if (isCore) 16.dp else 12.dp
+        Surface(
+            modifier = Modifier.size(size),
+            shape = RoundedCornerShape(corner),
+            color = if (highlightCapture) {
+                tokens.accentBlue.copy(alpha = 0.34f)
+            } else {
+                accent.copy(alpha = if (tokens.isDark) 0.20f else 0.14f)
+            },
+            border = BorderStroke(
+                width = if (isCore) 1.dp else 0.8.dp,
+                color = if (highlightCapture) tokens.accentBlue else accent.copy(alpha = 0.42f)
+            ),
+            tonalElevation = 0.dp
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = Icons.Default.SmartToy,
+                    contentDescription = "自定义 OpenAI 兼容",
+                    tint = if (tokens.isDark) accent.copy(alpha = 0.96f) else accent,
+                    modifier = Modifier.size(size * 0.54f)
+                )
+            }
+        }
     }
+}
+
+@DrawableRes
+internal fun vendorOfficialLogoRes(providerId: String, isDark: Boolean): Int? = when (providerId) {
+    AiProviderPreset.DEEPSEEK.id -> R.drawable.ic_provider_deepseek
+    AiProviderPreset.ZHIPU.id -> R.drawable.ic_provider_zhipu
+    AiProviderPreset.QWEN.id -> R.drawable.ic_provider_qwen
+    AiProviderPreset.VOLCENGINE.id -> R.drawable.ic_provider_volcengine
+    AiProviderPreset.TENCENT_HUNYUAN.id -> R.drawable.ic_provider_tencent_hunyuan
+    AiProviderPreset.TENCENT_LKEAP.id -> R.drawable.ic_provider_tencent_lkeap
+    AiProviderPreset.NVIDIA.id -> R.drawable.ic_provider_nvidia
+    AiProviderPreset.SILICONFLOW.id -> R.drawable.ic_provider_siliconflow
+    AiProviderPreset.MOONSHOT.id -> if (isDark) R.drawable.ic_provider_moonshot_dark else R.drawable.ic_provider_moonshot_light
+    AiProviderPreset.MINIMAX.id -> R.drawable.ic_provider_minimax
+    AiProviderPreset.GEMINI.id -> R.drawable.ic_provider_gemini
+    AiProviderPreset.OPENAI.id -> if (isDark) R.drawable.ic_provider_openai_dark else R.drawable.ic_provider_openai_light
+    AiProviderPreset.OPENROUTER.id -> if (isDark) R.drawable.ic_provider_openrouter_dark else R.drawable.ic_provider_openrouter_light
+    AiProviderPreset.GROQ.id -> if (isDark) R.drawable.ic_provider_groq_dark else R.drawable.ic_provider_groq_light
+    else -> null
 }
 
 private fun vendorOrbTint(providerId: String): Color = when (providerId) {
@@ -1294,18 +1359,6 @@ private fun vendorOrbTint(providerId: String): Color = when (providerId) {
     AiProviderPreset.GROQ.id -> Color(0xFFFB923C)
     AiProviderPreset.SILICONFLOW.id -> Color(0xFF8B5CF6)
     else -> Color(0xFF94A3B8)
-}
-
-private fun vendorIcon(providerId: String): ImageVector = when (providerId) {
-    AiProviderPreset.DEEPSEEK.id -> Icons.Default.AutoAwesome
-    AiProviderPreset.ZHIPU.id -> Icons.Default.Visibility
-    AiProviderPreset.NVIDIA.id -> Icons.Default.Memory
-    AiProviderPreset.QWEN.id -> Icons.Default.Cloud
-    AiProviderPreset.VOLCENGINE.id -> Icons.Default.Bolt
-    AiProviderPreset.TENCENT_HUNYUAN.id, AiProviderPreset.TENCENT_LKEAP.id -> Icons.Default.Shield
-    AiProviderPreset.OPENROUTER.id, AiProviderPreset.SILICONFLOW.id -> Icons.Default.Hub
-    AiProviderPreset.GROQ.id -> Icons.Default.Bolt
-    else -> Icons.Default.SmartToy
 }
 
 /** 方案编辑抽屉：点按底部主力穹顶 / 任意备用球 / 添加备用时复用全套防呆与纵向模型推荐卡 */
@@ -1580,6 +1633,13 @@ private fun AiProfileEditorSheetContent(
                 AiProviderPreset.entries.forEach { preset ->
                     val isSelected = preset.id == draftProviderId
                     DropdownMenuItem(
+                        leadingIcon = {
+                            VendorEmblemBadge(
+                                providerId = preset.id,
+                                size = 24.dp,
+                                isCore = false
+                            )
+                        },
                         text = {
                             Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
                                 Text(
