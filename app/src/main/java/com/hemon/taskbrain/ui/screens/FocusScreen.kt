@@ -3439,32 +3439,13 @@ private fun SelectableTaskWrapper(
                 )
         ) {
             content()
-            // 长按就绪微提示胶囊：不遮挡标题，松手或拖走后瞬间消失
-            AnimatedVisibility(
+            // 长按就绪微提示胶囊（独立 Composable 脱离外层 RowScope，避免 @LayoutScopeMarker 冲突）
+            PoisedDragHintPill(
                 visible = isPoised && !isSelectionMode,
-                enter = fadeIn(tween(durationMillis = 90, easing = TaskBrainMotion.EaseOut)),
-                exit = fadeOut(tween(durationMillis = 70, easing = TaskBrainMotion.EaseOut)),
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = 5.dp)
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (tokens.isDark) Color(0xE6151B27) else Color(0xEBFFFFFF),
-                    border = BorderStroke(0.8.dp, tokens.accentBlue.copy(alpha = 0.45f)),
-                    shadowElevation = 4.dp
-                ) {
-                    Text(
-                        text = "松手多选 · 上下拖排序",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
-                        fontWeight = FontWeight.SemiBold,
-                        color = tokens.accentBlue,
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
-                    )
-                }
-            }
+            )
             // 多选模式下拦截整张卡片单击，直接切换选中态
             if (isSelectionMode) {
                 Box(
@@ -3506,6 +3487,37 @@ private fun SelectableTaskWrapper(
                     modifier = Modifier.size(20.dp)
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun PoisedDragHintPill(
+    visible: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val tokens = LocalTaskBrainTokens.current
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn(tween(durationMillis = 90, easing = TaskBrainMotion.EaseOut)),
+        exit = fadeOut(tween(durationMillis = 70, easing = TaskBrainMotion.EaseOut)),
+        modifier = modifier
+    ) {
+        Surface(
+            shape = RoundedCornerShape(999.dp),
+            color = if (tokens.isDark) Color(0xE6151B27) else Color(0xEBFFFFFF),
+            border = BorderStroke(0.8.dp, tokens.accentBlue.copy(alpha = 0.45f)),
+            shadowElevation = 4.dp
+        ) {
+            Text(
+                text = "松手多选 · 上下拖排序",
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp),
+                fontWeight = FontWeight.SemiBold,
+                color = tokens.accentBlue,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+            )
         }
     }
 }
