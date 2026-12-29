@@ -125,7 +125,9 @@ data class AiReorderFeedbackUi(
 data class AiProfileHealthUi(
     val ok: Boolean,
     val latencyMs: Long,
-    val message: String
+    val message: String,
+    /** 该方案服务商账户余额（仅服务商支持 /user/balance 时有值，否则为 null 不显示） */
+    val balance: Double? = null
 )
 
 /** 拉取模型列表中的单模型真实连通性探针状态 */
@@ -2085,10 +2087,14 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
                             aiClient.consumeLastHealedModel()?.let { ev ->
                                 settingsRepo.persistHealedModel(ev.baseUrl, ev.oldModel, ev.newModel)
                             }
+                            val bal = if (ping.success) {
+                                aiClient.fetchApiBalance(probeSettings).takeIf { it.supported }?.balance
+                            } else null
                             p.id to AiProfileHealthUi(
                                 ok = ping.success,
                                 latencyMs = elapsed,
-                                message = ping.message
+                                message = ping.message,
+                                balance = bal
                             )
                         }
                     }.awaitAll().toMap()

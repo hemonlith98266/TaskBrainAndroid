@@ -1540,7 +1540,8 @@ private fun SatelliteOrbVisualContent(
     val preset = remember(profile.providerId) { AiProviderPreset.fromId(profile.providerId) }
     val orbTitle = remember(profile.name, preset) {
         val clean = profile.name.substringBefore(" ·").trim()
-        clean.ifEmpty { shortPresetTitle(preset) }
+        val compact = if (clean.length > 7 && clean.contains(' ')) clean.substringBefore(' ').trim() else clean
+        compact.ifEmpty { shortPresetTitle(preset) }
     }
     val modelShort = remember(profile.model) {
         profile.model.substringAfterLast('/').ifBlank { "未设模型" }
@@ -1675,7 +1676,7 @@ private fun SatelliteOrbVisualContent(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 14.dp, vertical = 15.dp),
+                .padding(horizontal = 9.dp, vertical = 15.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
@@ -1688,24 +1689,26 @@ private fun SatelliteOrbVisualContent(
             Spacer(modifier = Modifier.height(7.dp))
             Text(
                 text = orbTitle,
-                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.5.sp),
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontSize = 14.sp,
+                    lineHeight = 18.sp,
+                    letterSpacing = 0.sp
+                ),
                 fontWeight = FontWeight.SemiBold,
                 color = tokens.textPrimary,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center
             )
-            Text(
+            Spacer(modifier = Modifier.height(2.dp))
+            OrbFitText(
                 text = modelShort,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                maxSp = 10.5f,
+                minSp = 8f,
                 color = tokens.textSecondary,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
+                fontWeight = FontWeight.Normal
             )
-            Spacer(modifier = Modifier.height(6.dp))
-            OrbHealthBatteryPill(
-                rank = rank,
+            OrbBalanceLine(
                 health = health,
                 isChecking = isCheckingHealth
             )
@@ -1773,7 +1776,66 @@ private fun AddBackupGlassOrb(onClick: () -> Unit) {
     }
 }
 
-/** 对应参考图球底电量图标的迷你健康信号胶囊 */
+/** 单行自适应字号文字：超宽时逐步缩小至下限再省略，避免型号名被截断 */
+@Composable
+private fun OrbFitText(
+    text: String,
+    maxSp: Float,
+    minSp: Float,
+    color: Color,
+    fontWeight: FontWeight
+) {
+    var sp by remember(text) { mutableStateOf(maxSp) }
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontSize = sp.sp,
+            lineHeight = 13.sp,
+            letterSpacing = 0.sp
+        ),
+        fontWeight = fontWeight,
+        color = color,
+        maxLines = 1,
+        softWrap = false,
+        overflow = TextOverflow.Ellipsis,
+        textAlign = TextAlign.Center,
+        onTextLayout = { r ->
+            if (r.hasVisualOverflow && sp > minSp) sp = (sp - 0.5f).coerceAtLeast(minSp)
+        }
+    )
+}
+
+/** 备用球底部余额行：有余额才显示「余额 xx.xx」，无余额数据时整行不渲染（不占位） */
+@Composable
+private fun OrbBalanceLine(
+    health: AiProfileHealthUi?,
+    isChecking: Boolean
+) {
+    val tokens = LocalTaskBrainTokens.current
+    val text = when {
+        isChecking -> "测速中…"
+        health?.balance != null -> "余额 ${"%.2f".format(Locale.US, health.balance)}"
+        else -> null
+    } ?: return
+    Spacer(modifier = Modifier.height(4.dp))
+    Text(
+        text = text,
+        style = MaterialTheme.typography.labelSmall.copy(
+            fontSize = 10.5.sp,
+            lineHeight = 13.sp,
+            letterSpacing = 0.sp,
+            fontFeatureSettings = "tnum"
+        ),
+        fontWeight = FontWeight.Medium,
+        color = if (isChecking) tokens.accentBlue else tokens.textSecondary,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        textAlign = TextAlign.Center
+    )
+}
+
+/** 对应参考图球底电量图标的迷你健康信号胶囊（已不再用于备用球） */
+@Suppress("unused")
 @Composable
 private fun OrbHealthBatteryPill(
     rank: Int,
