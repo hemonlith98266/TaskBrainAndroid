@@ -107,6 +107,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.CallSplit
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -1179,50 +1180,49 @@ private fun TranslucentKeycapScore(
     compact: Boolean = false
 ) {
     val tokens = LocalTaskBrainTokens.current
-    val auroraAccent = tokens.accentBlue
     val view = LocalView.current
+    val isDark = tokens.isDark
 
     var isArmed by remember { mutableStateOf(false) }
     LaunchedEffect(isArmed) {
         if (isArmed) {
-            delay(1_400L)
+            delay(1_800L)
             isArmed = false
         }
     }
 
-    val targetOffsetDp = when {
-        isTempFocus -> 2.1.dp
-        isArmed -> 1.5.dp
+    // 矮轴液态玻璃键：A 的玻璃按压行程 × C 的极简单棱线（无黑底座、无 RGB 灯带、无指示灯点）
+    val targetPressDp = when {
+        isTempFocus -> 1.9.dp
+        isArmed -> 1.1.dp
         else -> 0.dp
     }
     val pressOffset by animateDpAsState(
-        targetValue = targetOffsetDp,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 620f),
+        targetValue = targetPressDp,
+        animationSpec = spring(dampingRatio = 0.68f, stiffness = 680f),
         label = "keycapPress"
     )
+    val hintAlpha by animateFloatAsState(
+        targetValue = if (isArmed) 1f else 0f,
+        animationSpec = tween(durationMillis = 150),
+        label = "keycapHintAlpha"
+    )
 
-    val focusTint = Color(0xFF2DD4BF) // 青翠透光微晕
-    val activeEdgeTint = when {
-        status == TaskStatus.DONE -> tokens.semanticGreen
-        isTempFocus -> focusTint
-        else -> auroraAccent
-    }
-    val edgeAlpha = when {
-        isTempFocus -> 0.34f
-        isArmed -> 0.28f
-        else -> 0.20f
-    }
-
-    val keyW = if (compact) 56.dp else 64.dp
-    val keyH = if (compact) 38.dp else 54.dp
-    val depthDp = if (compact) 2.2.dp else 2.6.dp
-    val cornerDp = if (compact) 10.dp else 13.dp
+    val focusTint = Color(0xFF2DD4BF)
+    val keyW = 54.dp
+    val keyH = 36.dp
+    val skirtRestDp = 2.2.dp
+    val topMarginDp = 1.5.dp
+    val boxW = 55.6.dp
+    val boxH = 52.dp
+    val cornerDp = 10.5.dp
 
     val interaction = remember { MutableInteractionSource() }
 
     Box(
         modifier = modifier
-            .size(width = keyW + depthDp, height = keyH + depthDp)
+            .zIndex(if (isArmed) 3f else 0f)
+            .size(width = boxW, height = boxH)
             .clickable(
                 enabled = onDoubleTap != null && status == TaskStatus.TODO,
                 interactionSource = interaction,
@@ -1244,149 +1244,180 @@ private fun TranslucentKeycapScore(
             }
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val d = depthDp.toPx()
-            val p = pressOffset.toPx().coerceAtMost(d * 0.92f)
+            val faceW = keyW.toPx()
+            val faceH = keyH.toPx()
+            val faceLeft = (size.width - faceW) / 2f
+            val faceTopY = topMarginDp.toPx() + pressOffset.toPx()
+            val skirtBottomY = topMarginDp.toPx() + faceH + skirtRestDp.toPx()
             val r = cornerDp.toPx()
-            val faceW = size.width - d
-            val faceH = size.height - d
 
-            // 1. 右下方 3D 透视玻璃侧壁厚度（纤薄斜切）
-            val baseOffset = Offset(d, d)
+            // 1. 柔和接触投影（贴附卡片的短促柔影，非外发光灯带）
             drawRoundRect(
-                color = activeEdgeTint.copy(alpha = if (tokens.isDark) edgeAlpha * 0.85f else edgeAlpha * 0.65f),
-                topLeft = baseOffset,
-                size = androidx.compose.ui.geometry.Size(faceW, faceH),
-                cornerRadius = CornerRadius(r, r)
-            )
-            // 侧壁底影微收敛
-            drawRoundRect(
-                color = Color.Black.copy(alpha = if (tokens.isDark) 0.42f else 0.14f),
-                topLeft = baseOffset,
-                size = androidx.compose.ui.geometry.Size(faceW, faceH),
-                cornerRadius = CornerRadius(r, r)
-            )
-
-            // 2. 键帽顶面（随下压行程朝右下方位移）
-            val faceTopLeft = Offset(p, p)
-            val faceBg = if (tokens.isDark) {
-                Brush.linearGradient(
+                brush = Brush.verticalGradient(
                     colors = listOf(
-                        Color(0xFF1D212B).copy(alpha = if (isTempFocus) 0.92f else 0.82f),
-                        Color(0xFF10131A).copy(alpha = 0.92f)
+                        Color.Black.copy(alpha = if (isDark) 0.26f else 0.12f),
+                        Color.Transparent
                     ),
-                    start = faceTopLeft,
-                    end = Offset(faceTopLeft.x + faceW, faceTopLeft.y + faceH)
+                    startY = skirtBottomY - 1.dp.toPx(),
+                    endY = skirtBottomY + 4.dp.toPx()
+                ),
+                topLeft = Offset(faceLeft + 3.dp.toPx(), skirtBottomY - 1.dp.toPx()),
+                size = androidx.compose.ui.geometry.Size(faceW - 6.dp.toPx(), 5.dp.toPx()),
+                cornerRadius = CornerRadius(2.5.dp.toPx(), 2.5.dp.toPx())
+            )
+
+            // 2. 同宽垂直挤压玻璃侧壁（底缘固定不动，按压时行程直落压缩侧壁）
+            val skTop = faceTopY + faceH - 4.dp.toPx()
+            val skirtBrush = when {
+                isTempFocus -> Brush.verticalGradient(
+                    listOf(Color(0xFF0F766E).copy(alpha = 0.40f), Color(0xFF2DD4BF).copy(alpha = 0.24f)),
+                    startY = skTop,
+                    endY = skirtBottomY
                 )
-            } else {
-                Brush.linearGradient(
-                    colors = listOf(
-                        Color.White.copy(alpha = 0.96f),
-                        Color(0xFFEEF2F8).copy(alpha = 0.92f)
-                    ),
-                    start = faceTopLeft,
-                    end = Offset(faceTopLeft.x + faceW, faceTopLeft.y + faceH)
+                isDark -> Brush.verticalGradient(
+                    listOf(Color(0xFF10192B).copy(alpha = 0.40f), Color(0xFF344563).copy(alpha = 0.34f)),
+                    startY = skTop,
+                    endY = skirtBottomY
+                )
+                else -> Brush.verticalGradient(
+                    listOf(Color(0xFFCBD5E1).copy(alpha = 0.55f), Color(0xFFE2E8F0).copy(alpha = 0.70f)),
+                    startY = skTop,
+                    endY = skirtBottomY
                 )
             }
             drawRoundRect(
-                brush = faceBg,
-                topLeft = faceTopLeft,
+                brush = skirtBrush,
+                topLeft = Offset(faceLeft, skTop),
+                size = androidx.compose.ui.geometry.Size(faceW, (skirtBottomY - skTop).coerceAtLeast(1f)),
+                cornerRadius = CornerRadius(r - 1.dp.toPx(), r - 1.dp.toPx())
+            )
+
+            // 3. 玻璃顶面（轻透渐变 + 顶部柔雾天光）
+            val faceTopColor = when {
+                isTempFocus -> if (isDark) focusTint.copy(alpha = 0.24f) else Color(0xFF5EEAD4).copy(alpha = 0.42f)
+                isArmed -> if (isDark) Color(0xFFFBBF24).copy(alpha = 0.15f) else Color(0xFFFDE68A).copy(alpha = 0.50f)
+                else -> if (isDark) Color.White.copy(alpha = 0.13f) else Color.White.copy(alpha = 0.86f)
+            }
+            val faceBotColor = when {
+                isTempFocus -> if (isDark) Color(0xFF14B8A6).copy(alpha = 0.17f) else Color(0xFF2DD4BF).copy(alpha = 0.28f)
+                isArmed -> if (isDark) Color(0xFFF59E0B).copy(alpha = 0.07f) else Color(0xFFFEF3C7).copy(alpha = 0.42f)
+                else -> if (isDark) Color.White.copy(alpha = 0.045f) else Color(0xFFF8FAFC).copy(alpha = 0.68f)
+            }
+            drawRoundRect(
+                brush = Brush.verticalGradient(listOf(faceTopColor, faceBotColor), startY = faceTopY, endY = faceTopY + faceH),
+                topLeft = Offset(faceLeft, faceTopY),
                 size = androidx.compose.ui.geometry.Size(faceW, faceH),
                 cornerRadius = CornerRadius(r, r)
             )
-
-            // 3. 内壁极淡 tint 映照当前极光 / 专注青翠微晕
             drawRoundRect(
                 brush = Brush.radialGradient(
-                    colors = listOf(
-                        activeEdgeTint.copy(alpha = if (isTempFocus) 0.22f else 0.08f),
-                        Color.Transparent
-                    ),
-                    center = Offset(faceTopLeft.x + faceW * 0.78f, faceTopLeft.y + faceH * 0.82f),
-                    radius = (faceW * 0.9f).coerceAtLeast(1f)
+                    colors = listOf(Color.White.copy(alpha = if (isDark) 0.07f else 0.32f), Color.Transparent),
+                    center = Offset(faceLeft + faceW * 0.4f, faceTopY),
+                    radius = faceW * 0.88f
                 ),
-                topLeft = faceTopLeft,
+                topLeft = Offset(faceLeft, faceTopY),
                 size = androidx.compose.ui.geometry.Size(faceW, faceH),
                 cornerRadius = CornerRadius(r, r)
             )
 
-            // 4. 左缘与上缘干脆 1px 细镜面高光，右缘与底缘柔和透光边框
-            val borderBrush = Brush.linearGradient(
-                colors = listOf(
-                    Color.White.copy(alpha = if (tokens.isDark) 0.30f else 0.90f),
-                    activeEdgeTint.copy(alpha = edgeAlpha)
-                ),
-                start = faceTopLeft,
-                end = Offset(faceTopLeft.x + faceW, faceTopLeft.y + faceH)
-            )
+            // 4. 单根 0.85dp 极细受光棱线（预备暖金、锁定翡翠、常态清透）
+            val edgeTop = when {
+                isTempFocus -> if (isDark) Color(0xFFCCFBF1).copy(alpha = 0.62f) else Color(0xFF0D9488).copy(alpha = 0.48f)
+                isArmed -> if (isDark) Color(0xFFFDE68A).copy(alpha = 0.72f) else Color(0xFFD97706).copy(alpha = 0.55f)
+                else -> Color.White.copy(alpha = if (isDark) 0.32f else 0.95f)
+            }
+            val edgeBot = when {
+                isTempFocus -> focusTint.copy(alpha = 0.30f)
+                isArmed -> Color(0xFFFBBF24).copy(alpha = 0.30f)
+                else -> Color.White.copy(alpha = if (isDark) 0.07f else 0.50f)
+            }
             drawRoundRect(
-                brush = borderBrush,
-                topLeft = faceTopLeft,
+                brush = Brush.linearGradient(
+                    listOf(edgeTop, edgeBot),
+                    start = Offset(faceLeft, faceTopY),
+                    end = Offset(faceLeft + faceW, faceTopY + faceH)
+                ),
+                topLeft = Offset(faceLeft, faceTopY),
                 size = androidx.compose.ui.geometry.Size(faceW, faceH),
                 cornerRadius = CornerRadius(r, r),
-                style = Stroke(width = 0.9.dp.toPx())
+                style = Stroke(width = 0.85.dp.toPx())
             )
         }
 
-        // 键帽面内容：右上角微闪电 + 居中强制等宽数字 + 底部极简两颗微点
+        // 键帽顶面数字（与 Canvas 顶面共用完全相同的 topMargin + pressOffset 位移，逐像素对齐）
         Box(
             modifier = Modifier
-                .size(width = keyW, height = keyH)
-                .offset(x = pressOffset, y = pressOffset)
-                .padding(horizontal = 6.dp, vertical = if (compact) 4.dp else 6.dp)
+                .align(Alignment.TopCenter)
+                .offset(y = topMarginDp + pressOffset)
+                .size(width = keyW, height = keyH),
+            contentAlignment = Alignment.Center
         ) {
-            if (status == TaskStatus.TODO) {
-                Icon(
-                    imageVector = Icons.Default.Bolt,
-                    contentDescription = null,
-                    tint = if (isTempFocus) focusTint else tokens.textMuted.copy(alpha = 0.38f),
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .size(if (compact) 10.dp else 11.dp)
-                )
-            }
-
             Text(
                 text = "$weight",
                 style = MaterialTheme.typography.titleMedium.copy(
-                    fontSize = if (compact) 15.sp else 20.sp,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = (-0.5).sp,
+                    fontSize = 17.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    letterSpacing = (-0.3).sp,
                     fontFeatureSettings = "tnum"
                 ),
                 color = when {
                     status == TaskStatus.DONE -> tokens.semanticGreen
-                    isTempFocus -> focusTint
+                    isTempFocus -> if (isDark) Color(0xFFCCFBF1) else Color(0xFF0F766E)
+                    isArmed -> if (isDark) Color(0xFFFDE68A) else Color(0xFFB45309)
                     else -> tokens.textPrimary
                 },
-                maxLines = 1,
-                modifier = Modifier.align(Alignment.Center)
+                maxLines = 1
             )
+        }
 
-            if (status == TaskStatus.TODO) {
-                Row(
-                    modifier = Modifier.align(Alignment.BottomCenter),
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    val dot1Filled = isArmed || isTempFocus
-                    val dot2Filled = isTempFocus
-                    val dotColor = if (isTempFocus) focusTint else auroraAccent.copy(alpha = 0.85f)
-                    val emptyColor = tokens.textMuted.copy(alpha = 0.36f)
-                    Box(
-                        modifier = Modifier
-                            .size(4.dp)
-                            .clip(CircleShape)
-                            .background(if (dot1Filled) dotColor else Color.Transparent)
-                            .border(0.8.dp, if (dot1Filled) dotColor else emptyColor, CircleShape)
-                    )
-                    Box(
-                        modifier = Modifier
-                            .size(4.dp)
-                            .clip(CircleShape)
-                            .background(if (dot2Filled) dotColor else Color.Transparent)
-                            .border(0.8.dp, if (dot2Filled) dotColor else emptyColor, CircleShape)
-                    )
-                }
+        // 锁定态常驻微注（预留固定槽位，切换零布局跳动，也让用户知道当前处于可解锁的专注态）
+        if (isTempFocus) {
+            Text(
+                text = "专注中",
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 8.5.sp,
+                    lineHeight = 10.sp,
+                    letterSpacing = 0.5.sp
+                ),
+                fontWeight = FontWeight.Medium,
+                color = if (isDark) Color(0xFF5EEAD4).copy(alpha = 0.92f) else Color(0xFF0D9488),
+                maxLines = 1,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .offset(y = 40.6.dp)
+            )
+        }
+
+        // 单击第一下即弹出的玻璃提示气泡（放在键帽左侧卡片内部，高 zIndex 不裁切、不越界）
+        if (hintAlpha > 0.01f) {
+            val hintBg = if (isDark) Color(0xF2181B28) else Color(0xF5FFFFFF)
+            val hintBorder = if (isTempFocus) focusTint.copy(alpha = 0.42f) else Color(0xFFFBBF24).copy(alpha = 0.42f)
+            val hintTextColor = when {
+                isTempFocus -> if (isDark) Color(0xFF99F6E4) else Color(0xFF0F766E)
+                else -> if (isDark) Color(0xFFFDE68A) else Color(0xFFB45309)
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .offset(x = -boxW - 6.dp)
+                    .graphicsLayer {
+                        alpha = hintAlpha
+                        translationX = (1f - hintAlpha) * 4.dp.toPx()
+                    }
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(hintBg)
+                    .border(BorderStroke(0.8.dp, hintBorder), RoundedCornerShape(999.dp))
+                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = if (isTempFocus) "再点一下 · 退出专注" else "再点一下 · 锁定专注",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 13.sp),
+                    fontWeight = FontWeight.Medium,
+                    color = hintTextColor,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
     }
@@ -2747,6 +2778,7 @@ fun CustomizableTaskTicketCard(
     tagColorConfigs: Map<String, TagColorConfig> = emptyMap(),
     nagIntervalMinutes: Int = 30,
     quietHoursConfig: com.hemon.taskbrain.util.QuietHoursConfig = com.hemon.taskbrain.util.QuietHoursConfig(),
+    onSplitIntoTasks: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val tokens = LocalTaskBrainTokens.current
@@ -2766,7 +2798,7 @@ fun CustomizableTaskTicketCard(
     val pyramidWeightFactor = ((task.weight.coerceIn(45, 90) - 45f) / 45f)
     val applyPyramid = weightPyramidEnabled && isTodo && !isFocused && !isTempFocus
     val pyramidScaleXState = animateFloatAsState(
-        targetValue = if (applyPyramid && !reduceMotion) (0.945f + pyramidWeightFactor * 0.055f) else 1f,
+        targetValue = if (applyPyramid && !reduceMotion) (0.972f + pyramidWeightFactor * 0.028f) else 1f,
         animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = 480f),
         label = "pyramidScaleX"
     )
@@ -3246,7 +3278,7 @@ fun CustomizableTaskTicketCard(
                     val cr = CornerRadius(r, r)
                     // 通透黑曜烟熏玻璃：保证纯白标题锐利，同时允许背后与缝隙中的极光柔柔渗出呼吸
                     val bgBrush = if (tokens.isDark) {
-                        Brush.verticalGradient(listOf(Color(0xB00F121B), Color(0xC6080A10)))
+                        Brush.verticalGradient(listOf(Color(0xA81A2233), Color(0xB8101622)))
                     } else {
                         Brush.verticalGradient(listOf(tokens.surfaceCardStart, tokens.surfaceCardEnd))
                     }
@@ -3572,6 +3604,15 @@ fun CustomizableTaskTicketCard(
                                         onToggleFocus()
                                         onDelete()
                                     }
+                                )
+                            }
+                            onSplitIntoTasks?.let { splitCallback ->
+                                ExpandedGlassActionChip(
+                                    text = "拆为卡片",
+                                    icon = Icons.Default.CallSplit,
+                                    tint = tokens.accentBlue,
+                                    emphasized = false,
+                                    onClick = { splitCallback() }
                                 )
                             }
                         }

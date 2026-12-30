@@ -1830,6 +1830,54 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
+    /** 将多选卡片合并为一个项目卡：统一标题/提醒/标签，原卡收拢为项目步骤，支持 Snackbar 一键撤销合并 */
+    fun mergeTasksIntoProject(
+        orderedTaskIds: List<Long>,
+        projectTitle: String,
+        remindAtMillis: Long
+    ) {
+        if (orderedTaskIds.size < 2) return
+        viewModelScope.launch {
+            val result = taskRepo.mergeTasksIntoProject(
+                orderedTaskIds = orderedTaskIds,
+                projectTitle = projectTitle,
+                remindAtMillis = remindAtMillis
+            )
+            if (result != null) {
+                clearTempFocusIfMatchingAny(orderedTaskIds.filter { it != result.projectId })
+                _messages.tryEmit(
+                    ToastBannerMessage(
+                        text = "已合并为项目「${result.projectTitle}」（${result.mergedCount} 合 1）",
+                        actionLabel = "撤销合并",
+                        onAction = {
+                            viewModelScope.launch {
+                                taskRepo.restoreTasksBeforeMerge(
+                                    projectId = result.projectId,
+                                    snapshots = result.originalSnapshots
+                                )
+                                emitToast("已还原为 ${result.originalSnapshots.size} 张独立卡片")
+                            }
+                        }
+                    )
+                )
+            } else {
+                emitToast("可合并的有效卡片不足 2 张")
+            }
+        }
+    }
+
+    /** 将项目卡（或含子步骤的合并卡）拆回为独立卡片，继承项目时间与标签 */
+    fun splitProjectTask(taskId: Long) {
+        viewModelScope.launch {
+            val count = taskRepo.splitProjectIntoTasks(taskId)
+            if (count > 0) {
+                emitToast("已拆分为 $count 张独立卡片")
+            } else {
+                emitToast("项目内可拆分的独立条目不足 2 条")
+            }
+        }
+    }
+
     /** 批量删除多条选中的备忘并同步取消闹钟与专注状态（支持一键撤销恢复全部快照） */
     fun deleteTasks(taskIds: Collection<Long>) {
         if (taskIds.isEmpty()) return

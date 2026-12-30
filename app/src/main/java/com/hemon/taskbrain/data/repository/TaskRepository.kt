@@ -79,6 +79,16 @@ data class ReopenResult(
     val keptEditedNextOccurrence: Boolean = false
 )
 
+/** 项目合并结果（携带合并前全部原卡完整快照供无损撤销） */
+data class ProjectMergeResult(
+    val projectId: Long,
+    val projectTitle: String,
+    val mergedCount: Int,
+    val originalSnapshots: List<TaskWithSubSteps>
+)
+
+private const val PROJECT_CHILD_STEP_PREFIX = "↳ "
+
 /** 批量提交结果 */
 data class BatchCommitResult(
     val createdCount: Int,
@@ -808,6 +818,214 @@ class TaskRepository(
         return database.withTransaction {
             dao.deleteTasksByStatus(TaskStatus.ARCHIVED)
         }
+    }
+
+    /**
+     * 将多张卡片合并为一个项目卡：
+     * - 保留首张卡 id 作为项目主体（位置稳定），项目权重取各卡最高权重、硬截止取最早值
+     * - 每张原卡生成一个标题步骤，其原有子步骤以「↳ 」前缀紧随其后，拆分可精准还原层级
+     * - 合并后立即重设闹钟与通知，并返回全部原卡快照供 1-Tap 撤销合并
+     */
+    suspend fun mergeTasksIntoProject(
+        orderedTaskIds: List<Long>,
+        projectTitle: String,
+        remindAtMillis: Long
+    ): ProjectMergeResult? {
+        val uniqueOrderedIds = orderedTaskIds.distinct()
+        if (uniqueOrderedIds.size < 2) return null
+        val now = System.currentTimeMillis()
+        var result: ProjectMergeResult? = null
+        database.withTransaction {
+            val items = uniqueOrderedIds.mapNotNull { dao.getTaskWithSubStepsById(it) }
+            if (items.size < 2) return@withTransaction
+            val baseItem = items.first()
+            val projectId = baseItem.task.id
+            val cleanTitle = projectTitle.trim().ifBlank { baseItem.task.title }
+            val remind = if (remindAtMillis > 0L) remindAtMillis else items.minOf { it.task.remindAtMillis }
+            val allDone = items.all { it.task.status == TaskStatus.DONE }
+            val mergedTags = TaskEntity.normalizeTags(items.flatMap { it.task.tagList })
+            val mergedNotes = items.mapNotNull { item ->
+                item.task.notes.trim().takeIf { it.isNotEmpty() }?.let { note ->
+                    if (item.task.id == baseItem.task.id) note
+                    else "【${item.task.title.take(10)}】$note"
+                }
+            }.distinct().joinToString("\n").take(2000)
+            val nextActionText = items.firstNotNullOfOrNull {
+                it.task.nextAction.trim().takeIf { s -> s.isNotEmpty() }
+            }.orEmpty()
+
+            val newSteps = mutableListOf<SubStepEntity>()
+            items.forEach { item ->
+                newSteps.add(
+                    SubStepEntity(
+                        taskId = projectId,
+                        content = item.task.title,
+                        isDone = item.task.status == TaskStatus.DONE,
+                        sortOrder = newSteps.size
+                    )
+                )
+                item.subSteps.sortedBy { it.sortOrder }.forEach { child ->
+                    val cleanedChild = child.content.removePrefix(PROJECT_CHILD_STEP_PREFIX).trim()
+                    newSteps.add(
+                        SubStepEntity(
+                            taskId = projectId,
+                            content = PROJECT_CHILD_STEP_PREFIX + cleanedChild,
+                            isDone = child.isDone,
+                            sortOrder = newSteps.size
+                        )
+                    )
+                }
+            }
+
+            uniqueOrderedIds.forEach { id ->
+                scheduler.cancelTask(id)
+                notificationHelper.cancelNotification(id)
+            }
+
+            val updatedProject = baseItem.task.copy(
+                title = cleanTitle,
+                nextAction = nextActionText,
+                notes = mergedNotes,
+                weight = items.maxOf { it.task.weight },
+                status = if (allDone) TaskStatus.DONE else TaskStatus.TODO,
+                remindAtMillis = remind,
+                dueAtMillis = items.mapNotNull { it.task.dueAtMillis }.minOrNull(),
+                isExplicitTime = true,
+                nagCount = 0,
+                recurrenceRule = RecurrenceRule.NONE,
+                seriesId = null,
+                occurrenceAtMillis = null,
+                recurrenceAnchorDay = null,
+                completedAtMillis = if (allDone) now else null,
+                isPinned = items.any { it.task.isPinned },
+                updatedAtMillis = now
+            )
+            dao.updateTask(updatedProject)
+            dao.deleteSubStepsForTask(projectId)
+            if (newSteps.isNotEmpty()) dao.insertSubSteps(newSteps)
+            items.drop(1).forEach { item ->
+                dao.deleteSubStepsForTask(item.task.id)
+                dao.deleteTaskById(item.task.id)
+            }
+
+            result = ProjectMergeResult(
+                projectId = projectId,
+                projectTitle = cleanTitle,
+                mergedCount = items.size,
+                originalSnapshots = items
+            )
+        }
+        val res = result ?: return null
+        val finalTask = dao.getTaskById(res.projectId)
+        if (finalTask != null && finalTask.status == TaskStatus.TODO) {
+            scheduler.scheduleTask(finalTask.id, finalTask.remindAtMillis)
+        }
+        return res
+    }
+
+    /** 撤销合并：删除合并生成的项目结构并按原始 id / 子步骤 / 闹钟无损还原全部原卡 */
+    suspend fun restoreTasksBeforeMerge(projectId: Long, snapshots: List<TaskWithSubSteps>) {
+        database.withTransaction {
+            val cur = dao.getTaskById(projectId)
+            if (cur != null) {
+                dao.deleteSubStepsForTask(projectId)
+                dao.deleteTaskById(projectId)
+            }
+        }
+        scheduler.cancelTask(projectId)
+        notificationHelper.cancelNotification(projectId)
+        restoreTaskSnapshots(snapshots)
+    }
+
+    /**
+     * 将项目卡拆回独立卡片：顶级步骤各自成为一张卡片，紧跟的「↳ 」子步骤归入其所属卡片下
+     * 首张卡片复用原项目卡 id，其余新建卡片继承项目的统一时间、标签与权重
+     */
+    suspend fun splitProjectIntoTasks(taskId: Long): Int {
+        val now = System.currentTimeMillis()
+        val groups = mutableListOf<Triple<String, Boolean, MutableList<Pair<String, Boolean>>>>()
+        val affectedIds = mutableListOf<Long>()
+        database.withTransaction {
+            val item = dao.getTaskWithSubStepsById(taskId) ?: return@withTransaction
+            item.orderedSubSteps.forEach { step ->
+                val raw = step.content.trimStart()
+                if (raw.startsWith(PROJECT_CHILD_STEP_PREFIX) && groups.isNotEmpty()) {
+                    val childText = raw.removePrefix(PROJECT_CHILD_STEP_PREFIX).trim()
+                    if (childText.isNotEmpty()) {
+                        groups.last().third.add(childText to step.isDone)
+                    }
+                } else {
+                    val titleText = raw.trim()
+                    if (titleText.isNotEmpty()) {
+                        groups.add(Triple(titleText, step.isDone, mutableListOf<Pair<String, Boolean>>()))
+                    }
+                }
+            }
+            if (groups.size < 2) {
+                groups.clear()
+                return@withTransaction
+            }
+            dao.deleteSubStepsForTask(taskId)
+            val baseTask = item.task
+            groups.forEachIndexed { idx, g ->
+                val status = if (g.second) TaskStatus.DONE else TaskStatus.TODO
+                val completedAt = if (g.second) now else null
+                val targetId: Long = if (idx == 0) {
+                    dao.updateTask(
+                        baseTask.copy(
+                            title = g.first,
+                            status = status,
+                            completedAtMillis = completedAt,
+                            updatedAtMillis = now
+                        )
+                    )
+                    taskId
+                } else {
+                    dao.insertTask(
+                        TaskEntity(
+                            title = g.first,
+                            nextAction = "",
+                            notes = "",
+                            weight = baseTask.weight,
+                            status = status,
+                            remindAtMillis = baseTask.remindAtMillis,
+                            dueAtMillis = baseTask.dueAtMillis,
+                            isExplicitTime = baseTask.isExplicitTime,
+                            createdAtMillis = now,
+                            updatedAtMillis = now,
+                            tags = baseTask.tags,
+                            recurrenceRule = RecurrenceRule.NONE,
+                            completedAtMillis = completedAt
+                        )
+                    )
+                }
+                affectedIds.add(targetId)
+                if (g.third.isNotEmpty()) {
+                    dao.insertSubSteps(
+                        g.third.mapIndexed { sIdx, pair ->
+                            SubStepEntity(
+                                taskId = targetId,
+                                content = pair.first,
+                                isDone = pair.second,
+                                sortOrder = sIdx
+                            )
+                        }
+                    )
+                }
+            }
+        }
+        if (affectedIds.size < 2) return 0
+
+        affectedIds.distinct().forEach { id ->
+            notificationHelper.cancelNotification(id)
+            val t = dao.getTaskById(id)
+            if (t != null && t.status == TaskStatus.TODO) {
+                scheduler.scheduleTask(id, t.remindAtMillis)
+            } else {
+                scheduler.cancelTask(id)
+            }
+        }
+        return affectedIds.distinct().size
     }
 
     /** 顺延指定分钟数（不修改 occurrenceAtMillis，防周期漂移） */

@@ -511,6 +511,8 @@ class MainActivity : ComponentActivity() {
             onDismissPickTime = viewModel::dismissPickTimeDialog,
             onApplyPickedTime = viewModel::applyPickedTime,
             onReorderTask = viewModel::reorderTaskByNeighbors,
+            onMergeTasksIntoProject = viewModel::mergeTasksIntoProject,
+            onSplitProjectTask = viewModel::splitProjectTask,
             bottomCaptureBar = {
                 CaptureBarHost(
                     viewModel = viewModel,
