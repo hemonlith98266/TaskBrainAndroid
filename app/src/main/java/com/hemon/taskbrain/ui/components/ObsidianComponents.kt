@@ -166,6 +166,7 @@ import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
@@ -258,8 +259,8 @@ object TaskBrainMotion {
     const val ROUTE_ENTER_MS = 220
     const val ROUTE_EXIT_MS = 150
 
-    /** 任务卡滑动归位统一弹簧（兼顾手势初速度与利落落位） */
-    val SwipeSnapSpring = spring<Float>(dampingRatio = 0.72f, stiffness = 460f)
+    /** 任务卡滑动归位统一弹簧（略带果冻回弹，兼顾手势初速度与利落落位） */
+    val SwipeSnapSpring = spring<Float>(dampingRatio = 0.68f, stiffness = 400f)
 
     /** WWDC Fluid Interfaces 精确指数衰减动量投影：由释放速度预测落点 */
     fun projectMomentum(velocityPxPerSec: Float, decelerationRate: Float = 0.992f): Float =
@@ -269,6 +270,16 @@ object TaskBrainMotion {
     fun rubberband(overshoot: Float, dimension: Float, constant: Float = 0.55f): Float {
         if (dimension <= 0f) return 0f
         return (overshoot * dimension * constant) / (dimension + constant * kotlin.math.abs(overshoot))
+    }
+
+    /**
+     * 连续软阻尼（橡皮筋曲线的「不撞墙」版本）：
+     * - entrySlope 为越界起点的切线斜率，取与前面线性段一致的系数（0.90 / 0.92），阈值处速度连续、无折角；
+     * - span 为越界后还能再拉出的视觉位移渐近线，越大越跟手；越界越深斜率平滑衰减但永不归零。
+     */
+    fun softRubberband(overshoot: Float, span: Float, entrySlope: Float): Float {
+        if (overshoot <= 0f || span <= 0f) return 0f
+        return (overshoot * span * entrySlope) / (span + entrySlope * overshoot)
     }
 }
 
@@ -1843,6 +1854,9 @@ fun MetallicSpotlightTaskCard(
     var isSwipingDone by remember(task.id) { mutableStateOf(false) }
     var triggeredThresholdHaptic by remember(task.id) { mutableStateOf(false) }
     var activeWheelSlot by remember(task.id) { mutableIntStateOf(-1) }
+    // 左滑到底的取消态：拉过 linear 段末端进入橡皮筋区即取消，松手不执行任何动作
+    var wheelCancelArmed by remember(task.id) { mutableStateOf(false) }
+    val wheelCancelHysteresisPx = with(density) { 10.dp.toPx() }
     val wheelSlots = remember(leftSwipeWheelSlots) {
         if (leftSwipeWheelSlots.size == 3) leftSwipeWheelSlots else TodayLeftSwipeAction.DEFAULT_WHEEL_SLOTS
     }
@@ -1880,8 +1894,8 @@ fun MetallicSpotlightTaskCard(
         derivedStateOf {
             val sx = currentSwipeX()
             when {
-                sx > 12f -> 1
-                sx < -12f -> -1
+                sx > 16f -> 1
+                sx < -16f -> -1
                 else -> 0
             }
         }
@@ -1924,7 +1938,8 @@ fun MetallicSpotlightTaskCard(
                 LeftSwipeThumbWheelOverlay(
                     slots = wheelSlots,
                     activeSlotIndex = activeWheelSlot,
-                    progressProvider = { ((-currentSwipeX() - 12f) / (wheelMaxPullPx * 0.72f)).coerceIn(0f, 1f) },
+                    cancelArmed = wheelCancelArmed,
+                    progressProvider = { ((-currentSwipeX() - 16f) / (wheelMaxPullPx * 0.72f)).coerceIn(0f, 1f) },
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .padding(end = 4.dp)
@@ -1973,7 +1988,8 @@ fun MetallicSpotlightTaskCard(
                         Modifier.pointerInput(task.id, isSwipingDone, enableRightSwipe, canLeftSwipe, useWheel, todayLeftSwipeAction) {
                             val velocityTracker = VelocityTracker()
                             val deadZonePx = with(density) { 10.dp.toPx() }
-                            val rubberDim = swipeThresholdPx * 1.4f
+                            // 越界橡皮筋的余量：阈值 2.4 倍，拉过后仍能顺滑跟手滑出一大段再渐近减速
+                            val rubberDim = swipeThresholdPx * 2.4f
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 if (isSwipingDone) return@awaitEachGesture
@@ -1993,6 +2009,7 @@ fun MetallicSpotlightTaskCard(
 
                                 triggeredThresholdHaptic = abs(dragX) >= swipeThresholdPx
                                 activeWheelSlot = -1
+                                wheelCancelArmed = false
                                 dragVisualX.floatValue = swipeOffsetX.value
                                 isDraggingSwipe.value = true
                                 scope.launch { swipeOffsetX.stop() }
@@ -2023,10 +2040,22 @@ fun MetallicSpotlightTaskCard(
                                             val visualLeft = if (pull <= wheelMaxPullPx) {
                                                 pull * 0.90f
                                             } else {
-                                                wheelMaxPullPx * 0.90f + TaskBrainMotion.rubberband(pull - wheelMaxPullPx, wheelMaxPullPx * 0.55f)
+                                                // 越界段以同一斜率 0.90 接入软阻尼：进取消态后继续滑出一段再渐近减速，不「撞墙」
+                                                wheelMaxPullPx * 0.90f + TaskBrainMotion.softRubberband(pull - wheelMaxPullPx, wheelMaxPullPx * 1.45f, 0.90f)
                                             }
                                             dragVisualX.floatValue = -visualLeft
-                                            if (visualLeft >= wheelEngagePx) {
+                                            // 左滑到底（越过 linear 段末端进入橡皮筋）即进入取消态：清空槽位选中，松手不做任何操作
+                                            if (!wheelCancelArmed && pull >= wheelMaxPullPx) {
+                                                wheelCancelArmed = true
+                                                activeWheelSlot = -1
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            } else if (wheelCancelArmed && pull < wheelMaxPullPx - wheelCancelHysteresisPx) {
+                                                wheelCancelArmed = false
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            }
+                                            if (wheelCancelArmed) {
+                                                if (activeWheelSlot != -1) activeWheelSlot = -1
+                                            } else if (visualLeft >= wheelEngagePx) {
                                                 val targetSlot = when {
                                                     dragY < -wheelVerticalStepPx -> 0
                                                     dragY > wheelVerticalStepPx -> 2
@@ -2042,12 +2071,14 @@ fun MetallicSpotlightTaskCard(
                                             }
                                         } else {
                                             if (activeWheelSlot != -1) activeWheelSlot = -1
+                                            if (wheelCancelArmed) wheelCancelArmed = false
                                             val sign = if (dragX >= 0f) 1f else -1f
                                             val pull = absRaw - deadZonePx
                                             val visualX = if (pull <= swipeThresholdPx) {
                                                 sign * pull * 0.92f
                                             } else {
-                                                sign * (swipeThresholdPx * 0.92f + TaskBrainMotion.rubberband(pull - swipeThresholdPx, rubberDim))
+                                                // 阈值处速度连续（0.92 切入），越界后渐进加重阻尼但不「撞墙」僵死
+                                                sign * (swipeThresholdPx * 0.92f + TaskBrainMotion.softRubberband(pull - swipeThresholdPx, rubberDim, 0.92f))
                                             }
                                             dragVisualX.floatValue = visualX
                                             if (abs(visualX) >= swipeThresholdPx && !triggeredThresholdHaptic) {
@@ -2059,12 +2090,15 @@ fun MetallicSpotlightTaskCard(
                                         }
                                     } else {
                                         if (activeWheelSlot != -1) activeWheelSlot = -1
+                                        if (wheelCancelArmed) wheelCancelArmed = false
                                         if (dragVisualX.floatValue != 0f) dragVisualX.floatValue = 0f
                                     }
                                 }
 
                                 val chosenSlot = activeWheelSlot
                                 activeWheelSlot = -1
+                                val wasCancelArmed = wheelCancelArmed
+                                wheelCancelArmed = false
                                 val vx = if (cancelled) 0f else velocityTracker.calculateVelocity().x
                                 val current = dragVisualX.floatValue
                                 val projectedX = current + TaskBrainMotion.projectMomentum(vx, decelerationRate = 0.990f)
@@ -2097,7 +2131,7 @@ fun MetallicSpotlightTaskCard(
                                             tearAlpha.snapTo(1f)
                                             isSwipingDone = false
                                         }
-                                    } else if (canLeftSwipe && useWheel && chosenSlot in 0..2) {
+                                    } else if (canLeftSwipe && useWheel && !wasCancelArmed && chosenSlot in 0..2) {
                                         val chosenAction = latestWheelSlots[chosenSlot]
                                         val fb = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                                             HapticFeedbackConstants.CONFIRM
@@ -2679,14 +2713,39 @@ private fun leftSwipeActionIcon(action: TodayLeftSwipeAction): ImageVector = whe
 }
 
 /**
+ * 自绘胶囊柔影：用多层同心胶囊叠加出贴地柔影（零 RenderNode 阴影）。
+ * 此前用 Material Surface 的 shadowElevation，超大圆角胶囊在真机 HWUI 阴影网格上会画歪，
+ * 选中态胶囊左侧会多出一条约 10dp 宽的暗色方块；改为纯自绘后彻底规避。
+ */
+private fun DrawScope.drawWheelPillShadow(spreadPx: Float, peakAlpha: Float) {
+    if (spreadPx <= 0f || peakAlpha <= 0f) return
+    val layers = 5
+    val perLayerAlpha = 1f - kotlin.math.pow(1f - peakAlpha, 1f / layers)
+    val dy = 1.2.dp.toPx()
+    for (i in layers downTo 1) {
+        val f = i / layers.toFloat()
+        val grow = spreadPx * f
+        val h = size.height + grow * 2f
+        drawRoundRect(
+            color = Color.Black.copy(alpha = perLayerAlpha),
+            topLeft = Offset(-grow, -grow + dy),
+            size = androidx.compose.ui.geometry.Size(size.width + grow * 2f, h),
+            cornerRadius = CornerRadius(h / 2f, h / 2f)
+        )
+    }
+}
+
+/**
  * 右手大拇指友好型 Q 弹扇形投递轮盘（左滑卡片后在右侧弧形绽放 3 枚磁吸槽位）：
  * - 上弧 / 正左 / 下弧呈自然大拇指扫掠弧线 `(` 排布，总扫动行程仅需左拉 ~45dp + 上下 ±22dp
  * - 选中槽位 Q 弹放大并带微弱磁吸拉近，配合卡片微倾角模拟「把签投进对应槽位」的手感
+ * - 继续左拉到底进入取消态：候选槽淡出右让，浮现「松手取消」胶囊，松手不执行任何动作，避免误触
  */
 @Composable
 private fun LeftSwipeThumbWheelOverlay(
     slots: List<TodayLeftSwipeAction>,
     activeSlotIndex: Int,
+    cancelArmed: Boolean,
     progressProvider: () -> Float,
     modifier: Modifier = Modifier
 ) {
@@ -2695,97 +2754,166 @@ private fun LeftSwipeThumbWheelOverlay(
     val reduceMotion = rememberReduceMotion()
     val pillShape = remember { RoundedCornerShape(999.dp) }
     val slideStartPx = remember(density) { with(density) { 18.dp.toPx() } }
+    val cancelProgressState = animateFloatAsState(
+        targetValue = if (cancelArmed) 1f else 0f,
+        animationSpec = spring(dampingRatio = 0.66f, stiffness = 520f),
+        label = "wheelCancelProgress"
+    )
 
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
-        horizontalAlignment = Alignment.End
-    ) {
-        slots.take(3).forEachIndexed { idx, action ->
-            val selected = activeSlotIndex == idx
-            val accent = leftSwipeActionAccent(action, tokens)
-            val icon = leftSwipeActionIcon(action)
+    Box(modifier = modifier, contentAlignment = Alignment.CenterEnd) {
+        Column(
+            modifier = Modifier.graphicsLayer {
+                // 进入取消态时：候选槽整体右移退让并淡出，把视觉焦点让给「松手取消」胶囊
+                val cp = if (reduceMotion) 0f else cancelProgressState.value
+                alpha = 1f - cp * 0.78f
+                translationX = cp * 14.dp.toPx()
+            },
+            verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.End
+        ) {
+            slots.take(3).forEachIndexed { idx, action ->
+                val selected = activeSlotIndex == idx
+                val accent = leftSwipeActionAccent(action, tokens)
+                val icon = leftSwipeActionIcon(action)
 
-            // 中槽先绽放、上下两槽微滞后交错弹入（仅在 graphicsLayer 读取 progressProvider，拖动手势全程零重组）
-            val staggerOffset = if (idx == 1) 0f else 0.14f
+                // 中槽先绽放、上下两槽微滞后交错弹入（仅在 graphicsLayer 读取 progressProvider，拖动手势全程零重组）
+                val staggerOffset = if (idx == 1) 0f else 0.14f
 
-            val slotScaleState = animateFloatAsState(
-                targetValue = if (reduceMotion) 1f else when {
-                    selected -> 1.13f
-                    activeSlotIndex >= 0 -> 0.88f
-                    else -> 0.94f
-                },
-                animationSpec = spring(dampingRatio = 0.52f, stiffness = 500f),
-                label = "wheelSlotScale_$idx"
-            )
-            // 右手大拇指自然弧线 `(`：上下两槽微左偏形成包覆弧度，选中时再微向左磁吸靠近卡片
-            val baseArcOffsetPx = remember(density, idx) { with(density) { (if (idx == 1) 0.dp else (-7).dp).toPx() } }
-            val activePullPx = remember(density) { with(density) { (-5).dp.toPx() } }
-            val slotShiftXPxState = animateFloatAsState(
-                targetValue = if (reduceMotion) 0f else baseArcOffsetPx + (if (selected) activePullPx else 0f),
-                animationSpec = spring(dampingRatio = 0.56f, stiffness = 480f),
-                label = "wheelSlotShiftX_$idx"
-            )
-
-            Surface(
-                modifier = Modifier
-                    .graphicsLayer {
-                        val clampedProgress = progressProvider().coerceIn(0f, 1f)
-                        val slotReveal = ((clampedProgress - staggerOffset) / (1f - staggerOffset)).coerceIn(0f, 1f)
-                        alpha = (slotReveal * if (selected) 1f else if (activeSlotIndex >= 0) 0.72f else 0.88f).coerceIn(0f, 1f)
-                        if (reduceMotion) {
-                            scaleX = 1f
-                            scaleY = 1f
-                            translationX = 0f
-                        } else {
-                            val pop = (0.55f + 0.45f * slotReveal) * slotScaleState.value
-                            val revealSqueeze = kotlin.math.sin(slotReveal * kotlin.math.PI).toFloat()
-                            transformOrigin = TransformOrigin(1f, 0.5f)
-                            scaleX = (pop * (1f + revealSqueeze * 0.08f)).coerceIn(0.45f, 1.24f)
-                            scaleY = (pop * (1f - revealSqueeze * 0.06f) * if (selected) 0.96f else 1f).coerceIn(0.45f, 1.18f)
-                            translationX = slotShiftXPxState.value + (1f - slotReveal) * slideStartPx
-                        }
+                val slotScaleState = animateFloatAsState(
+                    targetValue = if (reduceMotion) 1f else when {
+                        selected -> 1.13f
+                        activeSlotIndex >= 0 -> 0.88f
+                        else -> 0.94f
                     },
-                shape = pillShape,
-                color = if (selected) {
-                    if (tokens.isDark) Color(0xEB151C2B) else tokens.surfaceCardElevated
-                } else {
-                    if (tokens.isDark) Color(0xCC0D111A) else tokens.surfaceCard.copy(alpha = 0.94f)
-                },
-                border = BorderStroke(
-                    width = if (selected) 1.3.dp else 0.75.dp,
-                    color = if (selected) accent else accent.copy(alpha = if (tokens.isDark) 0.36f else 0.30f)
-                ),
-                shadowElevation = if (selected) 8.dp else 3.dp,
-                tonalElevation = 0.dp
-            ) {
-                Row(
+                    animationSpec = spring(dampingRatio = 0.52f, stiffness = 500f),
+                    label = "wheelSlotScale_$idx"
+                )
+                // 右手大拇指自然弧线 `(`：上下两槽微左偏形成包覆弧度，选中时再微向左磁吸靠近卡片
+                val baseArcOffsetPx = remember(density, idx) { with(density) { (if (idx == 1) 0.dp else (-7).dp).toPx() } }
+                val activePullPx = remember(density) { with(density) { (-5).dp.toPx() } }
+                val slotShiftXPxState = animateFloatAsState(
+                    targetValue = if (reduceMotion) 0f else baseArcOffsetPx + (if (selected) activePullPx else 0f),
+                    animationSpec = spring(dampingRatio = 0.56f, stiffness = 480f),
+                    label = "wheelSlotShiftX_$idx"
+                )
+
+                Box(
                     modifier = Modifier
+                        .graphicsLayer {
+                            val clampedProgress = progressProvider().coerceIn(0f, 1f)
+                            val slotReveal = ((clampedProgress - staggerOffset) / (1f - staggerOffset)).coerceIn(0f, 1f)
+                            alpha = (slotReveal * if (selected) 1f else if (activeSlotIndex >= 0) 0.72f else 0.88f).coerceIn(0f, 1f)
+                            if (reduceMotion) {
+                                scaleX = 1f
+                                scaleY = 1f
+                                translationX = 0f
+                            } else {
+                                val pop = (0.55f + 0.45f * slotReveal) * slotScaleState.value
+                                val revealSqueeze = kotlin.math.sin(slotReveal * kotlin.math.PI).toFloat()
+                                transformOrigin = TransformOrigin(1f, 0.5f)
+                                scaleX = (pop * (1f + revealSqueeze * 0.08f)).coerceIn(0.45f, 1.24f)
+                                scaleY = (pop * (1f - revealSqueeze * 0.06f) * if (selected) 0.96f else 1f).coerceIn(0.45f, 1.18f)
+                                translationX = slotShiftXPxState.value + (1f - slotReveal) * slideStartPx
+                            }
+                        }
+                        .drawBehind {
+                            drawWheelPillShadow(
+                                spreadPx = (if (selected) 4.4.dp else 2.2.dp).toPx(),
+                                peakAlpha = if (selected) 0.32f else 0.16f
+                            )
+                        }
+                        .clip(pillShape)
                         .background(
-                            if (selected) accent.copy(alpha = if (tokens.isDark) 0.28f else 0.16f)
-                            else accent.copy(alpha = if (tokens.isDark) 0.08f else 0.05f)
+                            if (selected) {
+                                if (tokens.isDark) Color(0xEB151C2B) else tokens.surfaceCardElevated
+                            } else {
+                                if (tokens.isDark) Color(0xCC0D111A) else tokens.surfaceCard.copy(alpha = 0.94f)
+                            }
                         )
-                        .padding(horizontal = 9.dp, vertical = 5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        .border(
+                            BorderStroke(
+                                width = if (selected) 1.3.dp else 0.75.dp,
+                                color = if (selected) accent else accent.copy(alpha = if (tokens.isDark) 0.36f else 0.30f)
+                            ),
+                            pillShape
+                        )
                 ) {
-                    Icon(
-                        imageVector = icon,
-                        contentDescription = action.label,
-                        tint = if (selected) accent else accent.copy(alpha = 0.84f),
-                        modifier = Modifier.size(13.dp)
-                    )
-                    Text(
-                        text = action.shortWheelLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                        fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                        color = if (selected) {
-                            if (tokens.isDark) Color.White else accent
-                        } else tokens.textPrimary.copy(alpha = 0.86f),
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                    Row(
+                        modifier = Modifier
+                            .background(
+                                if (selected) accent.copy(alpha = if (tokens.isDark) 0.28f else 0.16f)
+                                else accent.copy(alpha = if (tokens.isDark) 0.08f else 0.05f)
+                            )
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = action.label,
+                            tint = if (selected) accent else accent.copy(alpha = 0.84f),
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Text(
+                            text = action.shortWheelLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                            color = if (selected) {
+                                if (tokens.isDark) Color.White else accent
+                            } else tokens.textPrimary.copy(alpha = 0.86f),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
+            }
+        }
+
+        // 取消态提示胶囊：左滑到底后浮现，松手即取消本次左滑，不执行任何动作
+        Box(
+            modifier = Modifier
+                .graphicsLayer {
+                    val cp = cancelProgressState.value
+                    alpha = cp
+                    val s = if (reduceMotion) 1f else 0.82f + 0.18f * cp
+                    scaleX = s
+                    scaleY = s
+                    translationX = (1f - cp) * 10.dp.toPx()
+                }
+                .drawBehind {
+                    drawWheelPillShadow(spreadPx = 4.8.dp.toPx(), peakAlpha = 0.34f)
+                }
+                .clip(pillShape)
+                .background(if (tokens.isDark) Color(0xEB1B2434) else tokens.surfaceCardElevated)
+                .border(
+                    BorderStroke(
+                        width = 1.3.dp,
+                        color = if (tokens.isDark) Color.White.copy(alpha = 0.36f) else tokens.rimBorderStrong
+                    ),
+                    pillShape
+                )
+        ) {
+            Row(
+                modifier = Modifier
+                    .background(if (tokens.isDark) Color.White.copy(alpha = 0.06f) else tokens.surfaceSubtle.copy(alpha = 0.55f))
+                    .padding(horizontal = 11.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = "松手取消",
+                    tint = if (tokens.isDark) Color.White.copy(alpha = 0.88f) else tokens.textPrimary,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = "松手取消",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    fontWeight = FontWeight.SemiBold,
+                    color = if (tokens.isDark) Color.White else tokens.textPrimary,
+                    maxLines = 1,
+                    softWrap = false
+                )
             }
         }
     }
@@ -2794,7 +2922,7 @@ private fun LeftSwipeThumbWheelOverlay(
 /**
  * 方案 B：可自定义双槽位实体票据卡（锯齿邮票/登机牌风格）
  * - 默认单行极简，点击聚焦展开执行动作；双击直达详情
- * - 右滑撕票完成；左滑支持 Q 弹右手大拇指 3 槽扇形投递轮盘或单一快捷动作
+ * - 右滑撕票完成；左滑支持 Q 弹右手大拇指 3 槽扇形投递轮盘或单一快捷动作，继续左滑到底松手即取消本次左滑（避免误触）
  * - 支持按权重渐进内收的倒金字塔排版（展开聚焦时 Q 弹回弹至 100% 满宽）
  */
 @OptIn(ExperimentalFoundationApi::class)
@@ -2876,6 +3004,9 @@ fun CustomizableTaskTicketCard(
     val wheelVerticalStepPx = with(density) { 22.dp.toPx() }
     var triggeredThresholdHaptic by remember(task.id, task.status) { mutableStateOf(false) }
     var activeWheelSlot by remember(task.id, task.status) { mutableIntStateOf(-1) }
+    // 左滑到底的取消态：拉过 linear 段末端进入橡皮筋区即取消，松手不执行任何动作
+    var wheelCancelArmed by remember(task.id, task.status) { mutableStateOf(false) }
+    val wheelCancelHysteresisPx = with(density) { 10.dp.toPx() }
     val wheelSlots = remember(leftSwipeWheelSlots) {
         if (leftSwipeWheelSlots.size == 3) leftSwipeWheelSlots else TodayLeftSwipeAction.DEFAULT_WHEEL_SLOTS
     }
@@ -2916,8 +3047,8 @@ fun CustomizableTaskTicketCard(
         derivedStateOf {
             val sx = currentSwipeX()
             when {
-                sx > 12f -> 1
-                sx < -12f -> -1
+                sx > 16f -> 1
+                sx < -16f -> -1
                 else -> 0
             }
         }
@@ -3077,7 +3208,8 @@ fun CustomizableTaskTicketCard(
                 LeftSwipeThumbWheelOverlay(
                     slots = wheelSlots,
                     activeSlotIndex = activeWheelSlot,
-                    progressProvider = { ((-currentSwipeX() - 12f) / (wheelMaxPullPx * 0.72f)).coerceIn(0f, 1f) },
+                    cancelArmed = wheelCancelArmed,
+                    progressProvider = { ((-currentSwipeX() - 16f) / (wheelMaxPullPx * 0.72f)).coerceIn(0f, 1f) },
                     modifier = Modifier
                         .align(Alignment.CenterEnd)
                         .padding(end = 4.dp)
@@ -3171,7 +3303,8 @@ fun CustomizableTaskTicketCard(
                         Modifier.pointerInput(task.id, task.status, enableRightSwipe, canTodoLeftSwipe, useWheel, todayLeftSwipeAction) {
                             val velocityTracker = VelocityTracker()
                             val deadZonePx = with(density) { 10.dp.toPx() }
-                            val rubberDim = tearThresholdPx * 1.4f
+                            // 越界橡皮筋的余量：阈值 2.4 倍，拉过后仍能顺滑跟手滑出一大段再渐近减速
+                            val rubberDim = tearThresholdPx * 2.4f
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 if (isCompleting || latestSuppressHorizontalSwipe) return@awaitEachGesture
@@ -3200,6 +3333,7 @@ fun CustomizableTaskTicketCard(
                                 scope.launch { swipeOffsetX.stop() }
                                 triggeredThresholdHaptic = abs(rawDragX) >= tearThresholdPx
                                 activeWheelSlot = -1
+                                wheelCancelArmed = false
 
                                 var cancelled = false
                                 while (true) {
@@ -3234,10 +3368,22 @@ fun CustomizableTaskTicketCard(
                                             val visualLeft = if (pull <= wheelMaxPullPx) {
                                                 pull * 0.90f
                                             } else {
-                                                wheelMaxPullPx * 0.90f + TaskBrainMotion.rubberband(pull - wheelMaxPullPx, wheelMaxPullPx * 0.55f)
+                                                // 越界段以同一斜率 0.90 接入软阻尼：进取消态后继续滑出一段再渐近减速，不「撞墙」
+                                                wheelMaxPullPx * 0.90f + TaskBrainMotion.softRubberband(pull - wheelMaxPullPx, wheelMaxPullPx * 1.45f, 0.90f)
                                             }
                                             dragVisualX.floatValue = -visualLeft
-                                            if (visualLeft >= wheelEngagePx) {
+                                            // 左滑到底（越过 linear 段末端进入橡皮筋）即进入取消态：清空槽位选中，松手不做任何操作
+                                            if (!wheelCancelArmed && pull >= wheelMaxPullPx) {
+                                                wheelCancelArmed = true
+                                                activeWheelSlot = -1
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            } else if (wheelCancelArmed && pull < wheelMaxPullPx - wheelCancelHysteresisPx) {
+                                                wheelCancelArmed = false
+                                                view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                            }
+                                            if (wheelCancelArmed) {
+                                                if (activeWheelSlot != -1) activeWheelSlot = -1
+                                            } else if (visualLeft >= wheelEngagePx) {
                                                 val targetSlot = when {
                                                     rawDragY < -wheelVerticalStepPx -> 0
                                                     rawDragY > wheelVerticalStepPx -> 2
@@ -3253,11 +3399,13 @@ fun CustomizableTaskTicketCard(
                                             }
                                         } else {
                                             if (activeWheelSlot != -1) activeWheelSlot = -1
+                                            if (wheelCancelArmed) wheelCancelArmed = false
                                             val sign = if (rawDragX >= 0f) 1f else -1f
                                             val visualX = if (absRaw <= tearThresholdPx) {
                                                 rawDragX * 0.92f
                                             } else {
-                                                sign * (tearThresholdPx * 0.92f + TaskBrainMotion.rubberband(absRaw - tearThresholdPx, rubberDim))
+                                                // 阈值处速度连续（0.92 切入），越界后渐进加重阻尼但不「撞墙」僵死
+                                                sign * (tearThresholdPx * 0.92f + TaskBrainMotion.softRubberband(absRaw - tearThresholdPx, rubberDim, 0.92f))
                                             }
                                             dragVisualX.floatValue = visualX
                                             if (abs(visualX) >= tearThresholdPx && !triggeredThresholdHaptic) {
@@ -3269,12 +3417,15 @@ fun CustomizableTaskTicketCard(
                                         }
                                     } else {
                                         if (activeWheelSlot != -1) activeWheelSlot = -1
+                                        if (wheelCancelArmed) wheelCancelArmed = false
                                         if (dragVisualX.floatValue != 0f) dragVisualX.floatValue = 0f
                                     }
                                 }
 
                                 val chosenSlot = activeWheelSlot
                                 activeWheelSlot = -1
+                                val wasCancelArmed = wheelCancelArmed
+                                wheelCancelArmed = false
                                 val vx = if (cancelled) 0f else velocityTracker.calculateVelocity().x
                                 val currentX = dragVisualX.floatValue
                                 val projectedX = currentX + TaskBrainMotion.projectMomentum(vx, decelerationRate = 0.990f)
@@ -3287,7 +3438,7 @@ fun CustomizableTaskTicketCard(
                                     when {
                                         isTodo && enableRightSwipe && rightTriggered ->
                                             triggerTearComplete(currentX)
-                                        canTodoLeftSwipe && useWheel && chosenSlot in 0..2 ->
+                                        canTodoLeftSwipe && useWheel && !wasCancelArmed && chosenSlot in 0..2 ->
                                             triggerTodoLeftSwipe(latestWheelSlots[chosenSlot], currentX, vx)
                                         canTodoLeftSwipe && !useWheel && leftTriggered ->
                                             triggerTodoLeftSwipe(todayLeftSwipeAction, currentX, vx)
