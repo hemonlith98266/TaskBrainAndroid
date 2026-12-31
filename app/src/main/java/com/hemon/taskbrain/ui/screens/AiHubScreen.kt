@@ -6,7 +6,6 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -214,8 +213,8 @@ fun AiHubScreen(
     }
     val hasMainKey = settings.apiKey.isNotBlank()
 
-    // 手动排序状态：拖拽期间列表布局保持原顺序，只让被拖行跟手、其余行平滑让位一个行高；
-    // 松手时一次性提交新顺序并把被拖行弹回新槽位（残差 ≤ 半行高，弹簧归零），全程不闪不跳
+    // 手动排序状态：拖拽期间列表布局保持原顺序，被拖行跟手、其余行按手指越过的距离连续让位；
+    // 所有行的位移都在绘制相位求值（不触发重组、不依赖逐行动画状态），松手时一次性提交新顺序再整体弹簧归零
     val density = LocalDensity.current
     val dividerPx = with(density) { 0.7.dp.toPx() }
     val coroutineScope = rememberCoroutineScope()
@@ -223,10 +222,11 @@ fun AiHubScreen(
     var dragSettling by remember { mutableStateOf(false) }
     var localOrderIds by remember { mutableStateOf<List<String>?>(null) }
     var dragOriginIndex by remember { mutableIntStateOf(-1) }
-    var dragTargetIndex by remember { mutableIntStateOf(-1) }
     var dragRawOffsetY by remember { mutableFloatStateOf(0f) }
-    var dragSettleBase by remember { mutableFloatStateOf(0f) }
-    var dragSettleProgress by remember { mutableFloatStateOf(0f) }
+    var dragLastStep by remember { mutableIntStateOf(0) }
+    var dragOldIds by remember { mutableStateOf<List<String>>(emptyList()) }
+    var settleRawOffsetY by remember { mutableFloatStateOf(0f) }
+    var settleProgress by remember { mutableFloatStateOf(0f) }
     var measuredRowContentH by remember { mutableFloatStateOf(0f) }
 
     val displayBackups = remember(backupProfiles, localOrderIds) {
@@ -247,26 +247,36 @@ fun AiHubScreen(
         }
     }
 
-    // 松手/取消后的收尾：让被拖行的残余位移按 1→0 的进度弹簧归零，随后复位全部拖拽状态
-    val settleDraggedRow: (Float) -> Unit = { residualPx ->
-        dragSettleBase = residualPx
-        dragSettleProgress = 0f
+    // 某行在「拖拽开始时的顺序」中的位移（px）：被拖行 = 手指位移 raw；上方行被越过后向下让一整行、下方行向上让一整行，
+    // 且随手指连续推进（raw 越过半行时该行正好让位一半），因此邻居永远和被拖行贴合同步，不需要逐行 spring
+    val oldShiftFor: (Int, Float, Int, Float) -> Float = { oldIdx, raw, origin, step ->
+        when {
+            oldIdx == origin -> raw
+            oldIdx < origin -> (-raw - (origin - 1 - oldIdx) * step).coerceIn(0f, step)
+            else -> -(raw - (oldIdx - origin - 1) * step).coerceIn(0f, step)
+        }
+    }
+
+    // 松手/取消后的统一收尾：所有行按各自残留位移从 1→0 弹簧归零，随后复位全部拖拽状态
+    val beginDragSettle: () -> Unit = {
         dragSettling = true
+        settleProgress = 0f
         coroutineScope.launch {
             animate(
                 initialValue = 0f,
                 targetValue = 1f,
-                animationSpec = spring(dampingRatio = 0.80f, stiffness = 520f)
+                animationSpec = spring(dampingRatio = 0.86f, stiffness = 460f)
             ) { value, _ ->
-                dragSettleProgress = value
+                settleProgress = value
             }
             draggingBackupId = null
             dragSettling = false
             dragOriginIndex = -1
-            dragTargetIndex = -1
             dragRawOffsetY = 0f
-            dragSettleBase = 0f
-            dragSettleProgress = 0f
+            dragLastStep = 0
+            dragOldIds = emptyList()
+            settleRawOffsetY = 0f
+            settleProgress = 0f
         }
     }
 
@@ -613,69 +623,68 @@ fun AiHubScreen(
                                 )
                             }
                         } else {
-                            val stepPx = (measuredRowContentH + dividerPx).coerceAtLeast(1f)
                             val activeDragId = draggingBackupId
-                            val dragDisplacing = activeDragId != null && !dragSettling
                             displayBackups.forEachIndexed { idx, profile ->
                                 key(profile.id) {
                                     val isThisDragged = activeDragId == profile.id
-                                    // 其它行被拖拽行跨过时整行让位一个行高；松手提交顺序那一帧用 snap() 立即归零，与布局换位同帧完成
-                                    val displacedTarget = if (dragDisplacing && !isThisDragged) {
-                                        when {
-                                            dragTargetIndex < dragOriginIndex && idx in dragTargetIndex until dragOriginIndex -> stepPx
-                                            dragTargetIndex > dragOriginIndex && idx in (dragOriginIndex + 1)..dragTargetIndex -> -stepPx
-                                            else -> 0f
+                                    // 位移全部在绘制相位求值：拖拽中被拖行跟手、其余行连续让位（布局顺序不变）；
+                                    // 松手提交新顺序后，按「旧位移 − 新布局位移」的残差随 settleProgress 弹簧归零
+                                    val offsetYProvider = offsetProvider@{
+                                        if (draggingBackupId == null) return@offsetProvider 0f
+                                        val step = (measuredRowContentH + dividerPx).coerceAtLeast(1f)
+                                        val origin = dragOriginIndex
+                                        val oldIdx = dragOldIds.indexOf(profile.id)
+                                        if (origin < 0 || oldIdx < 0) return@offsetProvider 0f
+                                        if (!dragSettling) {
+                                            oldShiftFor(oldIdx, dragRawOffsetY, origin, step)
+                                        } else {
+                                            (oldShiftFor(oldIdx, settleRawOffsetY, origin, step) - step * (idx - oldIdx)) * (1f - settleProgress)
                                         }
-                                    } else {
-                                        0f
                                     }
-                                    val shiftY by animateFloatAsState(
-                                        targetValue = displacedTarget,
-                                        animationSpec = if (dragSettling) snap() else spring(dampingRatio = 0.82f, stiffness = 520f),
-                                        label = "s4BackupRowShift"
-                                    )
+                                    val scaleProvider = scaleProvider@{
+                                        when {
+                                            !isThisDragged -> 1f
+                                            dragSettling -> 1f + 0.012f * (1f - settleProgress)
+                                            else -> 1.012f
+                                        }
+                                    }
                                     S4BackupRow(
                                         rank = idx + 1,
                                         profile = profile,
                                         health = profileHealthMap[profile.id],
                                         isCheckingHealth = isCheckingAllProfiles,
                                         isDraggedRow = isThisDragged,
-                                        dragTranslationYProvider = {
-                                            when {
-                                                !isThisDragged -> 0f
-                                                dragSettling -> dragSettleBase * (1f - dragSettleProgress)
-                                                else -> dragRawOffsetY
-                                            }
-                                        },
-                                        dragScaleProvider = {
-                                            if (!isThisDragged) 1f
-                                            else if (dragSettling) 1f + 0.012f * (1f - dragSettleProgress)
-                                            else 1.012f
-                                        },
-                                        shiftY = shiftY,
+                                        offsetYProvider = offsetYProvider,
+                                        scaleProvider = scaleProvider,
                                         onMeasureRowHeight = { hPx -> measuredRowContentH = hPx.toFloat() },
                                         onHandleDragStart = {
-                                            // 上一行的落位弹簧（~0.3s）没结束时不抢跑，避免两段拖拽状态互相覆盖
+                                            // 上一轮落位弹簧没结束时不抢跑，避免两段拖拽状态互相覆盖
                                             if (!dragSettling) {
-                                                val origin = backupProfiles.indexOfFirst { it.id == profile.id }.coerceAtLeast(0)
+                                                val order = displayBackups.map { it.id }
+                                                val origin = order.indexOf(profile.id).coerceAtLeast(0)
                                                 draggingBackupId = profile.id
                                                 dragSettling = false
                                                 dragOriginIndex = origin
-                                                dragTargetIndex = origin
+                                                dragOldIds = order
                                                 dragRawOffsetY = 0f
-                                                dragSettleBase = 0f
-                                                dragSettleProgress = 0f
+                                                dragLastStep = 0
+                                                settleRawOffsetY = 0f
+                                                settleProgress = 0f
                                                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                             }
                                         },
                                         onHandleDragDelta = { deltaY ->
                                             if (draggingBackupId == profile.id && !dragSettling) {
-                                                dragRawOffsetY += deltaY
                                                 val step = (measuredRowContentH + dividerPx).coerceAtLeast(1f)
-                                                val target = (dragOriginIndex + (dragRawOffsetY / step).roundToInt())
-                                                    .coerceIn(0, backupProfiles.lastIndex.coerceAtLeast(0))
-                                                if (target != dragTargetIndex) {
-                                                    dragTargetIndex = target
+                                                val origin = dragOriginIndex
+                                                val count = dragOldIds.size
+                                                val minOffset = -origin * step
+                                                val maxOffset = (count - 1 - origin).coerceAtLeast(0) * step
+                                                val next = (dragRawOffsetY + deltaY).coerceIn(minOffset, maxOffset)
+                                                dragRawOffsetY = next
+                                                val stepIndex = (next / step).roundToInt()
+                                                if (stepIndex != dragLastStep) {
+                                                    dragLastStep = stepIndex
                                                     haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                                                 }
                                             }
@@ -683,26 +692,26 @@ fun AiHubScreen(
                                         onHandleDragEnd = {
                                             if (draggingBackupId == profile.id && !dragSettling) {
                                                 val step = (measuredRowContentH + dividerPx).coerceAtLeast(1f)
-                                                val origin = dragOriginIndex.coerceAtLeast(0)
-                                                val target = dragTargetIndex.coerceIn(0, backupProfiles.lastIndex.coerceAtLeast(0))
-                                                val delta = dragRawOffsetY
-                                                if (target != origin) {
-                                                    val ids = backupProfiles.map { it.id }.toMutableList()
-                                                    if (profile.id in ids && origin in ids.indices) {
-                                                        ids.removeAt(origin)
-                                                        ids.add(target.coerceIn(0, ids.size), profile.id)
-                                                        // 立即用新顺序渲染（同一帧里被拖行落到 target 槽，其余行用 snap 归零让位偏移）
-                                                        localOrderIds = ids
-                                                        onSetAiBackupOrder(ids)
-                                                    }
+                                                val origin = dragOriginIndex
+                                                val raw = dragRawOffsetY
+                                                val count = dragOldIds.size
+                                                val k = (raw / step).roundToInt().coerceIn(-origin, (count - 1 - origin).coerceAtLeast(0))
+                                                if (k != 0) {
+                                                    val ids = dragOldIds.toMutableList()
+                                                    val moved = ids.removeAt(origin)
+                                                    ids.add((origin + k).coerceIn(0, ids.size), moved)
+                                                    // 立即用新顺序渲染（同一帧里各行按残差公式无跳变接续）
+                                                    localOrderIds = ids
+                                                    onSetAiBackupOrder(ids)
                                                 }
-                                                // 换序后被拖行布局槽位已是 target，补偿「手指位置 - 新槽位」的残差再弹簧归零
-                                                settleDraggedRow(delta - (target - origin) * step)
+                                                settleRawOffsetY = raw
+                                                beginDragSettle()
                                             }
                                         },
                                         onHandleDragCancel = {
                                             if (draggingBackupId == profile.id && !dragSettling) {
-                                                settleDraggedRow(dragRawOffsetY)
+                                                settleRawOffsetY = dragRawOffsetY
+                                                beginDragSettle()
                                             }
                                         },
                                         onSetAsMain = {
@@ -1092,9 +1101,8 @@ private fun S4BackupRow(
     onEdit: () -> Unit,
     modifier: Modifier = Modifier,
     isDraggedRow: Boolean = false,
-    dragTranslationYProvider: () -> Float = { 0f },
-    dragScaleProvider: () -> Float = { 1f },
-    shiftY: Float = 0f,
+    offsetYProvider: () -> Float = { 0f },
+    scaleProvider: () -> Float = { 1f },
     onMeasureRowHeight: (Int) -> Unit = {},
     onHandleDragStart: () -> Unit = {},
     onHandleDragDelta: (Float) -> Unit = {},
@@ -1112,16 +1120,21 @@ private fun S4BackupRow(
         profile.model.substringAfterLast('/').ifBlank { "未设模型" }
     }
 
+    // 外层只负责整行（含分隔线）的纵向位移与层级；位移在绘制相位读取，拖拽过程不触发任何重组
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .zIndex(if (isDraggedRow) 2f else 0f)
+            .graphicsLayer { translationY = offsetYProvider() }
+    ) {
     S4SheetDivider()
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .zIndex(if (isDraggedRow) 2f else 0f)
             .graphicsLayer {
-                translationY = if (isDraggedRow) dragTranslationYProvider() else shiftY
                 if (isDraggedRow) {
                     // 被拖起的行轻微放大 1.2%，配合浮动圆角卡片与落影，明确“从列表里拿起来了”；落位后随进度收回
-                    val s = dragScaleProvider()
+                    val s = scaleProvider()
                     scaleX = s
                     scaleY = s
                 }
@@ -1312,6 +1325,7 @@ private fun S4BackupRow(
                 }
             }
         }
+    }
     }
 }
 
