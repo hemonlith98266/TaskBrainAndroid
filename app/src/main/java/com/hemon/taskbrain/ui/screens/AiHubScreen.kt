@@ -156,7 +156,7 @@ private sealed interface AiEditTarget {
  * 全屏沉浸式「AI 模型中心 · 杂志级铭牌 Sheet」（方案 4 原稿 1:1 落地）：
  * - 左上大号瑞士排版标题「AI 模型」+ 方案数与自动切换状态副标题；右上 36dp 玻璃圆钮收口测速 / 全局设置 / 返回
  * - 主视觉区：当前主力大标题直接排在极光上 + 右侧 86×86dp 圆角水晶玻璃铭牌托官方 Logo（点击铭牌编辑主力）
- * - 下方一整块 26dp 圆角半透毛玻璃 Sheet：备用通道按切换顺序编号，点行或「设为」切为主力，长按行编辑该方案
+ * - 下方一整块 26dp 圆角半透毛玻璃 Sheet：备用通道按切换顺序编号，点行即切为主力（不再单列「设为」按钮），长按行编辑该方案
  * - Sheet 底部集成：添加备用模型方案、异常自动切换开关、全局偏好入口（无球体与大穹顶）
  */
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
@@ -560,7 +560,7 @@ fun AiHubScreen(
                     }
                 }
 
-                // 3. 毛玻璃面板 .sheet：备用通道按切换顺序编号 + 设为按钮 + 添加行 + 自动切换开关 + 全局偏好
+                // 3. 毛玻璃面板 .sheet：备用通道按切换顺序编号（点行切主力）+ 添加行 + 自动切换开关 + 全局偏好
                 Surface(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -599,7 +599,7 @@ fun AiHubScreen(
                                 maxLines = 1
                             )
                             Text(
-                                text = if (backupProfiles.isEmpty()) "暂无备用" else "拖动排序 · 长按编辑",
+                                text = if (backupProfiles.isEmpty()) "暂无备用" else "点行切换 · 长按编辑",
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, letterSpacing = 0.3.sp),
                                 fontWeight = FontWeight.Normal,
                                 color = if (isDark) Color(0xFFE2EEFF).copy(alpha = 0.55f) else tokens.textMuted,
@@ -1089,7 +1089,7 @@ private fun S4SheetDivider() {
     )
 }
 
-/** 方案 4 备用通道行 .srow：序号（切换顺位）+ 38dp Logo 方托 + 名称/型号 + 延迟 + 「设为」胶囊 */
+/** 方案 4 备用通道行 .srow：序号（切换顺位）+ 38dp Logo 方托 + 名称/型号 + 延迟（整行点击切为主力，长按编辑） */
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun S4BackupRow(
@@ -1220,7 +1220,8 @@ private fun S4BackupRow(
         }
 
         Column(modifier = Modifier.weight(1f)) {
-            // 第一行：名称（可让位省略）+ 延迟 + 「设为」；第二行：型号独占整列宽度，长型号不再被挤成「nemotron-…」
+            // 第一行：名称（weight 占满剩余宽度）+ 延迟右对齐；第二行：型号独占整列宽度，长型号不再被挤成「nemotron-…」。
+            // 整行点击即切为主力、长按编辑，不再额外挂一个和点行重复、语义不明的「设为」胶囊。
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -1263,23 +1264,6 @@ private fun S4BackupRow(
                     },
                     maxLines = 1
                 )
-
-                Surface(
-                    modifier = Modifier.bounceClick(onClick = onSetAsMain),
-                    shape = RoundedCornerShape(999.dp),
-                    color = if (isDark) Color.White.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.95f),
-                    border = BorderStroke(0.8.dp, if (isDark) Color.White.copy(alpha = 0.14f) else tokens.rimBorderStrong),
-                    tonalElevation = 0.dp
-                ) {
-                    Text(
-                        text = "设为",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 14.sp),
-                        fontWeight = FontWeight.Medium,
-                        color = if (isDark) Color.White.copy(alpha = 0.88f) else tokens.textPrimary,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        maxLines = 1
-                    )
-                }
             }
             Spacer(modifier = Modifier.height(2.dp))
             Text(
