@@ -1849,6 +1849,8 @@ fun MetallicSpotlightTaskCard(
     val isDraggingSwipe = remember(task.id) { mutableStateOf(false) }
     val dragVisualX = remember(task.id) { mutableFloatStateOf(0f) }
     val swipeThresholdPx = with(density) { 96.dp.toPx() }
+    // 右滑完成判定线：卡片视觉位移需达 140dp（手指约半屏行程，须穿过橡皮筋段才够得到），防止轻扫误触完成
+    val swipeCommitPx = with(density) { 140.dp.toPx() }
     val wheelEngagePx = with(density) { 42.dp.toPx() }
     val wheelMaxPullPx = with(density) { 112.dp.toPx() }
     val wheelVerticalStepPx = with(density) { 22.dp.toPx() }
@@ -1901,8 +1903,8 @@ fun MetallicSpotlightTaskCard(
             }
         }
     }
-    val pastRightThreshold by remember(task.id, swipeThresholdPx) {
-        derivedStateOf { currentSwipeX() >= swipeThresholdPx }
+    val pastRightThreshold by remember(task.id, swipeCommitPx) {
+        derivedStateOf { currentSwipeX() >= swipeCommitPx }
     }
     val pastLeftThreshold by remember(task.id, swipeThresholdPx) {
         derivedStateOf { -currentSwipeX() >= swipeThresholdPx }
@@ -1991,6 +1993,8 @@ fun MetallicSpotlightTaskCard(
                             val deadZonePx = with(density) { 10.dp.toPx() }
                             // 越界橡皮筋的余量：阈值 2.4 倍，拉过后仍能顺滑跟手滑出一大段再渐近减速
                             val rubberDim = swipeThresholdPx * 2.4f
+                            // 甩动完成的出手速度下限（按 dp 折算，保证不同密度设备手感一致）
+                            val flickMinVx = with(density) { 320.dp.toPx() }
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 if (isSwipingDone) return@awaitEachGesture
@@ -2082,10 +2086,12 @@ fun MetallicSpotlightTaskCard(
                                                 sign * (swipeThresholdPx * 0.92f + TaskBrainMotion.softRubberband(pull - swipeThresholdPx, rubberDim, 0.92f))
                                             }
                                             dragVisualX.floatValue = visualX
-                                            if (abs(visualX) >= swipeThresholdPx && !triggeredThresholdHaptic) {
+                                            // 右侧（完成）需拉到完成判定线才给「已到位」触感，左侧单槽位动作维持原阈值
+                                            val armThresholdPx = if (dragX >= 0f) swipeCommitPx else swipeThresholdPx
+                                            if (abs(visualX) >= armThresholdPx && !triggeredThresholdHaptic) {
                                                 triggeredThresholdHaptic = true
                                                 view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                            } else if (abs(visualX) < swipeThresholdPx * 0.85f && triggeredThresholdHaptic) {
+                                            } else if (abs(visualX) < armThresholdPx * 0.85f && triggeredThresholdHaptic) {
                                                 triggeredThresholdHaptic = false
                                             }
                                         }
@@ -2106,8 +2112,13 @@ fun MetallicSpotlightTaskCard(
                                 val flyTargetPx = (cardWidthPx.floatValue.takeIf { it > 1f } ?: 1080f) * 1.15f
                                 val flyDur = if (reduceMotion) 120 else 200
                                 val fadeDur = if (reduceMotion) 110 else 180
+                                // 右滑完成判定（防误触）：
+                                // 1) 卡片位移直接拉过完成线 140dp；
+                                // 2) 或已拉过完成线的 68%（≥95dp）且继续猛甩（≥320dp/s）且动量投影落点 ≥154dp，
+                                //    不再允许「只拉出十几 dp 的快速轻扫」靠投影外推直接判完成。
                                 val rightCommit = enableRightSwipe && vx >= -220f &&
-                                    (current >= swipeThresholdPx || (current > deadZonePx && vx > 110f && projectedX >= swipeThresholdPx * 1.15f))
+                                    (current >= swipeCommitPx ||
+                                        (current >= swipeCommitPx * 0.68f && vx > flickMinVx && projectedX >= swipeCommitPx * 1.10f))
                                 val leftSingleCommit = canLeftSwipe && !useWheel && vx <= 220f &&
                                     (current <= -swipeThresholdPx || (current < -deadZonePx && vx < -110f && projectedX <= -swipeThresholdPx * 1.15f))
 
@@ -3000,6 +3011,8 @@ fun CustomizableTaskTicketCard(
     val isDraggingSwipe = remember(task.id, task.status) { mutableStateOf(false) }
     val dragVisualX = remember(task.id, task.status) { mutableFloatStateOf(0f) }
     val tearThresholdPx = with(density) { 88.dp.toPx() }
+    // 右滑撕票完成/恢复判定线：与聚光卡统一为 140dp 视觉位移（手指约半屏行程），防止轻扫误触
+    val tearCommitPx = with(density) { 140.dp.toPx() }
     val wheelEngagePx = with(density) { 42.dp.toPx() }
     val wheelMaxPullPx = with(density) { 112.dp.toPx() }
     val wheelVerticalStepPx = with(density) { 22.dp.toPx() }
@@ -3054,8 +3067,8 @@ fun CustomizableTaskTicketCard(
             }
         }
     }
-    val pastRightThreshold by remember(task.id, task.status, tearThresholdPx) {
-        derivedStateOf { currentSwipeX() >= tearThresholdPx }
+    val pastRightThreshold by remember(task.id, task.status, tearCommitPx) {
+        derivedStateOf { currentSwipeX() >= tearCommitPx }
     }
     val pastLeftThreshold by remember(task.id, task.status, tearThresholdPx) {
         derivedStateOf { -currentSwipeX() >= tearThresholdPx }
@@ -3306,6 +3319,8 @@ fun CustomizableTaskTicketCard(
                             val deadZonePx = with(density) { 10.dp.toPx() }
                             // 越界橡皮筋的余量：阈值 2.4 倍，拉过后仍能顺滑跟手滑出一大段再渐近减速
                             val rubberDim = tearThresholdPx * 2.4f
+                            // 甩动完成的出手速度下限（按 dp 折算，保证不同密度设备手感一致）
+                            val flickMinVx = with(density) { 320.dp.toPx() }
                             awaitEachGesture {
                                 val down = awaitFirstDown(requireUnconsumed = false)
                                 if (isCompleting || latestSuppressHorizontalSwipe) return@awaitEachGesture
@@ -3409,10 +3424,12 @@ fun CustomizableTaskTicketCard(
                                                 sign * (tearThresholdPx * 0.92f + TaskBrainMotion.softRubberband(absRaw - tearThresholdPx, rubberDim, 0.92f))
                                             }
                                             dragVisualX.floatValue = visualX
-                                            if (abs(visualX) >= tearThresholdPx && !triggeredThresholdHaptic) {
+                                            // 右侧（撕票完成/恢复）需拉到完成判定线才给「已到位」触感，左侧动作维持原阈值
+                                            val armThresholdPx = if (rawDragX >= 0f) tearCommitPx else tearThresholdPx
+                                            if (abs(visualX) >= armThresholdPx && !triggeredThresholdHaptic) {
                                                 triggeredThresholdHaptic = true
                                                 view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
-                                            } else if (abs(visualX) < tearThresholdPx * 0.85f && triggeredThresholdHaptic) {
+                                            } else if (abs(visualX) < armThresholdPx * 0.85f && triggeredThresholdHaptic) {
                                                 triggeredThresholdHaptic = false
                                             }
                                         }
@@ -3430,8 +3447,10 @@ fun CustomizableTaskTicketCard(
                                 val vx = if (cancelled) 0f else velocityTracker.calculateVelocity().x
                                 val currentX = dragVisualX.floatValue
                                 val projectedX = currentX + TaskBrainMotion.projectMomentum(vx, decelerationRate = 0.990f)
+                                // 右滑完成判定（防误触）：过完成线 140dp，或已拉过 68% 后再猛甩且投影落点 ≥154dp
                                 val rightTriggered = vx >= -220f &&
-                                    (currentX >= tearThresholdPx || (currentX > deadZonePx && vx > 110f && projectedX >= tearThresholdPx * 1.15f))
+                                    (currentX >= tearCommitPx ||
+                                        (currentX >= tearCommitPx * 0.68f && vx > flickMinVx && projectedX >= tearCommitPx * 1.10f))
                                 val leftTriggered = vx <= 220f &&
                                     (currentX <= -tearThresholdPx || (currentX < -deadZonePx && vx < -110f && projectedX <= -tearThresholdPx * 1.15f))
 
