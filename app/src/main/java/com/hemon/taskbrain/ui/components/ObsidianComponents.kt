@@ -231,7 +231,6 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.exp
-import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -2773,33 +2772,13 @@ private fun leftSwipeActionIcon(action: TodayLeftSwipeAction): ImageVector = whe
 }
 
 /**
- * 自绘胶囊柔影：用多层同心胶囊叠加出贴地柔影（零 RenderNode 阴影）。
- * 此前用 Material Surface 的 shadowElevation，超大圆角胶囊在真机 HWUI 阴影网格上会画歪，
- * 选中态胶囊左侧会多出一条约 10dp 宽的暗色方块；改为纯自绘后彻底规避。
- */
-private fun DrawScope.drawWheelPillShadow(spreadPx: Float, peakAlpha: Float) {
-    if (spreadPx <= 0f || peakAlpha <= 0f) return
-    val layers = 5
-    val perLayerAlpha = 1f - (1f - peakAlpha).pow(1f / layers)
-    val dy = 1.2.dp.toPx()
-    for (i in layers downTo 1) {
-        val f = i / layers.toFloat()
-        val grow = spreadPx * f
-        val h = size.height + grow * 2f
-        drawRoundRect(
-            color = Color.Black.copy(alpha = perLayerAlpha),
-            topLeft = Offset(-grow, -grow + dy),
-            size = androidx.compose.ui.geometry.Size(size.width + grow * 2f, h),
-            cornerRadius = CornerRadius(h / 2f, h / 2f)
-        )
-    }
-}
-
-/**
  * 右手大拇指友好型 Q 弹扇形投递轮盘（左滑卡片后在右侧弧形绽放 3 枚磁吸槽位）：
  * - 上弧 / 正左 / 下弧呈自然大拇指扫掠弧线 `(` 排布，总扫动行程仅需左拉 ~45dp + 上下 ±22dp
  * - 选中槽位 Q 弹放大并带微弱磁吸拉近，配合卡片微倾角模拟「把签投进对应槽位」的手感
  * - 继续左拉到底进入取消态：候选槽淡出右让，浮现「松手取消」胶囊，松手不执行任何动作，避免误触
+ * - 质感全部做在圆角轮廓内（底色竖向渐变 + 顶部提亮/底部内暗化叠层），不画越界外扩阴影：
+ *   槽位挂在 graphicsLayer 上，图层边界等于胶囊外接矩形，任何外扩到矩形外的柔影都会被边界裁掉，
+ *   只在「圆角外、矩形内」的角落残留出一块直角的暗色方块，看起来就像胶囊多长了一个角
  */
 @Composable
 private fun LeftSwipeThumbWheelOverlay(
@@ -2876,18 +2855,22 @@ private fun LeftSwipeThumbWheelOverlay(
                                 translationX = slotShiftXPxState.value + (1f - slotReveal) * slideStartPx
                             }
                         }
-                        .drawBehind {
-                            drawWheelPillShadow(
-                                spreadPx = (if (selected) 4.4.dp else 2.2.dp).toPx(),
-                                peakAlpha = if (selected) 0.32f else 0.16f
-                            )
-                        }
                         .clip(pillShape)
                         .background(
                             if (selected) {
-                                if (tokens.isDark) Color(0xEB151C2B) else tokens.surfaceCardElevated
+                                if (tokens.isDark) {
+                                    Brush.verticalGradient(listOf(Color(0xF21A2438), Color(0xEB111827)))
+                                } else {
+                                    Brush.verticalGradient(listOf(tokens.surfaceCardElevated, tokens.surfaceCard))
+                                }
                             } else {
-                                if (tokens.isDark) Color(0xCC0D111A) else tokens.surfaceCard.copy(alpha = 0.94f)
+                                if (tokens.isDark) {
+                                    Brush.verticalGradient(listOf(Color(0xD20F1522), Color(0xCC0A0F18)))
+                                } else {
+                                    Brush.verticalGradient(
+                                        listOf(tokens.surfaceCard.copy(alpha = 0.95f), tokens.surfaceCard.copy(alpha = 0.90f))
+                                    )
+                                }
                             }
                         )
                         .border(
@@ -2898,6 +2881,18 @@ private fun LeftSwipeThumbWheelOverlay(
                             pillShape
                         )
                 ) {
+                    // 内质感叠层：顶部柔和提亮 + 底部内暗化，全部落在圆角轮廓内，不会越界被图层边界裁出直角暗块
+                    Box(
+                        modifier = Modifier
+                            .matchParentSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    0f to Color.White.copy(alpha = if (selected) 0.11f else 0.055f),
+                                    0.42f to Color.Transparent,
+                                    1f to Color.Black.copy(alpha = if (tokens.isDark) 0.18f else 0.06f)
+                                )
+                            )
+                    )
                     Row(
                         modifier = Modifier
                             .background(
@@ -2940,11 +2935,11 @@ private fun LeftSwipeThumbWheelOverlay(
                     scaleY = s
                     translationX = (1f - cp) * 10.dp.toPx()
                 }
-                .drawBehind {
-                    drawWheelPillShadow(spreadPx = 4.8.dp.toPx(), peakAlpha = 0.34f)
-                }
                 .clip(pillShape)
-                .background(if (tokens.isDark) Color(0xEB1B2434) else tokens.surfaceCardElevated)
+                .background(
+                    if (tokens.isDark) Brush.verticalGradient(listOf(Color(0xF21F2B40), Color(0xEB141D2C)))
+                    else Brush.verticalGradient(listOf(tokens.surfaceCardElevated, tokens.surfaceCard))
+                )
                 .border(
                     BorderStroke(
                         width = 1.3.dp,
@@ -2953,6 +2948,17 @@ private fun LeftSwipeThumbWheelOverlay(
                     pillShape
                 )
         ) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .background(
+                        Brush.verticalGradient(
+                            0f to Color.White.copy(alpha = if (tokens.isDark) 0.13f else 0.0f),
+                            0.42f to Color.Transparent,
+                            1f to Color.Black.copy(alpha = if (tokens.isDark) 0.20f else 0.06f)
+                        )
+                    )
+            )
             Row(
                 modifier = Modifier
                     .background(if (tokens.isDark) Color.White.copy(alpha = 0.06f) else tokens.surfaceSubtle.copy(alpha = 0.55f))
