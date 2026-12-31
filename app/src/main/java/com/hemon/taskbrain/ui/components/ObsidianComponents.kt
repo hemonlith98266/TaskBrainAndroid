@@ -24,6 +24,7 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
@@ -156,7 +157,9 @@ import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -227,6 +230,7 @@ import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.exp
 import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
@@ -1173,14 +1177,30 @@ fun GeminiFourPointStarIcon(
 }
 
 /**
+ * 权重键「待确认」极光流光带：径向光场拟合环层
+ * - OutsetsDp：相对键帽顶面边缘的外扩偏移（负值 = 面内缩进）
+ * - Weights：该环描边（宽 1.3dp）在加色叠加时的强度；对「热芯 σ0.8dp + 外晕 σ2.9dp（内侧 σ1.05dp）」高斯光场做非负最小二乘拟合得到
+ * 16 环同心描边叠加即可逼近连续高斯径向衰减，无需高斯模糊 / RenderNode 阴影
+ */
+private val KeycapAuroraRingOutsetsDp = floatArrayOf(
+    -1.2f, -0.8f, -0.4f, 0f, 0.4f, 0.8f, 1.2f, 1.6f,
+    2.0f, 2.4f, 2.8f, 3.2f, 3.6f, 4.0f, 4.4f, 5.4f
+)
+private val KeycapAuroraRingWeights = floatArrayOf(
+    0.056f, 0.226f, 0.509f, 0.655f, 0.507f, 0.271f, 0.197f, 0.194f,
+    0.149f, 0.110f, 0.096f, 0.071f, 0.045f, 0.034f, 0.024f, 0.040f
+)
+
+/**
  * 低矮透光薄膜键盘式键帽（Apple Magic Keyboard / 剪刀脚风格）+ 右下方 3D 透视
  * - 右缘与底缘绘制 ~2.5dp 纤薄斜切透光玻璃厚度，左缘与上缘 1px 细镜面高光
  * - 亮度收敛：常态烟熏透光边沿 ~18-22% alpha；专注态柔光 ~28-35% alpha
- * - 强制等宽数字（tnum），严禁任何说明书式文字标签
+ * - 强制等宽数字（tnum），严禁任何说明书式文字标签（也不弹文字气泡：状态只靠设计语言表达）
  * - 三态物理反馈：
- *   1) 常态：抬起 + ○ ○ + 暗微闪电
- *   2) 单击蓄力（1.4s 自动复位）：向右下轻压 dx=+1.5dp, dy=+1.5dp + 轻震 + ● ○
- *   3) 双击命中紧急专注：锁定压入 + 强震 + ● ● + 青翠透光微晕 + 微闪电点亮
+ *   1) 常态：瓷白 PBT 键帽抬起
+ *   2) 单击待确认（1.8s 窗口，自动复位）：转奶黄瓷 + 下压 1.1dp + 轻震
+ *      + 一条极光流光带绕键帽顶面边缘顺时针整整一圈（位置 = 已过时间，绕完即窗口关闭复位）
+ *   3) 双击命中紧急专注：薄荷青瓷釉 + 锁定压入 + 强震
  * - 独立消费点击事件：单击绝不触发卡片展开/收起
  */
 @Composable
@@ -1197,14 +1217,22 @@ private fun TranslucentKeycapScore(
     val tokens = LocalTaskBrainTokens.current
     val view = LocalView.current
     val isDark = tokens.isDark
+    // 实时背景极光相位：待确认光弧直接取同源流光色（只在 Canvas 绘制相位读取，零重组）
+    val auroraPhaseState = LocalAuroraPhaseState.current
     // 键帽底色按「所在卡面」取色：列表行跟随主题（浅色卡用冰瓷白浅色版），深色卡 / 焦点聚光卡用原稿配色
     val lightKeycap = !isDark && !onDarkCard
 
     var isArmed by remember { mutableStateOf(false) }
+    // 蓄力待确认窗口（1.8s）剩余进度 1→0：驱动键帽自身的「待确认」光弧，
+    // 纯设计语言表达「再点一下」，不再弹出任何文字气泡（不受字号缩放 / 宽度约束影响）
+    val armRemain = remember { Animatable(0f) }
     LaunchedEffect(isArmed) {
         if (isArmed) {
-            delay(1_800L)
+            armRemain.snapTo(1f)
+            armRemain.animateTo(0f, animationSpec = tween(durationMillis = 1_800, easing = LinearEasing))
             isArmed = false
+        } else {
+            armRemain.snapTo(0f)
         }
     }
 
@@ -1219,13 +1247,6 @@ private fun TranslucentKeycapScore(
         animationSpec = spring(dampingRatio = 0.78f, stiffness = 520f),
         label = "keycapPress"
     )
-    val hintAlpha by animateFloatAsState(
-        targetValue = if (isArmed) 1f else 0f,
-        animationSpec = tween(durationMillis = 150),
-        label = "keycapHintAlpha"
-    )
-
-    val focusTint = Color(0xFF2DD4BF)
     val keyW = 54.dp
     val keyH = 38.dp
     val skirtRestDp = 3.dp
@@ -1401,6 +1422,63 @@ private fun TranslucentKeycapScore(
                 cornerRadius = CornerRadius(r - bevInset, r - bevInset),
                 style = Stroke(width = 0.9.dp.toPx())
             )
+
+            // 5. 蓄力「待确认」极光流光带（纯设计语言，取代文字气泡，不受字号 / 宽度约束影响）
+            //    - 质感直接对齐背景极光：同一时刻只用单一主色相（主色/亮芯 5:5）+ 沿弧缓慢色相漂移、
+            //      高斯软包络拖尾、加色合成后高光自然烧白（与 AGSL 极光同款 1-exp(-raw) 色调映射），
+            //      不再有高饱和彩虹硬切段、硬边外圈
+            //    - 单击后 1.8s 窗口内，一条极光光带绕键帽顶面边缘顺时针整整一圈（位置 = 已过时间，绕完即关闭复位）：
+            //      · 角度包络：前缘陡（σ=0.030 圈）、拖尾长（σ=0.17 圈），像极光丝绒拖尾
+            //      · 径向光场：16 环同心圆角矩形描边叠出高斯径向衰减（热芯 0.8dp + 外晕 2.9dp），
+            //        全部共用同一个 sweep 渐变刷，零高斯模糊、零 RenderNode 阴影
+            //      · 颜色：sampleAuroraHuePalette(keyPhase + Δ×0.26)，按键在背景相位上再叠 1.1 圈/秒推进
+            //    - 深色卡 / 深色聚光卡用 BlendMode.Plus 加色（亮部自然烧白）；浅色卡改用 SrcOver 淡彩
+            //    - 光带相位、包络、颜色全部在绘制相位求值，零重组
+            val armedRemain = armRemain.value
+            if (armedRemain > 0.002f) {
+                val elapsedSec = (1f - armedRemain) * 1.8f
+                // 窗口首尾各留极短淡入 / 淡出，避免切换瞬间硬跳
+                val bandFade = minOf(1f, elapsedSec / 0.05f, armedRemain / 0.10f).coerceIn(0f, 1f)
+                if (bandFade > 0.01f) {
+                    // 背景极光待机 1/11.5 圈/秒；按键流光在此基础上再叠 1.1 圈/秒的推进，明显更快
+                    val keyPhase = auroraPhaseState.value + elapsedSec * 1.1f
+                    // 光带中心沿顶面边缘顺时针扫行：从 12 点方向起步，1.8s 恰好绕满一圈
+                    val bandPhi = (0.75f + (1f - armedRemain)) % 1f
+                    val arcCenter = Offset(faceLeft + faceW / 2f, faceTopY + faceH / 2f)
+                    val stops = 40
+                    val glowColors = List(stops + 1) { i ->
+                        val phi = i / stops.toFloat()
+                        var dPhi = phi - bandPhi
+                        dPhi -= dPhi.roundToInt()
+                        val sigma = if (dPhi > 0f) 0.030f else 0.17f
+                        val q = dPhi / sigma
+                        val envelope = exp(-(q * q)).toFloat() * bandFade
+                        val palette = sampleAuroraHuePalette(keyPhase + dPhi * 0.26f, isDark = isDark)
+                        Color(
+                            red = (palette.first.red + palette.third.red) * 0.5f,
+                            green = (palette.first.green + palette.third.green) * 0.5f,
+                            blue = (palette.first.blue + palette.third.blue) * 0.5f,
+                            alpha = envelope.coerceIn(0f, 1f)
+                        )
+                    }
+                    val sweep = Brush.sweepGradient(glowColors, arcCenter)
+                    val additive = !lightKeycap
+                    val gain = if (additive) 1.30f else 0.34f
+                    val blend = if (additive) BlendMode.Plus else BlendMode.SrcOver
+                    for (i in KeycapAuroraRingOutsetsDp.indices) {
+                        val c = KeycapAuroraRingOutsetsDp[i].dp.toPx()
+                        drawRoundRect(
+                            brush = sweep,
+                            topLeft = Offset(faceLeft - c, faceTopY - c),
+                            size = androidx.compose.ui.geometry.Size(faceW + c * 2f, faceH + c * 2f),
+                            cornerRadius = CornerRadius(r + c, r + c),
+                            style = Stroke(width = 1.3.dp.toPx()),
+                            alpha = (KeycapAuroraRingWeights[i] * gain).coerceIn(0f, 1f),
+                            blendMode = blend
+                        )
+                    }
+                }
+            }
         }
 
         // 键帽顶面放大刻字（21sp Bold，与 Canvas 顶面共用完全相同的 topMargin + pressOffset 位移）
@@ -1449,38 +1527,8 @@ private fun TranslucentKeycapScore(
             )
         }
 
-        // 单击第一下即弹出的玻璃提示气泡（放在键帽左侧卡片内部，高 zIndex 不裁切、不越界）
-        if (hintAlpha > 0.01f) {
-            val hintBg = if (isDark) Color(0xF2181B28) else Color(0xF5FFFFFF)
-            val hintBorder = if (isTempFocus) focusTint.copy(alpha = 0.42f) else Color(0xFFFBBF24).copy(alpha = 0.42f)
-            val hintTextColor = when {
-                isTempFocus -> if (isDark) Color(0xFF99F6E4) else Color(0xFF0F766E)
-                else -> if (isDark) Color(0xFFFDE68A) else Color(0xFFB45309)
-            }
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .offset(x = -boxW - 6.dp)
-                    .graphicsLayer {
-                        alpha = hintAlpha
-                        translationX = (1f - hintAlpha) * 4.dp.toPx()
-                    }
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(hintBg)
-                    .border(BorderStroke(0.8.dp, hintBorder), RoundedCornerShape(999.dp))
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                Text(
-                    text = if (isTempFocus) "再点一下 · 退出专注" else "再点一下 · 锁定专注",
-                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, lineHeight = 13.sp),
-                    fontWeight = FontWeight.Medium,
-                    color = hintTextColor,
-                    maxLines = 1,
-                    softWrap = false
-                )
-            }
-        }
+        // 单击第一下的提示不再用文字气泡（字号缩放 / 键帽槽宽度都会影响排版），
+        // 改由键帽自身的「待确认」光弧 + 奶黄瓷变色 + 下压 + 触感这套设计语言承担（见上方 5）。
     }
 }
 
