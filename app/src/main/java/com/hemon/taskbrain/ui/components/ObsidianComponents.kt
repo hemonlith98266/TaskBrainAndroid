@@ -227,6 +227,7 @@ import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.pow
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
@@ -2720,7 +2721,7 @@ private fun leftSwipeActionIcon(action: TodayLeftSwipeAction): ImageVector = whe
 private fun DrawScope.drawWheelPillShadow(spreadPx: Float, peakAlpha: Float) {
     if (spreadPx <= 0f || peakAlpha <= 0f) return
     val layers = 5
-    val perLayerAlpha = 1f - kotlin.math.pow(1f - peakAlpha, 1f / layers)
+    val perLayerAlpha = 1f - (1f - peakAlpha).pow(1f / layers)
     val dy = 1.2.dp.toPx()
     for (i in layers downTo 1) {
         val f = i / layers.toFloat()
