@@ -35,7 +35,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.onSizeChanged
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -96,6 +95,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalFocusManager
@@ -560,7 +560,7 @@ fun AiHubScreen(
                                     isCheckingHealth = isCheckingAllProfiles,
                                     isDraggedRow = isThisDragged,
                                     dragOffsetYProvider = { if (draggingBackupId == profile.id) dragLayerOffsetY else 0f },
-                                    onMeasureRowHeight = { hPx -> measuredRowContentH = hPx },
+                                    onMeasureRowHeight = { hPx -> measuredRowContentH = hPx.toFloat() },
                                     onHandleDragStart = {
                                         draggingBackupId = profile.id
                                         dragOriginIndex = displayBackups.indexOfFirst { it.id == profile.id }.coerceAtLeast(0)
