@@ -2093,6 +2093,10 @@ class TaskBrainViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch { settingsRepo.moveAiProfileOrder(profileId, delta) }
     }
 
+    fun setAiBackupOrder(orderedIds: List<String>) {
+        viewModelScope.launch { settingsRepo.setAiBackupOrder(orderedIds) }
+    }
+
     /** 消费本次容灾/404模型自愈事件：自动把自愈后的新模型落盘，并返回可选的轻提示文本 */
     private suspend fun consumeAiFailoverAndPersistHeal(): String? {
         aiClient.consumeLastHealedModel()?.let { ev ->

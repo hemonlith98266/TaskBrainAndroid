@@ -767,6 +767,7 @@ class MainActivity : ComponentActivity() {
             onSelectAiProfile = viewModel::selectAiProfile,
             onDeleteAiProfile = viewModel::deleteAiProfile,
             onMoveAiProfileOrder = viewModel::moveAiProfileOrder,
+            onSetAiBackupOrder = viewModel::setAiBackupOrder,
             onSetAutoFailoverEnabled = viewModel::setAutoFailoverEnabled,
             onCheckAllAiProfilesHealth = viewModel::checkAllAiProfilesHealth,
             onTestApiConnection = viewModel::testApiConnection,

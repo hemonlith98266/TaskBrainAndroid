@@ -1309,6 +1309,27 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
+    /** 手动拖拽排序备用通道：只重排非主力（备用）槽位的相对顺序，主力在列表中的原位置保持不变，一次事务落盘 */
+    suspend fun setAiBackupOrder(orderedBackupIds: List<String>) {
+        if (orderedBackupIds.isEmpty()) return
+        context.settingsDataStore.edit { prefs ->
+            val existing = decodeAiProfiles(prefs[Keys.SAVED_AI_PROFILES])
+            val activeId = prefs[Keys.ACTIVE_AI_PROFILE_ID]
+            val backupMap = existing.filter { it.id != activeId }.associateBy { it.id }
+            if (backupMap.size < 2) return@edit
+            val orderedValid = orderedBackupIds.mapNotNull { backupMap[it] } +
+                backupMap.values.filter { it.id !in orderedBackupIds }
+            val reorderedIds = orderedValid.map { it.id }
+            var cursor = 0
+            val merged = existing.map { p ->
+                if (p.id == activeId) p else orderedValid[cursor++]
+            }
+            if (merged.map { it.id } != existing.map { it.id } && reorderedIds.isNotEmpty()) {
+                prefs[Keys.SAVED_AI_PROFILES] = encodeAiProfiles(merged)
+            }
+        }
+    }
+
     /** 404 模型下线自动自愈后，同步将对应方案更新为新模型 ID，下次无需再撞 404 */
     suspend fun persistHealedModel(baseUrl: String, oldModel: String, newModel: String) {
         val cleanNew = newModel.trim()

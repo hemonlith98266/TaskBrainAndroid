@@ -3,14 +3,8 @@ package com.hemon.taskbrain.ui.screens
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.VectorConverter
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -21,11 +15,12 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -40,6 +35,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.onSizeChanged
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -74,16 +70,14 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.State
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -94,23 +88,18 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
-import androidx.compose.ui.layout.positionInRoot
-import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.AnnotatedString
@@ -142,18 +131,11 @@ import com.hemon.taskbrain.ui.components.rememberReduceMotion
 import com.hemon.taskbrain.ui.theme.LocalAuroraPhaseState
 import com.hemon.taskbrain.ui.theme.LocalTaskBrainTokens
 import com.hemon.taskbrain.ui.theme.sampleAuroraHuePalette
-import com.hemon.taskbrain.ui.theme.sampleAuroraIconGradient
 import com.hemon.taskbrain.ui.viewmodel.AiProfileHealthUi
 import com.hemon.taskbrain.ui.viewmodel.DraftModelProbeUi
 import com.hemon.taskbrain.ui.viewmodel.draftModelProbeKey
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 import java.util.Locale
-import kotlin.math.PI
-import kotlin.math.cos
-import kotlin.math.hypot
-import kotlin.math.sin
+import kotlin.math.roundToInt
 
 private sealed interface AiEditTarget {
     data object MainCore : AiEditTarget
@@ -162,13 +144,13 @@ private sealed interface AiEditTarget {
 }
 
 /**
- * 全屏沉浸式「AI 模型中心」（荣耀设备中心 / 信任环风格）：
- * - 底部半圆发光穹顶 = 当前主力 AI（含蓝色「主力」标牌 + 实时健康/余额）
- * - 上方磨砂玻璃悬浮球 = 备1 / 备2 容灾卫星球（含厂商微光 + 电量槽式健康指示条）
- * - 支持直接向下拖拽备用球落入底部主力穹顶松手切换主力，轻点任意球弹出纵向编辑抽屉
- * - 右上角玻璃「⋮」按钮收口一键全通道体检、添加备用与全部全局 AI 开关
+ * 全屏沉浸式「AI 模型中心 · 杂志级铭牌 Sheet」（方案 4 原稿 1:1 落地）：
+ * - 左上大号瑞士排版标题「AI 模型」+ 方案数与自动切换状态副标题；右上 36dp 玻璃圆钮收口测速 / 全局设置 / 返回
+ * - 主视觉区：当前主力大标题直接排在极光上 + 右侧 86×86dp 圆角水晶玻璃铭牌托官方 Logo（点击铭牌编辑主力）
+ * - 下方一整块 26dp 圆角半透毛玻璃 Sheet：备用通道按切换顺序编号，点行或「设为」切为主力，长按行编辑该方案
+ * - Sheet 底部集成：添加备用模型方案、异常自动切换开关、全局偏好入口（无球体与大穹顶）
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun AiHubScreen(
     settings: SettingsState,
@@ -189,6 +171,7 @@ fun AiHubScreen(
     onSelectAiProfile: (String) -> Unit,
     onDeleteAiProfile: (String) -> Unit,
     onMoveAiProfileOrder: (String, Int) -> Unit,
+    onSetAiBackupOrder: (List<String>) -> Unit = {},
     onSetAutoFailoverEnabled: (Boolean) -> Unit,
     onCheckAllAiProfilesHealth: () -> Unit,
     onTestApiConnection: (String, String, String) -> Unit,
@@ -208,12 +191,10 @@ fun AiHubScreen(
     onDismissPendingNewModels: () -> Unit
 ) {
     val tokens = LocalTaskBrainTokens.current
-    val auroraPhaseState = LocalAuroraPhaseState.current
     val auroraInteractionBoost = LocalAuroraInteractionBoost.current
     val reduceMotion = rememberReduceMotion()
     val haptic = LocalHapticFeedback.current
-    val density = LocalDensity.current
-    val hubScope = rememberCoroutineScope()
+    val isDark = tokens.isDark
 
     val activeProfile = remember(settings.savedAiProfiles, settings.activeAiProfileId) {
         settings.savedAiProfiles.firstOrNull { it.id == settings.activeAiProfileId }
@@ -221,33 +202,34 @@ fun AiHubScreen(
     val backupProfiles = remember(settings.savedAiProfiles, activeProfile?.id) {
         settings.savedAiProfiles.filter { it.id != activeProfile?.id }
     }
+    val hasMainKey = settings.apiKey.isNotBlank()
+
+    // 手动排序状态：拖拽中只改本地顺序，松手一次性持久化；非拖拽时跟随 DataStore 真实顺序
+    val density = LocalDensity.current
+    val dividerPx = with(density) { 0.7.dp.toPx() }
+    var draggingBackupId by remember { mutableStateOf<String?>(null) }
+    var localOrderIds by remember { mutableStateOf<List<String>?>(null) }
+    var dragOriginIndex by remember { mutableIntStateOf(0) }
+    var dragRawOffsetY by remember { mutableFloatStateOf(0f) }
+    var dragLayerOffsetY by remember { mutableFloatStateOf(0f) }
+    var measuredRowContentH by remember { mutableFloatStateOf(0f) }
+
+    val displayBackups = remember(backupProfiles, localOrderIds) {
+        val ids = localOrderIds
+        if (ids == null) {
+            backupProfiles
+        } else {
+            val byId = backupProfiles.associateBy { it.id }
+            ids.mapNotNull { byId[it] } + backupProfiles.filter { it.id !in ids }
+        }
+    }
+
+    LaunchedEffect(backupProfiles.map { it.id }) {
+        if (draggingBackupId == null) localOrderIds = null
+    }
 
     var editTarget by remember { mutableStateOf<AiEditTarget?>(null) }
     var showGlobalMenuSheet by remember { mutableStateOf(false) }
-
-    // 根级浮层拖拽与双球物理弧线互换编排状态（零裁剪、零回跳、真实速度交接）
-    var rootOriginInRoot by remember { mutableStateOf(Offset.Zero) }
-    var coreDomeBounds by remember { mutableStateOf(Rect.Zero) }
-    var flyingProfile by remember { mutableStateOf<SavedAiProfile?>(null) }
-    var flyingRank by remember { mutableIntStateOf(1) }
-    var isUserDraggingOrb by remember { mutableStateOf(false) }
-    var flyingRestCenterInRoot by remember { mutableStateOf(Offset.Zero) }
-    var liveDragOffset by remember { mutableStateOf(Offset.Zero) }
-    var liveDragTiltDeg by remember { mutableStateOf(0f) }
-    val flyingOffset = remember { Animatable(Offset.Zero, Offset.VectorConverter) }
-    val flyingScale = remember { Animatable(1f) }
-    val flyingAlpha = remember { Animatable(1f) }
-    var flightJob by remember { mutableStateOf<Job?>(null) }
-
-    // 被换下的旧主力球：从底部穹顶沿优雅弧线真实飞回空出的轨道槽（彻底告别硬切闪现）
-    var ascendingProfile by remember { mutableStateOf<SavedAiProfile?>(null) }
-    var ascendingRank by remember { mutableIntStateOf(1) }
-    var ascendingStartInRoot by remember { mutableStateOf(Offset.Zero) }
-    var ascendingEndInRoot by remember { mutableStateOf(Offset.Zero) }
-    val ascendingProgress = remember { Animatable(0f) }
-    var ascendingJob by remember { mutableStateOf<Job?>(null) }
-
-    var coreImpactTrigger by remember { mutableIntStateOf(0) }
 
     // 进场柔和浮现（<240ms，首帧即可交互，绝不阻塞点击）
     val entranceProgress = remember { Animatable(if (reduceMotion) 1f else 0f) }
@@ -259,235 +241,9 @@ fun AiHubScreen(
         }
     }
 
-    val draggingProfileId = if (isUserDraggingOrb) flyingProfile?.id else null
-
-    fun calcMagneticProgress(pt: Offset?, dome: Rect): Float {
-        if (pt == null || dome.isEmpty) return 0f
-        val domeCenter = dome.center
-        val dist = hypot((pt.x - domeCenter.x).toDouble(), (pt.y - domeCenter.y).toDouble()).toFloat()
-        val maxRange = (dome.width * 1.18f).coerceAtLeast(330f)
-        val captureRadius = (dome.width * 0.42f).coerceAtLeast(155f)
-        return when {
-            dist <= captureRadius -> 1f
-            dist >= maxRange -> 0f
-            else -> ((maxRange - dist) / (maxRange - captureRadius)).coerceIn(0f, 1f)
-        }
-    }
-
-    fun calcMagneticPull(rawOffset: Offset, restCenter: Offset, dome: Rect, mag: Float): Offset {
-        if (dome.isEmpty || mag <= 0.001f) return Offset.Zero
-        val curCenter = restCenter + rawOffset
-        return (dome.center - curCenter) * (0.14f * mag * mag)
-    }
-
-    val draggingOrbCenterInRoot = if (isUserDraggingOrb && flyingProfile != null) {
-        flyingRestCenterInRoot + liveDragOffset
-    } else null
-
-    val coreMagneticProgress = remember(draggingOrbCenterInRoot, coreDomeBounds) {
-        calcMagneticProgress(draggingOrbCenterInRoot, coreDomeBounds)
-    }
-    val liveOrbVisualCenterInRoot = if (isUserDraggingOrb && flyingProfile != null) {
-        flyingRestCenterInRoot + liveDragOffset +
-            calcMagneticPull(liveDragOffset, flyingRestCenterInRoot, coreDomeBounds, coreMagneticProgress)
-    } else null
-
-    val isHoveringCoreDome = isUserDraggingOrb && coreMagneticProgress >= 0.85f
-    LaunchedEffect(isHoveringCoreDome) {
-        if (isHoveringCoreDome) {
-            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-        }
-    }
-
-    // 拖拽倾角（横向拨动时球体呈现轻微失重摆动，松手弹簧归零）
-    val animatedDragTilt by animateFloatAsState(
-        targetValue = if (isUserDraggingOrb && !reduceMotion) liveDragTiltDeg else 0f,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = 360f),
-        label = "flyingOrbDragTilt"
-    )
-    val magneticPullScale by animateFloatAsState(
-        targetValue = if (isUserDraggingOrb && isHoveringCoreDome) 0.94f else 1f,
-        animationSpec = spring(dampingRatio = 0.80f, stiffness = 460f),
-        label = "flyingOrbMagneticScale"
-    )
-
-    // 拖拽中其他非主角球体与按钮退居次位，聚焦「当前球 → 底部主力穹顶」因果关系
-    val ambientRecedeAlpha by animateFloatAsState(
-        targetValue = if (isUserDraggingOrb) 0.48f else 1f,
-        animationSpec = tween(durationMillis = if (reduceMotion) 0 else 150, easing = TaskBrainMotion.EaseOut),
-        label = "hubAmbientRecedeAlpha"
-    )
-    val ambientRecedeScale by animateFloatAsState(
-        targetValue = if (isUserDraggingOrb) 0.96f else 1f,
-        animationSpec = tween(durationMillis = if (reduceMotion) 0 else 160, easing = TaskBrainMotion.EaseOut),
-        label = "hubAmbientRecedeScale"
-    )
-
-    fun startOrbFlight(profile: SavedAiProfile, rank: Int, restCenter: Offset) {
-        flightJob?.cancel()
-        flyingProfile = profile
-        flyingRank = rank
-        flyingRestCenterInRoot = restCenter
-        liveDragOffset = Offset.Zero
-        liveDragTiltDeg = 0f
-        isUserDraggingOrb = true
-        flightJob = hubScope.launch {
-            flyingOffset.snapTo(Offset.Zero)
-            flyingAlpha.snapTo(1f)
-            if (reduceMotion) {
-                flyingScale.snapTo(1.04f)
-            } else {
-                flyingScale.animateTo(1.06f, spring(dampingRatio = 0.78f, stiffness = 480f))
-            }
-        }
-    }
-
-    fun updateOrbFlight(delta: Offset) {
-        if (!isUserDraggingOrb) return
-        liveDragOffset += delta
-        // 阻尼平滑横向瞬时位移映射为 ±5.5° 失重倾角
-        liveDragTiltDeg = (liveDragTiltDeg * 0.65f + (delta.x * 0.24f).coerceIn(-5.5f, 5.5f)).coerceIn(-5.5f, 5.5f)
-    }
-
-    fun finishOrbFlight(releaseVelocity: Offset, cancelled: Boolean) {
-        val currentProfile = flyingProfile ?: return
-        val rawOffset = liveDragOffset
-        val dome = coreDomeBounds
-        val releaseMag = calcMagneticProgress(flyingRestCenterInRoot + rawOffset, dome)
-        // 关键修复：从屏幕当前视觉位置（含磁吸偏移与当前缩放）连续起飞，彻底消除松手回跳！
-        val presentationStartOffset = rawOffset + calcMagneticPull(rawOffset, flyingRestCenterInRoot, dome, releaseMag)
-        val presentationStartScale = flyingScale.value * magneticPullScale
-        val dropCenter = flyingRestCenterInRoot + presentationStartOffset
-        val vacatedSlotCenter = flyingRestCenterInRoot
-        val vacatedRank = flyingRank
-        isUserDraggingOrb = false
-        liveDragTiltDeg = 0f
-
-        // Apple Designing Fluid Interfaces 动量投射：短距离向下轻甩也能顺滑吸入底部主力穹顶
-        val projectedCenter = Offset(
-            x = dropCenter.x + (releaseVelocity.x * 0.11f).coerceIn(-160f, 160f),
-            y = dropCenter.y + (releaseVelocity.y * 0.15f).coerceIn(-180f, 360f)
-        )
-        val hitCore = !cancelled && !dome.isEmpty && (
-            dome.inflate(44f).contains(dropCenter) ||
-                (dropCenter.y >= dome.top - 36f && kotlin.math.abs(dropCenter.x - dome.center.x) <= dome.width * 0.58f) ||
-                (releaseVelocity.y > 400f && projectedCenter.y >= dome.top - 24f && kotlin.math.abs(projectedCenter.x - dome.center.x) <= dome.width * 0.60f)
-            )
-
-        flightJob?.cancel()
-        flightJob = hubScope.launch {
-            flyingOffset.snapTo(presentationStartOffset)
-            flyingScale.snapTo(presentationStartScale)
-            if (hitCore) {
-                val targetOffset = dome.center - vacatedSlotCenter
-                val oldMainProfile = activeProfile
-                if (reduceMotion) {
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    coreImpactTrigger++
-                    onSelectAiProfile(currentProfile.id)
-                    flyingProfile = null
-                } else {
-                    val moveJob = launch {
-                        flyingOffset.animateTo(
-                            targetValue = targetOffset,
-                            animationSpec = spring(dampingRatio = 0.86f, stiffness = 460f),
-                            initialVelocity = Offset(
-                                releaseVelocity.x.coerceIn(-1800f, 1800f),
-                                releaseVelocity.y.coerceIn(-1800f, 2200f)
-                            )
-                        )
-                    }
-                    val scaleJob = launch {
-                        flyingScale.animateTo(0.44f, tween(durationMillis = 175, easing = TaskBrainMotion.EaseOut))
-                    }
-                    val alphaJob = launch {
-                        delay(55L)
-                        flyingAlpha.animateTo(0f, tween(durationMillis = 125, easing = TaskBrainMotion.EaseOut))
-                    }
-                    // 在球体抵达穹顶核心（~75ms）同步触发：震动 + 落地光波 + 旧主力沿弧线升空至空位
-                    delay(75L)
-                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                    coreImpactTrigger++
-                    if (oldMainProfile != null) {
-                        ascendingJob?.cancel()
-                        ascendingProfile = oldMainProfile
-                        ascendingRank = vacatedRank
-                        ascendingStartInRoot = dome.center
-                        ascendingEndInRoot = vacatedSlotCenter
-                        ascendingJob = hubScope.launch {
-                            ascendingProgress.snapTo(0f)
-                            ascendingProgress.animateTo(
-                                targetValue = 1f,
-                                animationSpec = spring(dampingRatio = 0.80f, stiffness = 340f)
-                            )
-                            ascendingProfile = null
-                        }
-                    }
-                    onSelectAiProfile(currentProfile.id)
-                    moveJob.join()
-                    scaleJob.join()
-                    alphaJob.join()
-                    flyingProfile = null
-                }
-            } else {
-                if (reduceMotion) {
-                    flyingOffset.snapTo(Offset.Zero)
-                    flyingScale.snapTo(1f)
-                    flyingProfile = null
-                } else {
-                    val scaleJob = launch {
-                        flyingScale.animateTo(1f, spring(dampingRatio = 0.84f, stiffness = 440f))
-                    }
-                    val moveJob = launch {
-                        flyingOffset.animateTo(
-                            targetValue = Offset.Zero,
-                            animationSpec = spring(dampingRatio = 0.78f, stiffness = 380f),
-                            initialVelocity = Offset(
-                                releaseVelocity.x.coerceIn(-1800f, 1800f),
-                                releaseVelocity.y.coerceIn(-1800f, 1800f)
-                            )
-                        )
-                    }
-                    scaleJob.join()
-                    moveJob.join()
-                    flyingProfile = null
-                }
-            }
-        }
-    }
-
-    val hasMainKey = settings.apiKey.isNotBlank()
-
-    // 极轻呼吸微光 + 无重力轨道微浮相位（单时钟驱动，reduceMotion 下零后台无限动画开销）
-    val ambientPhase by if (reduceMotion) {
-        remember { mutableStateOf(0.5f) }
-    } else {
-        val infiniteTransition = rememberInfiniteTransition(label = "aiHubAtmosphere")
-        infiniteTransition.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 4400, easing = androidx.compose.animation.core.LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "ambientPhase"
-        )
-    }
-    val corePulse = if (reduceMotion) 0.5f else (0.55f + 0.30f * sin(ambientPhase * 2.0 * PI).toFloat())
-
-    // 落地双层水面涟漪扩散（0f -> 1f），随每次主备切换从底部极光穹幕向外柔光漾开
-    val impactRipple = remember { Animatable(1f) }
-    LaunchedEffect(coreImpactTrigger) {
-        if (coreImpactTrigger > 0 && !reduceMotion) {
-            impactRipple.snapTo(0f)
-            impactRipple.animateTo(1f, tween(durationMillis = 620, easing = TaskBrainMotion.EaseOut))
-        }
-    }
-
-    // 拖拽/换位/测速时触发全屏 AGSL 丝绒水波极光同步加速，松手后自动柔缓回归水面慢波
-    val shouldBoostAurora = isUserDraggingOrb || flyingProfile != null || ascendingProfile != null || isCheckingAllProfiles
-    LaunchedEffect(shouldBoostAurora) {
-        auroraInteractionBoost.value = shouldBoostAurora
+    // 测速时触发全屏极光同步加速，结束后自动回归慢波（仅在 LaunchedEffect/Dispose 中写共享状态）
+    LaunchedEffect(isCheckingAllProfiles) {
+        auroraInteractionBoost.value = isCheckingAllProfiles
     }
     DisposableEffect(Unit) {
         onDispose { auroraInteractionBoost.value = false }
@@ -496,65 +252,53 @@ fun AiHubScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .onGloballyPositioned { coords -> rootOriginInRoot = coords.positionInRoot() }
+            .statusBarsPadding()
+            .graphicsLayer {
+                val ep = entranceProgress.value
+                alpha = ep.coerceIn(0f, 1f)
+                translationY = (1f - ep) * 14.dp.toPx()
+            }
     ) {
-        // 1. 零遮挡透明极光星环舞台（直接透出 TaskBrainCanvas 120Hz GEMINI_AURORA_AGSL 真极光 + 同色轨道/穹幕/引流束/双涟漪）
-        AiHubAtmosphereCanvas(
-            isDark = tokens.isDark,
-            auroraPhaseState = auroraPhaseState,
-            ambientPhase = ambientPhase,
-            reduceMotion = reduceMotion,
-            magneticProgress = coreMagneticProgress,
-            failoverActive = settings.autoFailoverEnabled && backupProfiles.isNotEmpty(),
-            corePulse = corePulse,
-            impactRippleProgress = impactRipple.value,
-            dragOrbLocalCenter = liveOrbVisualCenterInRoot?.let { it - rootOriginInRoot },
-            coreDomeLocalCenter = if (coreDomeBounds.isEmpty) null else coreDomeBounds.center - rootOriginInRoot,
-            coreDomeTopLocalY = if (coreDomeBounds.isEmpty) null else coreDomeBounds.top - rootOriginInRoot.y,
-            ascendingStartLocal = if (ascendingProfile != null) ascendingStartInRoot - rootOriginInRoot else null,
-            ascendingEndLocal = if (ascendingProfile != null) ascendingEndInRoot - rootOriginInRoot else null,
-            ascendingProgress = ascendingProgress.value,
-            modifier = Modifier.fillMaxSize()
-        )
-
-        // 2. 前景星环布局：顶栏 / 中部悬浮备用球 / 底部主力发光穹顶
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-        ) {
-            // 顶栏（左圆玻璃返回、居中标题、右圆玻璃一键测速 + ⋮）
-            Box(
+        Column(modifier = Modifier.fillMaxSize()) {
+            // 1. 顶部刊头 .s4-top：左大标题+副标题，右三枚 36dp 玻璃圆钮（测速 / 全局设置 / 返回）
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 20.dp, vertical = 14.dp)
+                    .padding(start = 24.dp, end = 24.dp, top = 18.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                HubGlassCircleButton(
-                    icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
-                    contentDescription = "返回设置",
-                    iconSize = 24.dp,
-                    modifier = Modifier.align(Alignment.CenterStart),
-                    onClick = onBack
-                )
+                Column {
+                    Text(
+                        text = "AI 模型",
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontSize = 28.sp,
+                            lineHeight = 32.sp,
+                            letterSpacing = (-0.6).sp
+                        ),
+                        fontWeight = FontWeight.Bold,
+                        color = tokens.textPrimary,
+                        maxLines = 1
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        text = when {
+                            !hasMainKey -> "轻点右侧铭牌配置主力 AI"
+                            settings.autoFailoverEnabled -> "${settings.savedAiProfiles.size} 套方案 · 自动切换已开启"
+                            else -> "${settings.savedAiProfiles.size} 套方案 · 自动切换未开启"
+                        },
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, letterSpacing = 0.2.sp),
+                        color = tokens.textSecondary.copy(alpha = 0.88f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
 
-                Text(
-                    text = "AI 模型中心",
-                    style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp),
-                    fontWeight = FontWeight.SemiBold,
-                    color = tokens.textPrimary,
-                    modifier = Modifier.align(Alignment.Center)
-                )
-
-                Row(
-                    modifier = Modifier.align(Alignment.CenterEnd),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (settings.savedAiProfiles.isNotEmpty()) {
-                        HubGlassCircleButton(
+                        S4GlassCircleButton(
                             icon = Icons.Default.NetworkCheck,
                             contentDescription = "一键测速全部通道",
-                            iconSize = 19.dp,
                             isLoading = isCheckingAllProfiles,
                             onClick = {
                                 if (!isCheckingAllProfiles) {
@@ -564,390 +308,414 @@ fun AiHubScreen(
                             }
                         )
                     }
-                    HubGlassCircleButton(
+                    S4GlassCircleButton(
                         icon = Icons.Default.MoreVert,
                         contentDescription = "更多 AI 设置与体检",
-                        iconSize = 20.dp,
                         onClick = { showGlobalMenuSheet = true }
+                    )
+                    S4GlassCircleButton(
+                        icon = Icons.AutoMirrored.Filled.KeyboardArrowLeft,
+                        contentDescription = "返回设置",
+                        onClick = onBack
                     )
                 }
             }
 
-            // 状态行：静置态为无边框极简书刊级状态注脚（去 AI 模板感提示框），仅在拖拽/体检/未配置等交互态浮现轻胶囊
-            val isContextualHint = isHoveringCoreDome || draggingProfileId != null || isCheckingAllProfiles || !hasMainKey
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = if (isContextualHint) 2.dp else 4.dp),
-                contentAlignment = Alignment.Center
-            ) {
-                val hintText = when {
-                    isHoveringCoreDome -> "松手设为当前主力"
-                    draggingProfileId != null -> "拖入底部穹顶以切换主力"
-                    isCheckingAllProfiles -> "正在实测全部通道…"
-                    !hasMainKey -> "轻点底部穹顶配置主力 AI"
-                    backupProfiles.isEmpty() -> "添加备用通道，主线路异常时自动接管"
-                    settings.autoFailoverEnabled -> "自动容灾守护中"
-                    else -> "容灾守护未开启"
-                }
-                val hintColor = when {
-                    isHoveringCoreDome || isCheckingAllProfiles -> tokens.accentBlue
-                    else -> tokens.textSecondary.copy(alpha = 0.9f)
-                }
-                AnimatedContent(
-                    targetState = isContextualHint,
-                    transitionSpec = {
-                        fadeIn(tween(120, easing = TaskBrainMotion.EaseOut)) togetherWith
-                            fadeOut(tween(100, easing = TaskBrainMotion.EaseOut))
-                    },
-                    label = "hubHintContainerSwap"
-                ) { contextual ->
-                    if (contextual) {
-                        val hintBg by animateColorAsState(
-                            targetValue = if (isHoveringCoreDome) {
-                                tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.20f else 0.12f)
-                            } else {
-                                if (tokens.isDark) Color.White.copy(alpha = 0.07f) else Color.White.copy(alpha = 0.62f)
-                            },
-                            animationSpec = tween(durationMillis = 160, easing = TaskBrainMotion.EaseOut),
-                            label = "hubHintBg"
-                        )
-                        Surface(
-                            shape = RoundedCornerShape(999.dp),
-                            color = hintBg,
-                            border = BorderStroke(
-                                0.6.dp,
-                                if (isHoveringCoreDome) tokens.accentBlue.copy(alpha = 0.45f)
-                                else Color.White.copy(alpha = if (tokens.isDark) 0.12f else 0.5f)
-                            ),
-                            tonalElevation = 0.dp
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                if (isCheckingAllProfiles) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(10.dp),
-                                        strokeWidth = 1.5.dp,
-                                        color = tokens.accentBlue
-                                    )
-                                }
-                                Text(
-                                    text = hintText,
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
-                                    fontWeight = FontWeight.Medium,
-                                    color = hintColor,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    } else {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(7.dp)
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(5.dp)
-                                    .clip(CircleShape)
-                                    .background(
-                                        when {
-                                            backupProfiles.isEmpty() -> tokens.textMuted.copy(alpha = 0.6f)
-                                            settings.autoFailoverEnabled -> tokens.semanticGreen
-                                            else -> tokens.semanticWarning.copy(alpha = 0.8f)
-                                        }
-                                    )
-                            )
-                            AnimatedContent(
-                                targetState = hintText,
-                                transitionSpec = {
-                                    fadeIn(tween(150)) togetherWith fadeOut(tween(100))
-                                },
-                                label = "hubIdleStatusTextSwap"
-                            ) { textValue ->
-                                Text(
-                                    text = textValue,
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontSize = 11.5.sp,
-                                        letterSpacing = 0.6.sp
-                                    ),
-                                    fontWeight = FontWeight.Medium,
-                                    color = hintColor,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // 中部轨道区：悬浮磨砂玻璃备用球（进场轻柔浮起 + 无重力微浮呼吸；拖拽球在根级浮层渲染）
-            Box(
+            // 2. 可滚动主体（备用多时上下轻滑不截断；正常 3 备时与原稿静止构图完全一致）
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-                    .graphicsLayer {
-                        val ep = entranceProgress.value
-                        alpha = ep.coerceIn(0f, 1f)
-                        translationY = (1f - ep) * 18.dp.toPx()
-                        val s = 0.94f + 0.06f * ep
-                        scaleX = s
-                        scaleY = s
-                    },
-                contentAlignment = Alignment.Center
+                    .verticalScroll(rememberScrollState())
             ) {
-                val orbitalColumnScroll = rememberScrollState()
-                val needsScroll = backupProfiles.size > 4 && flyingProfile == null && ascendingProfile == null
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(if (needsScroll) Modifier.verticalScroll(orbitalColumnScroll) else Modifier)
-                        .padding(horizontal = 24.dp, vertical = 16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(20.dp)
-                ) {
-                    if (backupProfiles.isEmpty()) {
-                        AddBackupGlassOrb(
-                            onClick = {
-                                onClearDraftFetchedModels()
-                                editTarget = AiEditTarget.NewBackup
-                            }
-                        )
-                    } else if (backupProfiles.size == 1) {
-                        val b1 = backupProfiles[0]
-                        val b1Hidden = flyingProfile?.id == b1.id || ascendingProfile?.id == b1.id
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            BackupSatelliteGlassOrb(
-                                profile = b1,
-                                rank = 1,
-                                health = profileHealthMap[b1.id],
-                                isCheckingHealth = isCheckingAllProfiles,
-                                isHiddenInFlight = b1Hidden,
-                                floatOffsetY = if (reduceMotion || isUserDraggingOrb || b1Hidden) 0f else sin(ambientPhase * 2.0 * PI).toFloat() * 3.2f,
-                                ambientAlpha = if (b1Hidden) 1f else ambientRecedeAlpha,
-                                ambientScale = if (b1Hidden) 1f else ambientRecedeScale,
-                                onDragStart = { restCenter -> startOrbFlight(b1, 1, restCenter) },
-                                onDragDelta = { delta -> updateOrbFlight(delta) },
-                                onDragEnd = { vel -> finishOrbFlight(vel, cancelled = false) },
-                                onDragCancel = { finishOrbFlight(Offset.Zero, cancelled = true) },
-                                onTap = {
-                                    onClearDraftFetchedModels()
-                                    editTarget = AiEditTarget.BackupOrb(b1, 1)
-                                }
-                            )
-                            Box(
-                                modifier = Modifier.graphicsLayer {
-                                    alpha = ambientRecedeAlpha
-                                    scaleX = ambientRecedeScale
-                                    scaleY = ambientRecedeScale
-                                    if (!reduceMotion && !isUserDraggingOrb) {
-                                        translationY = sin(ambientPhase * 2.0 * PI + 2.1).toFloat() * 2.6.dp.toPx()
-                                    }
-                                }
-                            ) {
-                                AddBackupGlassOrb(
-                                    onClick = {
-                                        onClearDraftFetchedModels()
-                                        editTarget = AiEditTarget.NewBackup
-                                    }
-                                )
-                            }
+                // .s4-editorial：左 当前主力胶囊 + 32sp 大标题 + 型号·延迟·余额；右 86dp 水晶铭牌 Logo
+                AnimatedContent(
+                    targetState = activeProfile?.id ?: "empty",
+                    transitionSpec = {
+                        if (reduceMotion) {
+                            fadeIn(tween(100)) togetherWith fadeOut(tween(80))
+                        } else {
+                            (fadeIn(tween(190, easing = TaskBrainMotion.EaseOut)) +
+                                slideInVertically(tween(210, easing = TaskBrainMotion.EaseOut)) { it / 5 }) togetherWith
+                                fadeOut(tween(120, easing = TaskBrainMotion.EaseOut))
                         }
-                    } else {
-                        val indexedBackups = backupProfiles.mapIndexed { idx, p -> (idx + 1) to p }
-                        indexedBackups.chunked(2).forEach { pair ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(20.dp, Alignment.CenterHorizontally),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                pair.forEach { (rank, profile) ->
-                                    val hiddenInSlot = flyingProfile?.id == profile.id || ascendingProfile?.id == profile.id
-                                    BackupSatelliteGlassOrb(
-                                        profile = profile,
-                                        rank = rank,
-                                        health = profileHealthMap[profile.id],
-                                        isCheckingHealth = isCheckingAllProfiles,
-                                        isHiddenInFlight = hiddenInSlot,
-                                        floatOffsetY = if (reduceMotion || isUserDraggingOrb || hiddenInSlot) 0f
-                                        else sin(ambientPhase * 2.0 * PI + rank * 2.15).toFloat() * 3.2f,
-                                        ambientAlpha = if (hiddenInSlot) 1f else ambientRecedeAlpha,
-                                        ambientScale = if (hiddenInSlot) 1f else ambientRecedeScale,
-                                        onDragStart = { restCenter -> startOrbFlight(profile, rank, restCenter) },
-                                        onDragDelta = { delta -> updateOrbFlight(delta) },
-                                        onDragEnd = { vel -> finishOrbFlight(vel, cancelled = false) },
-                                        onDragCancel = { finishOrbFlight(Offset.Zero, cancelled = true) },
-                                        onTap = {
-                                            onClearDraftFetchedModels()
-                                            editTarget = AiEditTarget.BackupOrb(profile, rank)
-                                        }
-                                    )
-                                }
-                            }
-                        }
-
-                        if (settings.savedAiProfiles.size < 12) {
+                    },
+                    label = "s4MainEditorialSwap"
+                ) { _ ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 24.dp, end = 24.dp, top = 22.dp, bottom = 20.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Surface(
-                                modifier = Modifier
-                                    .graphicsLayer {
-                                        alpha = ambientRecedeAlpha
-                                        scaleX = ambientRecedeScale
-                                        scaleY = ambientRecedeScale
-                                    }
-                                    .bounceClick {
-                                        onClearDraftFetchedModels()
-                                        editTarget = AiEditTarget.NewBackup
-                                    },
                                 shape = RoundedCornerShape(999.dp),
-                                color = if (tokens.isDark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.65f),
+                                color = if (isDark) Color.White.copy(alpha = 0.11f) else Color.White.copy(alpha = 0.66f),
                                 border = BorderStroke(
-                                    0.7.dp,
-                                    if (tokens.isDark) Color.White.copy(alpha = 0.16f) else tokens.rimBorderStrong
+                                    0.8.dp,
+                                    if (isDark) Color.White.copy(alpha = 0.18f) else Color(0xFF10B981).copy(alpha = 0.32f)
                                 ),
                                 tonalElevation = 0.dp
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 7.dp),
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Default.Add,
-                                        contentDescription = "添加备用方案",
-                                        tint = tokens.textSecondary,
-                                        modifier = Modifier.size(14.dp)
+                                    Box(
+                                        modifier = Modifier
+                                            .size(5.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                when {
+                                                    !hasMainKey -> tokens.semanticWarning
+                                                    activeProfile != null && profileHealthMap[activeProfile.id]?.ok == false -> tokens.semanticUrgent
+                                                    else -> Color(0xFF34D399)
+                                                }
+                                            )
                                     )
                                     Text(
-                                        text = "添加备用",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        fontWeight = FontWeight.Medium,
-                                        color = tokens.textSecondary
+                                        text = if (hasMainKey) "当前主力" else "待配置主力",
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontSize = 10.5.sp,
+                                            lineHeight = 13.sp,
+                                            letterSpacing = 0.3.sp
+                                        ),
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = if (isDark) Color(0xFFD1FAE5) else Color(0xFF047857),
+                                        maxLines = 1
                                     )
                                 }
+                            }
+
+                            Spacer(modifier = Modifier.height(10.dp))
+                            val mainTitle = remember(activeProfile?.name, settings.providerPreset, hasMainKey) {
+                                if (!hasMainKey) {
+                                    "未配置 AI"
+                                } else {
+                                    val raw = activeProfile?.name?.substringBefore(" ·")?.trim()?.ifEmpty { null }
+                                        ?: shortPresetTitle(settings.providerPreset)
+                                    if (raw.length > 7 && raw.contains(' ')) raw.substringBefore(' ').trim() else raw
+                                }
+                            }
+                            Text(
+                                text = mainTitle,
+                                style = MaterialTheme.typography.headlineLarge.copy(
+                                    fontSize = if (mainTitle.length > 9) 27.sp else 32.sp,
+                                    lineHeight = 35.sp,
+                                    letterSpacing = (-0.8).sp
+                                ),
+                                fontWeight = FontWeight.Bold,
+                                color = tokens.textPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Spacer(modifier = Modifier.height(8.dp))
+                            val modelShort = settings.model.substringAfterLast('/').ifBlank { "点击配置模型" }
+                            val activeHealth = activeProfile?.let { profileHealthMap[it.id] }
+                            val metaText = buildList {
+                                add(modelShort)
+                                if (isCheckingAllProfiles && hasMainKey) {
+                                    add("测速中")
+                                } else if (activeHealth != null) {
+                                    if (activeHealth.ok) {
+                                        add(if (activeHealth.latencyMs < 1000L) "${activeHealth.latencyMs}ms" else "${"%.1f".format(Locale.US, activeHealth.latencyMs / 1000.0)}s")
+                                    } else {
+                                        add("连接异常")
+                                    }
+                                }
+                                val balValue = settings.lastKnownBalance ?: activeHealth?.balance
+                                if (balValue != null) add("余额 ${"%.2f".format(Locale.US, balValue)}")
+                            }.joinToString(" · ")
+                            Text(
+                                text = metaText,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontSize = 12.5.sp,
+                                    lineHeight = 17.sp,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = if (isDark) Color(0xFFE2EEFF).copy(alpha = 0.80f) else tokens.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        // 右侧水晶玻璃铭牌 .s4-emblem：86x86dp 圆角 24dp 渐变玻璃托 50dp 原版官方 Logo
+                        Surface(
+                            modifier = Modifier
+                                .size(86.dp)
+                                .bounceClick {
+                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    onClearDraftFetchedModels()
+                                    editTarget = AiEditTarget.MainCore
+                                },
+                            shape = RoundedCornerShape(24.dp),
+                            color = Color.Transparent,
+                            border = BorderStroke(1.dp, if (isDark) Color.White.copy(alpha = 0.34f) else Color.White.copy(alpha = 0.95f)),
+                            shadowElevation = 6.dp,
+                            tonalElevation = 0.dp
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .drawBehind {
+                                        drawRect(
+                                            brush = Brush.linearGradient(
+                                                colors = listOf(
+                                                    Color.White.copy(alpha = if (isDark) 0.26f else 0.94f),
+                                                    Color.White.copy(alpha = if (isDark) 0.08f else 0.70f)
+                                                ),
+                                                start = Offset(0f, 0f),
+                                                end = Offset(size.width, size.height)
+                                            )
+                                        )
+                                        // 顶部内侧玻璃受光细线（模拟 inset 顶高光）
+                                        drawLine(
+                                            color = Color.White.copy(alpha = if (isDark) 0.38f else 0.95f),
+                                            start = Offset(22.dp.toPx(), 1.dp.toPx()),
+                                            end = Offset(size.width - 22.dp.toPx(), 1.dp.toPx()),
+                                            strokeWidth = 1.4.dp.toPx(),
+                                            cap = StrokeCap.Round
+                                        )
+                                    },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                S4OfficialLogo(providerId = settings.providerId, logoSize = 50.dp)
                             }
                         }
                     }
                 }
-            }
 
-            // 底部中央发光主力穹顶（进场轻升 + 切换吸收弹簧与内容交叉过渡）
-            Box(
-                modifier = Modifier.graphicsLayer {
-                    val ep = entranceProgress.value
-                    alpha = ep.coerceIn(0f, 1f)
-                    translationY = (1f - ep) * 24.dp.toPx()
-                }
-            ) {
-                MainCoreDomeHub(
-                    settings = settings,
-                    activeProfile = activeProfile,
-                    health = activeProfile?.let { profileHealthMap[it.id] },
-                    isCheckingHealth = isCheckingAllProfiles,
-                    magneticProgress = coreMagneticProgress,
-                    isHoveringCapture = isHoveringCoreDome,
-                    impactTrigger = coreImpactTrigger,
-                    onBoundsMeasured = { coreDomeBounds = it },
-                    onClick = {
-                        onClearDraftFetchedModels()
-                        editTarget = AiEditTarget.MainCore
+                // 3. 毛玻璃面板 .sheet：备用通道按切换顺序编号 + 设为按钮 + 添加行 + 自动切换开关 + 全局偏好
+                Surface(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp),
+                    shape = RoundedCornerShape(26.dp),
+                    color = if (isDark) Color(0xFF0E1728).copy(alpha = 0.56f) else Color.White.copy(alpha = 0.76f),
+                    border = BorderStroke(1.dp, if (isDark) Color.White.copy(alpha = 0.14f) else Color.White.copy(alpha = 0.9f)),
+                    tonalElevation = 0.dp,
+                    shadowElevation = 6.dp
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .drawBehind {
+                                drawLine(
+                                    color = Color.White.copy(alpha = if (isDark) 0.12f else 0.85f),
+                                    start = Offset(22.dp.toPx(), 0f),
+                                    end = Offset(size.width - 22.dp.toPx(), 0f),
+                                    strokeWidth = 1.dp.toPx()
+                                )
+                            }
+                    ) {
+                        // .sheet-hd
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 18.dp, end = 18.dp, top = 13.dp, bottom = 9.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "备用通道 · 切换顺序",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, letterSpacing = 0.3.sp),
+                                fontWeight = FontWeight.Medium,
+                                color = if (isDark) Color(0xFFE2EEFF).copy(alpha = 0.62f) else tokens.textSecondary,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = if (backupProfiles.isEmpty()) "暂无备用" else "拖动排序 · 长按编辑",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, letterSpacing = 0.3.sp),
+                                fontWeight = FontWeight.Normal,
+                                color = if (isDark) Color(0xFFE2EEFF).copy(alpha = 0.55f) else tokens.textMuted,
+                                maxLines = 1
+                            )
+                        }
+
+                        if (backupProfiles.isEmpty()) {
+                            S4SheetDivider()
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "还没有备用方案，添加后主力异常可自动接管",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp),
+                                    color = tokens.textSecondary,
+                                    maxLines = 1
+                                )
+                            }
+                        } else {
+                            displayBackups.forEachIndexed { idx, profile ->
+                                val isThisDragged = draggingBackupId == profile.id
+                                S4BackupRow(
+                                    rank = idx + 1,
+                                    profile = profile,
+                                    health = profileHealthMap[profile.id],
+                                    isCheckingHealth = isCheckingAllProfiles,
+                                    isDraggedRow = isThisDragged,
+                                    dragOffsetYProvider = { if (draggingBackupId == profile.id) dragLayerOffsetY else 0f },
+                                    onMeasureRowHeight = { hPx -> measuredRowContentH = hPx },
+                                    onHandleDragStart = {
+                                        draggingBackupId = profile.id
+                                        dragOriginIndex = displayBackups.indexOfFirst { it.id == profile.id }.coerceAtLeast(0)
+                                        dragRawOffsetY = 0f
+                                        dragLayerOffsetY = 0f
+                                        localOrderIds = displayBackups.map { it.id }
+                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                    },
+                                    onHandleDragDelta = { deltaY ->
+                                        if (draggingBackupId == profile.id) {
+                                            val stepPx = (measuredRowContentH + dividerPx).coerceAtLeast(1f)
+                                            dragRawOffsetY += deltaY
+                                            val ids = (localOrderIds ?: displayBackups.map { it.id }).toMutableList()
+                                            val curIdx = ids.indexOf(profile.id)
+                                            val targetIdx = if (curIdx >= 0) {
+                                                (dragOriginIndex + (dragRawOffsetY / stepPx).roundToInt()).coerceIn(0, ids.lastIndex)
+                                            } else dragOriginIndex
+                                            if (curIdx >= 0 && targetIdx != curIdx) {
+                                                val moved = ids.removeAt(curIdx)
+                                                ids.add(targetIdx, moved)
+                                                localOrderIds = ids
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            }
+                                            dragLayerOffsetY = dragRawOffsetY - (targetIdx - dragOriginIndex) * stepPx
+                                        }
+                                    },
+                                    onHandleDragEnd = {
+                                        if (draggingBackupId == profile.id) {
+                                            val finalIds = (localOrderIds ?: displayBackups.map { it.id }).toList()
+                                            val changed = finalIds != backupProfiles.map { it.id }
+                                            draggingBackupId = null
+                                            dragRawOffsetY = 0f
+                                            dragLayerOffsetY = 0f
+                                            localOrderIds = null
+                                            if (changed) onSetAiBackupOrder(finalIds)
+                                        }
+                                    },
+                                    onHandleDragCancel = {
+                                        draggingBackupId = null
+                                        dragRawOffsetY = 0f
+                                        dragLayerOffsetY = 0f
+                                        localOrderIds = null
+                                    },
+                                    onSetAsMain = {
+                                        if (profile.id != activeProfile?.id) {
+                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            onSelectAiProfile(profile.id)
+                                        }
+                                    },
+                                    onEdit = {
+                                        onClearDraftFetchedModels()
+                                        editTarget = AiEditTarget.BackupOrb(profile, idx + 1)
+                                    }
+                                )
+                            }
+                        }
+
+                        if (settings.savedAiProfiles.size < 12) {
+                            S4SheetDivider()
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .bounceClick {
+                                        onClearDraftFetchedModels()
+                                        editTarget = AiEditTarget.NewBackup
+                                    }
+                                    .padding(horizontal = 18.dp, vertical = 13.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = "+ 添加备用模型方案",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontSize = 12.5.sp),
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isDark) Color(0xFF7DD3FC) else tokens.accentBlue,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+
+                        // 开关行 .sheet-set-row：异常时自动切换备用（真实绑定 settings.autoFailoverEnabled）
+                        S4SheetDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 14.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "主通道异常时自动切换",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp),
+                                fontWeight = FontWeight.Medium,
+                                color = tokens.textPrimary,
+                                maxLines = 1
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(width = 36.dp, height = 21.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .background(
+                                        if (settings.autoFailoverEnabled) Color(0xFF10B981)
+                                        else if (isDark) Color.White.copy(alpha = 0.20f) else Color(0xFFCBD5E1)
+                                    )
+                                    .bounceClick { onSetAutoFailoverEnabled(!settings.autoFailoverEnabled) }
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(if (settings.autoFailoverEnabled) Alignment.CenterEnd else Alignment.CenterStart)
+                                        .padding(2.5.dp)
+                                        .size(16.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.White)
+                                )
+                            }
+                        }
+
+                        // 偏好入口行 .sheet-set-sub：打开真实的全局设置抽屉（阈值/低余额/体检间隔等都在里面）
+                        S4SheetDivider()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .bounceClick { showGlobalMenuSheet = true }
+                                .padding(horizontal = 18.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "切换阈值 · 低余额与模型偏好",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 12.sp),
+                                color = if (isDark) Color(0xFFE2EEFF).copy(alpha = 0.75f) else tokens.textSecondary,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = "设置 ›",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontSize = 12.sp,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = if (isDark) Color.White.copy(alpha = 0.92f) else tokens.textPrimary,
+                                maxLines = 1
+                            )
+                        }
                     }
+                }
+
+                Spacer(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(20.dp)
+                        .navigationBarsPadding()
                 )
             }
         }
 
-        // 2.5 根级全屏飞行浮层：支持被拖球无裁剪飞入 + 旧主力沿柔和弧线升空入轨（真正双球物理互换）
-        val activeFlyer = flyingProfile
-        val activeAscender = ascendingProfile
-        if (activeFlyer != null || activeAscender != null) {
-            val orbRadiusPx = with(density) { 72.dp.toPx() }
-            val arcBowPx = with(density) { 28.dp.toPx() }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .zIndex(30f)
-            ) {
-                if (activeAscender != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(144.dp)
-                            .graphicsLayer {
-                                val t = ascendingProgress.value.coerceIn(0f, 1.15f)
-                                val clampedT = t.coerceIn(0f, 1f)
-                                val dx = ascendingEndInRoot.x - ascendingStartInRoot.x
-                                val dy = ascendingEndInRoot.y - ascendingStartInRoot.y
-                                // 柔和抛物线外弧，让升空旧主力与飞入新主力错身而过，视觉极具灵动感
-                                val bowSign = if (dx >= 0f) 1f else -1f
-                                val bowOffset = sin(clampedT * PI).toFloat() * arcBowPx * bowSign
-                                val centerX = ascendingStartInRoot.x + dx * t + bowOffset
-                                val centerY = ascendingStartInRoot.y + dy * t
-                                translationX = centerX - rootOriginInRoot.x - orbRadiusPx
-                                translationY = centerY - rootOriginInRoot.y - orbRadiusPx
-                                val s = 0.52f + 0.48f * t
-                                scaleX = s
-                                scaleY = s
-                                alpha = (clampedT * 1.8f).coerceIn(0f, 1f)
-                                shadowElevation = (16f * (1f - clampedT)).dp.toPx()
-                                shape = CircleShape
-                                clip = false
-                            }
-                    ) {
-                        SatelliteOrbVisualContent(
-                            profile = activeAscender,
-                            rank = ascendingRank,
-                            health = profileHealthMap[activeAscender.id],
-                            isCheckingHealth = isCheckingAllProfiles,
-                            isBeingDragged = false,
-                            isHoveringCapture = false,
-                            auroraPhaseOffset = 0.04f - ascendingRank * 0.055f
-                        )
-                    }
-                }
-
-                if (activeFlyer != null) {
-                    Box(
-                        modifier = Modifier
-                            .size(144.dp)
-                            .graphicsLayer {
-                                val effectiveOffset = if (isUserDraggingOrb) {
-                                    liveDragOffset + calcMagneticPull(liveDragOffset, flyingRestCenterInRoot, coreDomeBounds, coreMagneticProgress)
-                                } else {
-                                    flyingOffset.value
-                                }
-                                val topLeft = (flyingRestCenterInRoot - rootOriginInRoot) - Offset(orbRadiusPx, orbRadiusPx) + effectiveOffset
-                                translationX = topLeft.x
-                                translationY = topLeft.y
-                                val s = flyingScale.value * (if (isUserDraggingOrb) magneticPullScale else 1f)
-                                scaleX = s
-                                scaleY = s
-                                rotationZ = animatedDragTilt
-                                alpha = flyingAlpha.value
-                                shadowElevation = if (isUserDraggingOrb) 24.dp.toPx() else 10.dp.toPx()
-                                shape = CircleShape
-                                clip = false
-                            }
-                    ) {
-                        SatelliteOrbVisualContent(
-                            profile = activeFlyer,
-                            rank = flyingRank,
-                            health = profileHealthMap[activeFlyer.id],
-                            isCheckingHealth = isCheckingAllProfiles,
-                            isBeingDragged = isUserDraggingOrb,
-                            isHoveringCapture = isHoveringCoreDome,
-                            auroraPhaseOffset = -0.095f
-                        )
-                    }
-                }
-            }
-        }
-
-        // 3. 方案编辑抽屉（点击底部主力穹顶 / 任意备用球 / 添加备用时平滑弹出）
+        // 方案编辑抽屉（点击右侧铭牌编辑主力、长按备用行编辑备用、点击添加新建备用）
         val activeEditTarget = editTarget
         ObsidianInWindowBottomSheet(
             visible = activeEditTarget != null,
@@ -997,7 +765,7 @@ fun AiHubScreen(
             }
         }
 
-        // 4. 右上角「⋮」全局设置与一键体检抽屉
+        // 右上角「⋮」或 Sheet 底部偏好行：全局设置与一键体检抽屉
         ObsidianInWindowBottomSheet(
             visible = showGlobalMenuSheet,
             onDismiss = { showGlobalMenuSheet = false },
@@ -1031,1209 +799,259 @@ fun AiHubScreen(
     }
 }
 
-/**
- * V3 极光同源透明星环舞台：
- * - 彻底移除不透明遮罩，直接透出全局 TaskBrainCanvas 120Hz GEMINI_AURORA_AGSL 丝绒水波极光
- * - 仅在 draw 阶段读取 LocalAuroraPhaseState（零重组），实时同步四色宝石极光折射色相
- * - 包含：极细玻璃外弧、流动极光虚线轨 + 2 颗巡航微粒、CONCEPT D 透明极光穹幕 + 曲面扫光、
- *   收缩捕获环、4 颗液态微珠极光引流束、旧主力升位流光尾迹与双层错峰水面涟漪
- */
+/** 方案 4 顶部 36dp 圆形玻璃按钮（对应原稿 .gcircle：36x36dp、白 0.09 底、白 0.16 细边） */
 @Composable
-private fun AiHubAtmosphereCanvas(
-    isDark: Boolean,
-    auroraPhaseState: State<Float>,
-    ambientPhase: Float,
-    reduceMotion: Boolean,
-    magneticProgress: Float,
-    failoverActive: Boolean,
-    corePulse: Float,
-    impactRippleProgress: Float,
-    dragOrbLocalCenter: Offset?,
-    coreDomeLocalCenter: Offset?,
-    coreDomeTopLocalY: Float? = null,
-    ascendingStartLocal: Offset?,
-    ascendingEndLocal: Offset?,
-    ascendingProgress: Float,
-    modifier: Modifier = Modifier
-) {
-    val animatedMagnetic by animateFloatAsState(
-        targetValue = magneticProgress,
-        animationSpec = spring(dampingRatio = 0.88f, stiffness = 420f),
-        label = "coreMagneticAnim"
-    )
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val auroraPhase = auroraPhaseState.value
-        val grad = sampleAuroraIconGradient(auroraPhase - 0.095f, isDark = isDark)
-        val c0 = grad[0]
-        val c1 = grad[1]
-        val c2 = grad[2]
-        val domeGrad = sampleAuroraIconGradient(auroraPhase - 0.125f, isDark = isDark)
-        val d0 = domeGrad[0]
-        val d1 = domeGrad[1]
-        val d2 = domeGrad[2]
-
-        // 1. 底部极克制景深暗角（零遮挡 AGSL 真极光，仅保障底部主力标题高对比可读性）
-        if (isDark) {
-            drawRect(
-                brush = Brush.verticalGradient(
-                    colorStops = arrayOf(
-                        0.00f to Color.Transparent,
-                        0.62f to Color.Transparent,
-                        1.00f to Color(0xFF020408).copy(alpha = 0.36f)
-                    )
-                )
-            )
-        }
-
-        // 2. 外层静谧玻璃弧线（极克制，只交代空间轨道层次，绝不糊住极光）
-        val outerRadius = w * 1.18f
-        val outerCenter = Offset(w * 0.5f, h * 0.35f + outerRadius)
-        drawCircle(
-            brush = Brush.horizontalGradient(
-                colors = listOf(
-                    Color.Transparent,
-                    (if (isDark) Color.White else Color(0xFF142646)).copy(alpha = if (isDark) 0.13f else 0.09f),
-                    Color.Transparent
-                )
-            ),
-            radius = outerRadius,
-            center = outerCenter,
-            style = Stroke(width = 1.dp.toPx())
-        )
-
-        // 3. 中层流动极光虚线轨 + 2 颗极克制巡航微粒（仅容灾激活或拖拽时清晰浮现）
-        val guardRadius = w * 0.72f
-        val guardCenter = Offset(w * 0.5f, h * 0.70f + guardRadius * 0.58f)
-        if (failoverActive || animatedMagnetic > 0.03f) {
-            val dashOffset = if (reduceMotion) 0f else -ambientPhase * 112f
-            drawCircle(
-                brush = Brush.horizontalGradient(
-                    colorStops = arrayOf(
-                        0.00f to Color.Transparent,
-                        0.26f to c0.copy(alpha = (if (isDark) 0.24f else 0.22f) + animatedMagnetic * 0.24f),
-                        0.50f to c1.copy(alpha = (if (isDark) 0.34f else 0.30f) + animatedMagnetic * 0.26f),
-                        0.74f to c0.copy(alpha = (if (isDark) 0.24f else 0.22f) + animatedMagnetic * 0.24f),
-                        1.00f to Color.Transparent
-                    )
-                ),
-                radius = guardRadius,
-                center = guardCenter,
-                style = Stroke(
-                    width = 1.15.dp.toPx(),
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 14f), dashOffset)
-                )
-            )
-
-            // 2 颗水面浮光感极光微粒沿弧巡航
-            if (!reduceMotion) {
-                val arcTopLeft = Offset(guardCenter.x - guardRadius, guardCenter.y - guardRadius)
-                val arcSize = Size(guardRadius * 2f, guardRadius * 2f)
-                for (i in 0..1) {
-                    val u = (ambientPhase + i * 0.5f) % 1f
-                    val angleDeg = 216f + u * 108f // 顶部可见弧段 (216°..324°)
-                    val angleRad = angleDeg * (PI / 180.0)
-                    val fade = sin(u * PI).toFloat().coerceIn(0f, 1f)
-                    val px = guardCenter.x + cos(angleRad).toFloat() * guardRadius
-                    val py = guardCenter.y + sin(angleRad).toFloat() * guardRadius
-
-                    drawArc(
-                        color = c1.copy(alpha = fade * (if (isDark) 0.44f else 0.34f)),
-                        startAngle = angleDeg - 9f,
-                        sweepAngle = 9f,
-                        useCenter = false,
-                        topLeft = arcTopLeft,
-                        size = arcSize,
-                        style = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
-                    )
-                    val sparkR = 6.dp.toPx()
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colorStops = arrayOf(
-                                0.00f to Color.White.copy(alpha = fade * 0.85f),
-                                0.45f to c0.copy(alpha = fade * 0.45f),
-                                1.00f to Color.Transparent
-                            ),
-                            center = Offset(px, py),
-                            radius = sparkR
-                        ),
-                        radius = sparkR,
-                        center = Offset(px, py)
-                    )
-                }
-            }
-        }
-
-        // 4. 底部核心主力：CONCEPT D 透明液态玻璃极光穹幕（弧顶贴合实测内容高度，消除上半截空旷灰底）
-        val innerRadius = w * 0.64f
-        val rawCrownY = if (coreDomeTopLocalY != null && coreDomeTopLocalY > 0f) {
-            // 内容列自带 26dp 顶部留白，弧顶再上浮 6dp，令穹幕弧顶距 Logo 恰好约 32dp 呼吸边距
-            coreDomeTopLocalY - 6.dp.toPx()
-        } else {
-            h * 0.76f
-        }
-        val domeTopY = rawCrownY.coerceIn(h * 0.58f, h * 0.86f)
-        val innerCenter = Offset(w * 0.5f, domeTopY + innerRadius)
-
-        // 4a. 通透玻璃体积层（上部轻透反光，底部柔暗承托文字）
-        drawCircle(
-            brush = Brush.verticalGradient(
-                colorStops = if (isDark) {
-                    arrayOf(
-                        0.00f to Color.White.copy(alpha = 0.11f + animatedMagnetic * 0.05f),
-                        0.32f to Color.White.copy(alpha = 0.03f),
-                        0.72f to Color(0xFF03050A).copy(alpha = 0.46f),
-                        1.00f to Color(0xFF020408).copy(alpha = 0.62f)
-                    )
-                } else {
-                    arrayOf(
-                        0.00f to Color.White.copy(alpha = 0.80f),
-                        0.38f to Color(0xFFF4F8FE).copy(alpha = 0.58f),
-                        0.80f to Color(0xFFE8EFF9).copy(alpha = 0.74f),
-                        1.00f to Color(0xFFE2EBF7).copy(alpha = 0.84f)
-                    )
-                },
-                startY = domeTopY,
-                endY = h
-            ),
-            radius = innerRadius,
-            center = innerCenter
-        )
-
-        // 4b. 穹顶顶部实时极光折射柔光（随 LocalAuroraPhaseState 同步流转宝蓝/冰青/翡翠/鎏金/绯紫）
-        val crestGlowAlpha = (if (isDark) 0.18f else 0.14f) + corePulse * 0.04f + animatedMagnetic * 0.16f
-        drawCircle(
-            brush = Brush.radialGradient(
-                colorStops = arrayOf(
-                    0.00f to d0.copy(alpha = crestGlowAlpha.coerceIn(0f, 0.44f)),
-                    0.46f to d1.copy(alpha = (crestGlowAlpha * 0.42f).coerceIn(0f, 0.20f)),
-                    1.00f to Color.Transparent
-                ),
-                center = Offset(w * 0.5f, domeTopY + innerRadius * 0.16f),
-                radius = innerRadius * 0.96f
-            ),
-            radius = innerRadius,
-            center = innerCenter
-        )
-
-        // 4c. 菲涅尔极光棱边（顶部纯白高光 → 极光主色 → 极光次色）
-        val rimAlphaBoost = animatedMagnetic.coerceIn(0f, 1f)
-        drawCircle(
-            brush = Brush.verticalGradient(
-                colorStops = if (isDark) {
-                    arrayOf(
-                        0.00f to Color.White.copy(alpha = 0.42f + rimAlphaBoost * 0.30f),
-                        0.18f to d0.copy(alpha = 0.54f + rimAlphaBoost * 0.30f),
-                        0.48f to d2.copy(alpha = 0.22f + rimAlphaBoost * 0.16f),
-                        0.76f to Color.White.copy(alpha = 0.04f)
-                    )
-                } else {
-                    arrayOf(
-                        0.00f to Color.White,
-                        0.22f to d0.copy(alpha = 0.38f + rimAlphaBoost * 0.26f),
-                        0.52f to d2.copy(alpha = 0.24f),
-                        0.78f to Color.White.copy(alpha = 0.12f)
-                    )
-                },
-                startY = domeTopY,
-                endY = h
-            ),
-            radius = innerRadius,
-            center = innerCenter,
-            style = Stroke(width = (1.35f + rimAlphaBoost * 1.15f).dp.toPx())
-        )
-
-        // 4d. 穹顶边缘扫过的玻璃曲面高光流带
-        val domeArcTopLeft = Offset(innerCenter.x - innerRadius, innerCenter.y - innerRadius)
-        val domeArcSize = Size(innerRadius * 2f, innerRadius * 2f)
-        val sweepU = if (reduceMotion) 0.5f else (0.5f + 0.5f * sin(ambientPhase * 2.0 * PI).toFloat())
-        val sweepCenterDeg = 242f + sweepU * 56f
-        drawArc(
-            color = if (isDark) {
-                Color.White.copy(alpha = 0.30f + rimAlphaBoost * 0.36f)
-            } else {
-                d0.copy(alpha = 0.42f + rimAlphaBoost * 0.30f)
-            },
-            startAngle = sweepCenterDeg - 16f,
-            sweepAngle = 32f,
-            useCenter = false,
-            topLeft = domeArcTopLeft,
-            size = domeArcSize,
-            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round)
-        )
-
-        // 4e. 拖拽接近穹幕时的收缩捕获柔环
-        if (animatedMagnetic > 0.03f) {
-            val capR = innerRadius + 24.dp.toPx() * (1f - animatedMagnetic) + 3.dp.toPx()
-            drawArc(
-                color = d0.copy(alpha = animatedMagnetic * (if (isDark) 0.52f else 0.42f)),
-                startAngle = 224f,
-                sweepAngle = 92f,
-                useCenter = false,
-                topLeft = Offset(innerCenter.x - capR, innerCenter.y - capR),
-                size = Size(capR * 2f, capR * 2f),
-                style = Stroke(width = 1.4.dp.toPx(), cap = StrokeCap.Round)
-            )
-        }
-
-        // 5. 实时极光流体引流丝 + 4 颗流动微光水珠（颜色 100% 同步当前极光）
-        if (dragOrbLocalCenter != null && coreDomeLocalCenter != null && animatedMagnetic > 0.04f) {
-            val beamAlpha = (animatedMagnetic * 0.72f).coerceIn(0f, 0.72f)
-            val targetPt = Offset(coreDomeLocalCenter.x, domeTopY + 14.dp.toPx())
-            val mid = Offset(
-                x = (dragOrbLocalCenter.x + targetPt.x) * 0.5f + (targetPt.x - dragOrbLocalCenter.x) * 0.12f,
-                y = (dragOrbLocalCenter.y + targetPt.y) * 0.5f + 16.dp.toPx()
-            )
-            val tetherPath = Path().apply {
-                moveTo(dragOrbLocalCenter.x, dragOrbLocalCenter.y)
-                quadraticTo(mid.x, mid.y, targetPt.x, targetPt.y)
-            }
-            drawPath(
-                path = tetherPath,
-                brush = Brush.linearGradient(
-                    colorStops = arrayOf(
-                        0.00f to c0.copy(alpha = beamAlpha * 0.14f),
-                        0.50f to c1.copy(alpha = beamAlpha * 0.52f),
-                        1.00f to d0.copy(alpha = beamAlpha * 0.76f)
-                    ),
-                    start = dragOrbLocalCenter,
-                    end = targetPt
-                ),
-                style = Stroke(width = (1.4f + animatedMagnetic * 1.4f).dp.toPx(), cap = StrokeCap.Round)
-            )
-
-            if (!reduceMotion) {
-                val dropR = 5.5.dp.toPx()
-                for (i in 0..3) {
-                    val t = (ambientPhase * 2f + i * 0.25f) % 1f
-                    val mt = 1f - t
-                    val bx = mt * mt * dragOrbLocalCenter.x + 2f * mt * t * mid.x + t * t * targetPt.x
-                    val by = mt * mt * dragOrbLocalCenter.y + 2f * mt * t * mid.y + t * t * targetPt.y
-                    val a = sin(t * PI).toFloat().coerceIn(0f, 1f) * animatedMagnetic
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colorStops = arrayOf(
-                                0.00f to Color.White.copy(alpha = a * 0.88f),
-                                0.50f to c1.copy(alpha = a * 0.52f),
-                                1.00f to Color.Transparent
-                            ),
-                            center = Offset(bx, by),
-                            radius = dropR
-                        ),
-                        radius = dropR,
-                        center = Offset(bx, by)
-                    )
-                }
-            }
-        }
-
-        // 6. 旧主力弧线升位极光细光尾迹
-        if (ascendingStartLocal != null && ascendingEndLocal != null && ascendingProgress in 0.02f..0.98f && !reduceMotion) {
-            val dx = ascendingEndLocal.x - ascendingStartLocal.x
-            val dy = ascendingEndLocal.y - ascendingStartLocal.y
-            val bowSign = if (dx >= 0f) 1f else -1f
-            val arcBowPx = 28.dp.toPx()
-            val curT = ascendingProgress.coerceIn(0f, 1f)
-            val tailStartT = (curT - 0.36f).coerceAtLeast(0f)
-            val steps = 10
-            var prevPt: Offset? = null
-            for (s in 0..steps) {
-                val frac = s / steps.toFloat()
-                val st = tailStartT + (curT - tailStartT) * frac
-                val pt = Offset(
-                    x = ascendingStartLocal.x + dx * st + sin(st * PI).toFloat() * arcBowPx * bowSign,
-                    y = ascendingStartLocal.y + dy * st
-                )
-                prevPt?.let { p0 ->
-                    drawLine(
-                        color = c1.copy(alpha = frac * (1f - curT * 0.65f) * 0.48f),
-                        start = p0,
-                        end = pt,
-                        strokeWidth = (1.1f + frac * 1.8f).dp.toPx(),
-                        cap = StrokeCap.Round
-                    )
-                }
-                prevPt = pt
-            }
-        }
-
-        // 7. 主力切换落位双层错峰水面涟漪（与丝绒水波极光一脉相承）
-        if (impactRippleProgress in 0.001f..0.999f) {
-            // 第一道主涟漪
-            val w1 = (impactRippleProgress / 0.82f).coerceIn(0f, 1f)
-            if (w1 in 0.001f..0.999f) {
-                val a1 = ((1f - w1) * (1f - w1) * (if (isDark) 0.62f else 0.50f)).coerceIn(0f, 0.62f)
-                val r1 = innerRadius * (1.00f + w1 * 0.58f)
-                drawArc(
-                    color = d0.copy(alpha = a1),
-                    startAngle = 208f,
-                    sweepAngle = 124f,
-                    useCenter = false,
-                    topLeft = Offset(innerCenter.x - r1, innerCenter.y - r1),
-                    size = Size(r1 * 2f, r1 * 2f),
-                    style = Stroke(width = ((1f - w1) * 2.2f + 0.7f).dp.toPx(), cap = StrokeCap.Round)
-                )
-            }
-            // 第二道错峰余波涟漪
-            val w2 = ((impactRippleProgress - 0.16f) / 0.84f).coerceIn(0f, 1f)
-            if (w2 in 0.001f..0.999f) {
-                val a2 = ((1f - w2) * (1f - w2) * (if (isDark) 0.36f else 0.28f)).coerceIn(0f, 0.36f)
-                val r2 = innerRadius * (1.00f + w2 * 0.72f)
-                drawArc(
-                    color = d1.copy(alpha = a2),
-                    startAngle = 206f,
-                    sweepAngle = 128f,
-                    useCenter = false,
-                    topLeft = Offset(innerCenter.x - r2, innerCenter.y - r2),
-                    size = Size(r2 * 2f, r2 * 2f),
-                    style = Stroke(width = ((1f - w2) * 1.4f + 0.5f).dp.toPx(), cap = StrokeCap.Round)
-                )
-            }
-        }
-    }
-}
-
-/** 顶栏 CONCEPT D 透明液态玻璃圆形按钮（< / 测速 / ⋮，零重组同步极光棱边） */
-@Composable
-private fun HubGlassCircleButton(
+private fun S4GlassCircleButton(
     icon: ImageVector,
     contentDescription: String,
-    iconSize: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    isLoading: Boolean = false,
-    onClick: () -> Unit
+    isLoading: Boolean = false
 ) {
     val tokens = LocalTaskBrainTokens.current
-    val auroraPhaseState = LocalAuroraPhaseState.current
+    val isDark = tokens.isDark
     Box(
         modifier = modifier
-            .size(42.dp)
+            .size(36.dp)
             .clip(CircleShape)
+            .background(if (isDark) Color.White.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.72f))
+            .bounceClick(enabled = !isLoading, onClick = onClick)
             .drawBehind {
-                val r = size.minDimension / 2f
-                val grad = sampleAuroraIconGradient(auroraPhaseState.value, isDark = tokens.isDark)
-                val c0 = grad[0]
-                if (tokens.isDark) {
-                    drawCircle(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.03f))
-                        ),
-                        radius = r
-                    )
-                    drawCircle(
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.36f),
-                                c0.copy(alpha = if (isLoading) 0.70f else 0.38f),
-                                Color.White.copy(alpha = 0.12f)
-                            )
-                        ),
-                        radius = r - 0.6.dp.toPx(),
-                        style = Stroke(width = 1.dp.toPx())
-                    )
-                } else {
-                    drawCircle(
-                        brush = Brush.verticalGradient(
-                            colors = listOf(Color.White.copy(alpha = 0.78f), Color(0xFFF2F6FC).copy(alpha = 0.52f))
-                        ),
-                        radius = r
-                    )
-                    drawCircle(
-                        brush = Brush.linearGradient(
-                            colors = listOf(Color.White, c0.copy(alpha = if (isLoading) 0.60f else 0.28f))
-                        ),
-                        radius = r - 0.6.dp.toPx(),
-                        style = Stroke(width = 1.dp.toPx())
-                    )
-                }
-            }
-            .bounceClick(enabled = !isLoading, onClick = onClick),
+                drawCircle(
+                    color = if (isDark) Color.White.copy(alpha = 0.16f) else Color.Black.copy(alpha = 0.06f),
+                    radius = (size.minDimension - 1.dp.toPx()) / 2f,
+                    style = androidx.compose.ui.graphics.drawscope.Stroke(width = 0.8.dp.toPx())
+                )
+            },
         contentAlignment = Alignment.Center
     ) {
         if (isLoading) {
             CircularProgressIndicator(
-                modifier = Modifier.size(16.dp),
-                strokeWidth = 1.8.dp,
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 1.6.dp,
                 color = tokens.accentBlue
             )
         } else {
             Icon(
                 imageVector = icon,
                 contentDescription = contentDescription,
-                tint = tokens.textPrimary,
-                modifier = Modifier.size(iconSize)
+                tint = if (isDark) Color.White.copy(alpha = 0.88f) else tokens.textPrimary,
+                modifier = Modifier.size(17.dp)
             )
         }
     }
 }
 
-/** 轨道槽位备用球：静置态无重力微浮呼吸，起拖后原地化作虚线轨道残影，由根级浮层无裁剪飞行 */
+/** 方案 4 干净原版 Logo（不带圆底托、不缩小边距，按原稿精确尺寸直接展示官方 PNG） */
 @Composable
-private fun BackupSatelliteGlassOrb(
-    profile: SavedAiProfile,
-    rank: Int,
-    health: AiProfileHealthUi?,
-    isCheckingHealth: Boolean,
-    isHiddenInFlight: Boolean,
-    floatOffsetY: Float,
-    ambientAlpha: Float,
-    ambientScale: Float,
-    onDragStart: (restCenterInRoot: Offset) -> Unit,
-    onDragDelta: (Offset) -> Unit,
-    onDragEnd: (releaseVelocity: Offset) -> Unit,
-    onDragCancel: () -> Unit,
-    onTap: () -> Unit
+private fun S4OfficialLogo(
+    providerId: String,
+    logoSize: androidx.compose.ui.unit.Dp
 ) {
     val tokens = LocalTaskBrainTokens.current
-    var restCenterInRoot by remember { mutableStateOf(Offset.Zero) }
-    val latestOnTap by rememberUpdatedState(onTap)
-    val latestOnDragStart by rememberUpdatedState(onDragStart)
-    val latestOnDragDelta by rememberUpdatedState(onDragDelta)
-    val latestOnDragEnd by rememberUpdatedState(onDragEnd)
-    val latestOnDragCancel by rememberUpdatedState(onDragCancel)
+    val logoRes = remember(providerId, tokens.isDark) {
+        vendorOfficialLogoRes(providerId = providerId, isDark = tokens.isDark)
+    }
+    if (logoRes != null) {
+        Box(modifier = Modifier.size(logoSize), contentAlignment = Alignment.Center) {
+            Image(
+                painter = painterResource(id = logoRes),
+                contentDescription = AiProviderPreset.fromId(providerId).displayName,
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+    } else {
+        VendorEmblemBadge(providerId = providerId, size = logoSize, isCore = false)
+    }
+}
 
+@Composable
+private fun S4SheetDivider() {
+    val isDark = LocalTaskBrainTokens.current.isDark
     Box(
         modifier = Modifier
-            .size(144.dp)
-            .onGloballyPositioned { coords ->
-                restCenterInRoot = coords.boundsInRoot().center
-            }
-            .graphicsLayer {
-                translationY = floatOffsetY.dp.toPx()
-                scaleX = ambientScale
-                scaleY = ambientScale
-                alpha = ambientAlpha
-            }
-            // 不在这里做圆形裁切：球体下方的柔落影需要自然延伸到球外，球感才立得住
-            .pointerInput(profile.id) {
-                detectTapGestures(onTap = { latestOnTap() })
-            }
-            .pointerInput(profile.id) {
-                val velocityTracker = VelocityTracker()
-                detectDragGestures(
-                    onDragStart = {
-                        velocityTracker.resetTracking()
-                        latestOnDragStart(restCenterInRoot)
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        velocityTracker.addPosition(change.uptimeMillis, change.position)
-                        latestOnDragDelta(dragAmount)
-                    },
-                    onDragCancel = {
-                        velocityTracker.resetTracking()
-                        latestOnDragCancel()
-                    },
-                    onDragEnd = {
-                        val v = velocityTracker.calculateVelocity()
-                        velocityTracker.resetTracking()
-                        latestOnDragEnd(Offset(v.x, v.y))
-                    }
-                )
-            },
-        contentAlignment = Alignment.Center
-    ) {
-        if (isHiddenInFlight) {
-            // 原地柔光虚线轨道槽（告知用户球体从何处起飞、松手将回到此处）
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                val r = size.minDimension / 2f
-                drawCircle(
-                    color = (if (tokens.isDark) Color.White else tokens.accentBlue).copy(alpha = if (tokens.isDark) 0.05f else 0.06f),
-                    radius = r - 2.dp.toPx()
-                )
-                drawCircle(
-                    color = (if (tokens.isDark) Color.White else tokens.accentBlue).copy(alpha = if (tokens.isDark) 0.22f else 0.30f),
-                    radius = r - 2.dp.toPx(),
-                    style = Stroke(
-                        width = 1.dp.toPx(),
-                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 10f), 0f)
-                    )
-                )
-            }
-        } else {
-            SatelliteOrbVisualContent(
-                profile = profile,
-                rank = rank,
-                health = health,
-                isCheckingHealth = isCheckingHealth,
-                isBeingDragged = false,
-                isHoveringCapture = false,
-                auroraPhaseOffset = 0.04f - rank * 0.055f
-            )
-        }
-    }
+            .fillMaxWidth()
+            .height(0.7.dp)
+            .background(if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.05f))
+    )
 }
 
-/** 备用球纯视觉内容（V3 极光同源 CONCEPT D 透明液态玻璃球：透出背后真极光 + 相位同步菲涅尔棱边） */
+/** 方案 4 备用通道行 .srow：序号（切换顺位）+ 38dp Logo 方托 + 名称/型号 + 延迟 + 「设为」胶囊 */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
-private fun SatelliteOrbVisualContent(
-    profile: SavedAiProfile,
+private fun S4BackupRow(
     rank: Int,
+    profile: SavedAiProfile,
     health: AiProfileHealthUi?,
     isCheckingHealth: Boolean,
-    isBeingDragged: Boolean,
-    isHoveringCapture: Boolean,
-    auroraPhaseOffset: Float = 0f
+    onSetAsMain: () -> Unit,
+    onEdit: () -> Unit,
+    modifier: Modifier = Modifier,
+    isDraggedRow: Boolean = false,
+    dragOffsetYProvider: () -> Float = { 0f },
+    onMeasureRowHeight: (Int) -> Unit = {},
+    onHandleDragStart: () -> Unit = {},
+    onHandleDragDelta: (Float) -> Unit = {},
+    onHandleDragEnd: () -> Unit = {},
+    onHandleDragCancel: () -> Unit = {}
 ) {
     val tokens = LocalTaskBrainTokens.current
-    val auroraPhaseState = LocalAuroraPhaseState.current
-    val preset = remember(profile.providerId) { AiProviderPreset.fromId(profile.providerId) }
-    val orbTitle = remember(profile.name, preset) {
+    val isDark = tokens.isDark
+    val orbTitle = remember(profile.name, profile.providerId) {
         val clean = profile.name.substringBefore(" ·").trim()
         val compact = if (clean.length > 7 && clean.contains(' ')) clean.substringBefore(' ').trim() else clean
-        compact.ifEmpty { shortPresetTitle(preset) }
+        compact.ifEmpty { shortPresetTitle(AiProviderPreset.fromId(profile.providerId)) }
     }
     val modelShort = remember(profile.model) {
         profile.model.substringAfterLast('/').ifBlank { "未设模型" }
     }
 
-    // 外层同样不裁切圆形：让球外柔落影自然晕开（所有球内绘制均收在球半径内或 clipPath 内）
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.Center
+    S4SheetDivider()
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .zIndex(if (isDraggedRow) 2f else 0f)
+            .graphicsLayer { translationY = if (isDraggedRow) dragOffsetYProvider() else 0f }
+            .onSizeChanged { sz -> if (!isDraggedRow) onMeasureRowHeight(sz.height) }
+            .background(
+                if (isDraggedRow) {
+                    if (isDark) Color(0xFF17263F).copy(alpha = 0.97f) else Color(0xFFF0F6FF)
+                } else Color.Transparent
+            )
+            .combinedClickable(
+                onClick = onSetAsMain,
+                onLongClick = onEdit
+            )
+            .padding(start = 18.dp, end = 12.dp, top = 14.dp, bottom = 14.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // 薄胎折光玻璃球（C 的全透净光 × A 的折射极光）：零灰黑闷底、零霓虹亮弧线、零卡通白点
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val cx = size.width * 0.5f
-            val cy = size.height * 0.485f
-            val r = size.minDimension * 0.47f
-            val sphereCenter = Offset(cx, cy)
-            val isDark = tokens.isDark
-            val grad = sampleAuroraIconGradient(auroraPhaseState.value + auroraPhaseOffset, isDark = isDark)
-            val c0 = grad[0]
-            val c1 = grad[1]
-            val c2 = grad[2]
-            val isUnhealthy = health != null && !health.ok
-            val boost = if (isHoveringCapture) 0.18f else if (isBeingDragged) 0.10f else 0f
+        Text(
+            text = "$rank",
+            style = MaterialTheme.typography.labelSmall.copy(
+                fontSize = 11.sp,
+                fontFeatureSettings = "tnum"
+            ),
+            fontWeight = FontWeight.SemiBold,
+            color = if (isDark) Color.White.copy(alpha = 0.42f) else tokens.textMuted,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.width(14.dp)
+        )
 
-            // 1. 球外柔落影（横向拉伸径向渐变形成真实椭圆柔影，避免椭圆裁切径向渐变产生上下硬边）
-            val shadowCenter = Offset(cx + r * 0.06f, cy + r + 2.dp.toPx())
-            val shadowRy = 11.dp.toPx()
-            val shadowScaleX = (r * 0.86f) / shadowRy
-            val shadowAlpha = (if (isDark) 0.34f else 0.14f) + if (isBeingDragged) 0.10f else 0f
-            scale(scaleX = shadowScaleX, scaleY = 1f, pivot = shadowCenter) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.00f to Color(0xFF02060E).copy(alpha = shadowAlpha),
-                            0.55f to Color(0xFF02060E).copy(alpha = shadowAlpha * 0.45f),
-                            1.00f to Color.Transparent
-                        ),
-                        center = shadowCenter,
-                        radius = shadowRy
-                    ),
-                    radius = shadowRy,
-                    center = shadowCenter
-                )
+        Surface(
+            shape = RoundedCornerShape(11.dp),
+            color = if (isDark) Color.White.copy(alpha = 0.08f) else Color.White.copy(alpha = 0.92f),
+            border = BorderStroke(0.8.dp, if (isDark) Color.White.copy(alpha = 0.10f) else Color.Black.copy(alpha = 0.05f)),
+            tonalElevation = 0.dp,
+            modifier = Modifier.size(38.dp)
+        ) {
+            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                S4OfficialLogo(providerId = profile.providerId, logoSize = 25.dp)
             }
-
-            val spherePath = Path().apply {
-                addOval(Rect(center = sphereCenter, radius = r))
-            }
-
-            // 2. 球体光学层（严格裁切在球内）
-            clipPath(spherePath) {
-                // 极轻玻璃纱底（C 的全透净光，不灌黑灰）
-                drawCircle(
-                    color = Color.White.copy(alpha = if (isDark) 0.045f else 0.34f),
-                    radius = r,
-                    center = sphereCenter
-                )
-                // 折射弯曲的极光色雾（A 的折光，减淡以保留文字净光区）
-                drawCircle(
-                    brush = Brush.linearGradient(
-                        colorStops = arrayOf(
-                            0.00f to c0.copy(alpha = if (isDark) 0.17f else 0.14f),
-                            0.50f to c1.copy(alpha = if (isDark) 0.07f else 0.06f),
-                            1.00f to c2.copy(alpha = if (isDark) 0.19f else 0.15f)
-                        ),
-                        start = Offset(cx - r * 0.8f, cy - r * 0.9f),
-                        end = Offset(cx + r * 0.8f, cy + r * 0.9f)
-                    ),
-                    radius = r,
-                    center = sphereCenter
-                )
-                // 底部极光回弹色雾（柔和色雾，无霓虹弧线）
-                val bounceCenter = Offset(cx + r * 0.06f, cy + r * 0.88f)
-                scale(scaleX = 1.9f, scaleY = 1f, pivot = bounceCenter) {
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(c1.copy(alpha = if (isDark) 0.20f else 0.15f), Color.Transparent),
-                            center = bounceCenter,
-                            radius = r * 0.30f
-                        ),
-                        radius = r * 0.30f,
-                        center = bounceCenter
-                    )
-                }
-                // 薄胎玻璃壁亮折射环（只在外圈 12%，明亮而非黑环）
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.00f to Color.Transparent,
-                            0.88f to Color.Transparent,
-                            0.95f to c0.copy(alpha = 0.10f),
-                            0.99f to Color.White.copy(alpha = if (isDark) 0.18f else 0.28f),
-                            1.00f to Color.White.copy(alpha = 0.08f)
-                        ),
-                        center = sphereCenter,
-                        radius = r
-                    ),
-                    radius = r,
-                    center = sphereCenter
-                )
-                // 顶部大柔雾天光（球面鼓起的核心，柔无硬边）
-                val skyCenter = Offset(cx - r * 0.22f, cy - r * 1.06f)
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colorStops = arrayOf(
-                            0.00f to Color.White.copy(alpha = (if (isDark) 0.28f else 0.52f) + boost * 0.4f),
-                            0.50f to Color.White.copy(alpha = if (isDark) 0.10f else 0.20f),
-                            1.00f to Color.Transparent
-                        ),
-                        center = skyCenter,
-                        radius = r * 1.12f
-                    ),
-                    radius = r,
-                    center = sphereCenter
-                )
-                // 10 点钟方向仅 36° 的短弯月镀膜细弧（三层柔化叠加模拟光学柔边，无硬白点/白椭圆）
-                val arcR = r - 4.4.dp.toPx()
-                val arcTopLeft = Offset(cx - arcR, cy - arcR)
-                val arcSize = Size(arcR * 2f, arcR * 2f)
-                val arcCoreAlpha = if (isDark) 0.48f else 0.68f
-                drawArc(
-                    color = Color.White.copy(alpha = 0.06f),
-                    startAngle = 210f,
-                    sweepAngle = 36f,
-                    useCenter = false,
-                    topLeft = arcTopLeft,
-                    size = arcSize,
-                    style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round)
-                )
-                drawArc(
-                    color = Color.White.copy(alpha = 0.13f),
-                    startAngle = 210f,
-                    sweepAngle = 36f,
-                    useCenter = false,
-                    topLeft = arcTopLeft,
-                    size = arcSize,
-                    style = Stroke(width = 4.5.dp.toPx(), cap = StrokeCap.Round)
-                )
-                drawArc(
-                    color = Color.White.copy(alpha = arcCoreAlpha + boost),
-                    startAngle = 210f,
-                    sweepAngle = 36f,
-                    useCenter = false,
-                    topLeft = arcTopLeft,
-                    size = arcSize,
-                    style = Stroke(width = 1.6.dp.toPx(), cap = StrokeCap.Round)
-                )
-            }
-
-            // 3. 发丝双棱线（外主棱折射极光相位 + 内壁细折射线）
-            val rimBrush = if (isUnhealthy) {
-                Brush.linearGradient(
-                    listOf(
-                        Color.White.copy(alpha = 0.62f),
-                        tokens.semanticUrgent.copy(alpha = 0.66f),
-                        tokens.semanticUrgent.copy(alpha = 0.34f)
-                    ),
-                    start = Offset(cx - r, cy - r),
-                    end = Offset(cx + r, cy + r)
-                )
-            } else {
-                Brush.linearGradient(
-                    colorStops = arrayOf(
-                        0.00f to Color.White.copy(alpha = (0.62f + boost).coerceAtMost(0.90f)),
-                        0.38f to c0.copy(alpha = (0.42f + boost).coerceAtMost(0.75f)),
-                        0.76f to c2.copy(alpha = (0.34f + boost).coerceAtMost(0.68f)),
-                        1.00f to Color.White.copy(alpha = 0.28f)
-                    ),
-                    start = Offset(cx - r, cy - r),
-                    end = Offset(cx + r, cy + r)
-                )
-            }
-            drawCircle(
-                brush = rimBrush,
-                radius = r - 0.7.dp.toPx(),
-                center = sphereCenter,
-                style = Stroke(width = (if (isHoveringCapture) 1.6.dp else 1.2.dp).toPx())
-            )
-            drawCircle(
-                color = Color.White.copy(alpha = if (isDark) 0.13f else 0.32f),
-                radius = r - 2.7.dp.toPx(),
-                center = sphereCenter,
-                style = Stroke(width = 0.65.dp.toPx())
-            )
         }
 
-        // 球内排版收在净光区（左右各留 13dp），型号完整不压折射环与底部回弹雾
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 13.dp, vertical = 16.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
-            VendorEmblemBadge(
-                providerId = profile.providerId,
-                size = 40.dp,
-                isCore = false,
-                highlightCapture = isHoveringCapture
-            )
-            Spacer(modifier = Modifier.height(8.dp))
+        Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = orbTitle,
                 style = MaterialTheme.typography.labelLarge.copy(
                     fontSize = 14.5.sp,
                     lineHeight = 19.sp,
-                    letterSpacing = 0.2.sp
+                    letterSpacing = 0.1.sp
                 ),
-                fontWeight = FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold,
                 color = tokens.textPrimary,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center
+                overflow = TextOverflow.Ellipsis
             )
-            Spacer(modifier = Modifier.height(3.dp))
-            OrbFitText(
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
                 text = modelShort,
-                maxSp = 10.5f,
-                minSp = 9f,
-                color = tokens.textSecondary.copy(alpha = 0.92f),
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    lineHeight = 14.sp
+                ),
                 fontWeight = FontWeight.Normal,
-                modifier = Modifier.fillMaxWidth()
-            )
-            OrbBalanceLine(
-                health = health,
-                isChecking = isCheckingHealth
+                color = if (isDark) Color(0xFFE2EEFF).copy(alpha = 0.62f) else tokens.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
-    }
-}
 
-/** 虚线玻璃「+ 添加备用」卫星球 */
-@Composable
-private fun AddBackupGlassOrb(onClick: () -> Unit) {
-    val tokens = LocalTaskBrainTokens.current
-    Box(
-        modifier = Modifier
-            .size(144.dp)
-            .clip(CircleShape)
-            .bounceClick(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val r = size.minDimension / 2f
-            drawCircle(
-                color = if (tokens.isDark) Color.White.copy(alpha = 0.055f) else Color.White.copy(alpha = 0.56f),
-                radius = r
-            )
-            drawCircle(
-                color = (if (tokens.isDark) Color.White else tokens.accentBlue).copy(alpha = if (tokens.isDark) 0.24f else 0.35f),
-                radius = r - 1.dp.toPx(),
-                style = Stroke(
-                    width = 1.1.dp.toPx(),
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
-                )
-            )
-        }
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.padding(14.dp)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier
-                    .size(36.dp)
-                    .clip(CircleShape)
-                    .background(tokens.accentBlue.copy(alpha = if (tokens.isDark) 0.20f else 0.12f)),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Add,
-                    contentDescription = "添加备用方案",
-                    tint = tokens.accentBlue,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-            Text(
-                text = "添加备用",
-                style = MaterialTheme.typography.labelLarge.copy(fontSize = 13.sp),
-                fontWeight = FontWeight.SemiBold,
-                color = tokens.textPrimary
-            )
-            Text(
-                text = "崩溃自动兜底",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = tokens.textMuted
-            )
-        }
-    }
-}
-
-/** 单行等比自适应文字：用 TextMeasurer 按实测可用宽度一次算出最佳字号，零反馈抖动且长型号不溢出球体棱线 */
-@Composable
-private fun OrbFitText(
-    text: String,
-    maxSp: Float,
-    minSp: Float,
-    color: Color,
-    fontWeight: FontWeight,
-    modifier: Modifier = Modifier
-) {
-    val textMeasurer = rememberTextMeasurer()
-    BoxWithConstraints(
-        modifier = modifier.fillMaxWidth(),
-        contentAlignment = Alignment.Center
-    ) {
-        val availablePx = constraints.maxWidth
-        val fittedSp = remember(text, availablePx, maxSp, minSp, fontWeight, textMeasurer) {
-            if (availablePx <= 0) maxSp else {
-                var candidate = maxSp
-                while (candidate > minSp) {
-                    val layout = textMeasurer.measure(
-                        text = AnnotatedString(text),
-                        style = TextStyle(
-                            fontSize = candidate.sp,
-                            fontWeight = fontWeight,
-                            letterSpacing = (-0.15).sp
-                        ),
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    if (layout.size.width <= availablePx.toFloat()) break
-                    candidate = (candidate - 0.25f).coerceAtLeast(minSp)
-                }
-                candidate
-            }
-        }
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelSmall.copy(
-                fontSize = fittedSp.sp,
-                lineHeight = 14.sp,
-                letterSpacing = (-0.15).sp
-            ),
-            fontWeight = fontWeight,
-            color = color,
-            maxLines = 1,
-            softWrap = false,
-            overflow = TextOverflow.Ellipsis,
-            textAlign = TextAlign.Center
-        )
-    }
-}
-
-/** 备用球底部余额行：有余额才显示「余额 xx.xx」，无余额数据时整行不渲染（不占位） */
-@Composable
-private fun OrbBalanceLine(
-    health: AiProfileHealthUi?,
-    isChecking: Boolean
-) {
-    val tokens = LocalTaskBrainTokens.current
-    val text = when {
-        isChecking -> "测速中…"
-        health?.balance != null -> "余额 ${"%.2f".format(Locale.US, health.balance)}"
-        else -> null
-    } ?: return
-    Spacer(modifier = Modifier.height(3.dp))
-    Text(
-        text = text,
-        style = MaterialTheme.typography.labelSmall.copy(
-            fontSize = 10.sp,
-            lineHeight = 13.sp,
-            letterSpacing = 0.1.sp,
-            fontFeatureSettings = "tnum"
-        ),
-        fontWeight = FontWeight.Medium,
-        color = if (isChecking) tokens.accentBlue else tokens.textSecondary,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        textAlign = TextAlign.Center
-    )
-}
-
-/** 对应参考图球底电量图标的迷你健康信号胶囊（已不再用于备用球） */
-@Suppress("unused")
-@Composable
-private fun OrbHealthBatteryPill(
-    rank: Int,
-    health: AiProfileHealthUi?,
-    isChecking: Boolean
-) {
-    val tokens = LocalTaskBrainTokens.current
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
-    ) {
-        if (isChecking) {
-            CircularProgressIndicator(
-                modifier = Modifier.size(10.dp),
-                strokeWidth = 1.5.dp,
-                color = tokens.accentBlue
-            )
-            Text(
-                text = "测速",
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                color = tokens.accentBlue
-            )
-        } else {
-            val fillRatio = when {
-                health == null -> 0f
-                !health.ok -> 0.22f
-                health.latencyMs <= 1500L -> 1f
-                health.latencyMs <= 3500L -> 0.72f
-                else -> 0.45f
-            }
-            val fillColor = when {
-                health == null -> tokens.textMuted.copy(alpha = 0.45f)
-                !health.ok -> tokens.semanticUrgent
-                health.latencyMs <= 3500L -> tokens.semanticGreen
-                else -> tokens.semanticWarning
-            }
-            // 迷你电量槽造型
-            Canvas(modifier = Modifier.size(width = 20.dp, height = 10.dp)) {
-                val bodyW = size.width - 2.5.dp.toPx()
-                val bodyH = size.height
-                val strokePx = 1.dp.toPx()
-                val radius = 2.6.dp.toPx()
-                drawRoundRect(
-                    color = (if (tokens.isDark) Color.White else Color.Black).copy(alpha = 0.42f),
-                    topLeft = Offset(0f, 0f),
-                    size = Size(bodyW, bodyH),
-                    cornerRadius = CornerRadius(radius, radius),
-                    style = Stroke(width = strokePx)
-                )
-                // 右侧电池正极小凸起
-                drawRoundRect(
-                    color = (if (tokens.isDark) Color.White else Color.Black).copy(alpha = 0.42f),
-                    topLeft = Offset(bodyW + 0.8.dp.toPx(), bodyH * 0.28f),
-                    size = Size(1.7.dp.toPx(), bodyH * 0.44f),
-                    cornerRadius = CornerRadius(1.dp.toPx(), 1.dp.toPx())
-                )
-                if (fillRatio > 0f) {
-                    val pad = 2.dp.toPx()
-                    val innerW = (bodyW - pad * 2f).coerceAtLeast(2f) * fillRatio
-                    drawRoundRect(
-                        color = fillColor,
-                        topLeft = Offset(pad, pad),
-                        size = Size(innerW, (bodyH - pad * 2f).coerceAtLeast(2f)),
-                        cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
-                    )
-                }
-            }
-            val label = when {
-                health == null -> "备$rank"
+            val latText = when {
+                isCheckingHealth -> "测速中"
+                health == null -> "未测"
                 !health.ok -> "异常"
                 health.latencyMs < 1000L -> "${health.latencyMs}ms"
                 else -> "${"%.1f".format(Locale.US, health.latencyMs / 1000.0)}s"
             }
             Text(
-                text = label,
-                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontFeatureSettings = "tnum"),
-                fontWeight = if (health != null) FontWeight.SemiBold else FontWeight.Medium,
+                text = latText,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontSize = 11.sp,
+                    fontFeatureSettings = "tnum"
+                ),
+                fontWeight = FontWeight.Medium,
                 color = when {
-                    health == null -> tokens.textMuted
-                    health.ok -> tokens.textPrimary.copy(alpha = 0.88f)
-                    else -> tokens.semanticUrgent
-                }
+                    isCheckingHealth -> tokens.accentBlue
+                    health == null -> if (isDark) Color.White.copy(alpha = 0.45f) else tokens.textMuted
+                    !health.ok -> tokens.semanticUrgent
+                    else -> if (isDark) Color(0xFFA7F3D0) else Color(0xFF059669)
+                },
+                maxLines = 1
             )
-        }
-    }
-}
 
-/** 底部中央「主力 AI」核心穹顶（复刻参考图底部 Magic7 RSR [本机]，含切换吸收回弹与平滑过渡） */
-@Composable
-private fun MainCoreDomeHub(
-    settings: SettingsState,
-    activeProfile: SavedAiProfile?,
-    health: AiProfileHealthUi?,
-    isCheckingHealth: Boolean,
-    magneticProgress: Float,
-    isHoveringCapture: Boolean,
-    impactTrigger: Int,
-    onBoundsMeasured: (Rect) -> Unit,
-    onClick: () -> Unit
-) {
-    val tokens = LocalTaskBrainTokens.current
-    val auroraPhaseState = LocalAuroraPhaseState.current
-    val auroraInteractionBoost = LocalAuroraInteractionBoost.current
-    val reduceMotion = rememberReduceMotion()
-    val hasKey = settings.apiKey.isNotBlank()
-    val preset = settings.providerPreset
-    val mainTitle = remember(activeProfile?.name, preset, hasKey) {
-        if (!hasKey) "未配置 AI"
-        else activeProfile?.name?.substringBefore(" ·")?.trim()?.ifEmpty { shortPresetTitle(preset) }
-            ?: shortPresetTitle(preset)
-    }
-    val modelShort = settings.model.substringAfterLast('/').ifBlank { "点击配置" }
-    val statusLine = remember(hasKey, modelShort, health, isCheckingHealth, settings.lastKnownBalance, settings.lastKnownBalanceCurrency) {
-        when {
-            !hasKey -> "点此填入 API Key，立即解锁智能拆解"
-            isCheckingHealth -> "$modelShort · 正在体检…"
-            health != null && !health.ok -> "$modelShort · 连接异常，点此排查"
-            health != null -> {
-                val lat = if (health.latencyMs < 1000L) "${health.latencyMs}ms"
-                else "${"%.1f".format(Locale.US, health.latencyMs / 1000.0)}s"
-                val bal = settings.lastKnownBalance?.let { " · 余额 ${"%.2f".format(Locale.US, it)}" } ?: ""
-                "$modelShort · $lat$bal"
-            }
-            else -> {
-                val bal = settings.lastKnownBalance?.let { " · 余额 ${"%.2f".format(Locale.US, it)}" } ?: ""
-                "$modelShort$bal"
-            }
-        }
-    }
-    val coreScale by animateFloatAsState(
-        targetValue = 1f + magneticProgress * 0.08f,
-        animationSpec = if (reduceMotion) tween(0) else spring(dampingRatio = 0.78f, stiffness = 440f),
-        label = "mainCoreScale"
-    )
-    val impactPulse = remember { Animatable(1f) }
-    LaunchedEffect(impactTrigger) {
-        if (impactTrigger > 0 && !reduceMotion) {
-            impactPulse.snapTo(0.92f)
-            impactPulse.animateTo(1f, spring(dampingRatio = 0.66f, stiffness = 460f))
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .onGloballyPositioned { coords -> onBoundsMeasured(coords.boundsInRoot()) }
-            .bounceClick(onClick = onClick)
-            .navigationBarsPadding()
-            .padding(top = 26.dp, bottom = 30.dp, start = 24.dp, end = 24.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-    ) {
-        // 核心发光图标与标题统一交叉淡入微升（主力切换零硬切）
-        AnimatedContent(
-            targetState = Triple(settings.providerId, mainTitle, hasKey),
-            transitionSpec = {
-                if (reduceMotion) {
-                    fadeIn(tween(100)) togetherWith fadeOut(tween(80))
-                } else {
-                    (fadeIn(tween(180, easing = TaskBrainMotion.EaseOut)) +
-                        slideInVertically(tween(200, easing = TaskBrainMotion.EaseOut)) { it / 6 }) togetherWith
-                        (fadeOut(tween(100, easing = TaskBrainMotion.EaseOut)) +
-                            slideOutVertically(tween(120, easing = TaskBrainMotion.EaseOut)) { -it / 8 })
-                }
-            },
-            label = "mainCoreSwap"
-        ) { (pid, titleText, keyReady) ->
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+            Surface(
+                modifier = Modifier.bounceClick(onClick = onSetAsMain),
+                shape = RoundedCornerShape(999.dp),
+                color = if (isDark) Color.White.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.95f),
+                border = BorderStroke(0.8.dp, if (isDark) Color.White.copy(alpha = 0.14f) else tokens.rimBorderStrong),
+                tonalElevation = 0.dp
             ) {
-                Box(
-                    modifier = Modifier.graphicsLayer {
-                        val s = coreScale * impactPulse.value
-                        scaleX = s
-                        scaleY = s
-                    },
-                    contentAlignment = Alignment.Center
-                ) {
-                    VendorEmblemBadge(
-                        providerId = pid,
-                        size = 56.dp,
-                        isCore = true,
-                        highlightCapture = isHoveringCapture
-                    )
-                }
+                Text(
+                    text = "设为",
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                    fontWeight = FontWeight.Medium,
+                    color = if (isDark) Color.White.copy(alpha = 0.88f) else tokens.textPrimary,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
+                    maxLines = 1
+                )
+            }
 
-                // 主标题 + 清透细边玻璃「主力」徽标（极光小圆点代替整块实心紫色块，去廉价 AI 标签感）
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(9.dp)
-                ) {
-                    Text(
-                        text = titleText,
-                        style = MaterialTheme.typography.titleLarge.copy(fontSize = 21.sp, letterSpacing = (-0.2).sp),
-                        fontWeight = FontWeight.SemiBold,
-                        color = tokens.textPrimary,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Row(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(999.dp))
-                            .background(
-                                if (tokens.isDark) Color.White.copy(alpha = 0.09f) else Color.White.copy(alpha = 0.62f)
-                            )
-                            .drawBehind {
-                                // 仅绘制 0.7dp 极细菲涅尔玻璃边（极光相位只在 draw 阶段读取，零重组）
-                                val accent = if (keyReady) {
-                                    sampleAuroraHuePalette(auroraPhaseState.value - 0.125f, isDark = tokens.isDark).first
-                                } else {
-                                    tokens.semanticWarning
-                                }
-                                drawRoundRect(
-                                    brush = Brush.linearGradient(
-                                        listOf(
-                                            Color.White.copy(alpha = if (tokens.isDark) 0.32f else 0.9f),
-                                            accent.copy(alpha = 0.32f)
-                                        )
-                                    ),
-                                    cornerRadius = CornerRadius(size.height / 2f, size.height / 2f),
-                                    style = Stroke(width = 0.7.dp.toPx())
-                                )
-                            }
-                            .padding(horizontal = 9.dp, vertical = 3.5.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(4.5.dp)
-                                .drawBehind {
-                                    val dotColor = if (keyReady) {
-                                        sampleAuroraHuePalette(auroraPhaseState.value - 0.125f, isDark = tokens.isDark).first
-                                    } else {
-                                        tokens.semanticWarning
-                                    }
-                                    drawCircle(color = dotColor)
-                                }
+            // 手动排序拖拽手柄：独立吞下手势，不影响整行点击换主力与长按编辑，也不与纵向滚屏抢手势
+            Box(
+                modifier = Modifier
+                    .size(width = 26.dp, height = 32.dp)
+                    .pointerInput(profile.id) {
+                        detectDragGestures(
+                            onDragStart = { onHandleDragStart() },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                onHandleDragDelta(dragAmount.y)
+                            },
+                            onDragEnd = { onHandleDragEnd() },
+                            onDragCancel = { onHandleDragCancel() }
                         )
-                        Text(
-                            text = if (keyReady) "主力" else "待配置",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.5.sp, letterSpacing = 0.3.sp),
-                            fontWeight = FontWeight.Medium,
-                            color = tokens.textPrimary,
-                            maxLines = 1
-                        )
+                    },
+                contentAlignment = Alignment.Center
+            ) {
+                val gripColor = if (isDraggedRow) tokens.accentBlue
+                else if (isDark) Color.White.copy(alpha = 0.34f) else Color.Black.copy(alpha = 0.28f)
+                Canvas(modifier = Modifier.size(width = 12.dp, height = 18.dp)) {
+                    val r = 1.4.dp.toPx()
+                    val xs = listOf(size.width * 0.24f, size.width * 0.76f)
+                    val ys = listOf(size.height * 0.2f, size.height * 0.5f, size.height * 0.8f)
+                    for (y in ys) {
+                        for (x in xs) {
+                            drawCircle(color = gripColor, radius = r, center = Offset(x, y))
+                        }
                     }
                 }
             }
-        }
-
-        // 次行极简状态（模型 · 延迟 · 余额）
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            if (health != null) {
-                Box(
-                    modifier = Modifier
-                        .size(6.dp)
-                        .clip(CircleShape)
-                        .background(if (health.ok) tokens.semanticGreen else tokens.semanticUrgent)
-                )
-            }
-            Text(
-                text = statusLine,
-                style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
-                color = when {
-                    !hasKey -> tokens.semanticWarning
-                    health != null && !health.ok -> tokens.semanticUrgent
-                    else -> tokens.textSecondary
-                },
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }
@@ -3817,7 +2635,7 @@ private fun AiProfileEditorSheetContent(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Text(
-                                text = "容灾顺位（第 ${curIdx + 1}/${settings.savedAiProfiles.size} 位）",
+                                text = "切换顺序（第 ${curIdx + 1}/${settings.savedAiProfiles.size} 位）",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = tokens.textSecondary
                             )
