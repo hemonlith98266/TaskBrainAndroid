@@ -1178,11 +1178,15 @@ private fun TranslucentKeycapScore(
     isTempFocus: Boolean,
     onDoubleTap: (() -> Unit)?,
     modifier: Modifier = Modifier,
-    compact: Boolean = false
+    compact: Boolean = false,
+    // 焦点聚光卡恒为深色玻璃底，即便在浅色主题下键帽也应沿用深色卡配色（避免在白键帽底下垫浅色晕）
+    onDarkCard: Boolean = false
 ) {
     val tokens = LocalTaskBrainTokens.current
     val view = LocalView.current
     val isDark = tokens.isDark
+    // 键帽底色按「所在卡面」取色：列表行跟随主题（浅色卡用冰瓷白浅色版），深色卡 / 焦点聚光卡用原稿配色
+    val lightKeycap = !isDark && !onDarkCard
 
     var isArmed by remember { mutableStateOf(false) }
     LaunchedEffect(isArmed) {
@@ -1253,14 +1257,18 @@ private fun TranslucentKeycapScore(
             val r = cornerDp.toPx()
 
             // 1. 柔和椭圆落影（径向渐变圆横向拉伸，零硬边零模糊伪影）
+            //    - 深色卡：46dp 宽落影（与预览稿一致），暗底上几乎不可见、只作接地
+            //    - 浅色卡：加大并压低不透明度，成为贴地柔影，白卡上不再出现一坨深色污点
             val shadowCenter = Offset(size.width / 2f, topMarginDp.toPx() + skirtRestDp.toPx() + faceH + 0.75.dp.toPx())
-            val shadowRy = 3.dp.toPx()
-            scale(scaleX = 46f / 12f, scaleY = 1f, pivot = shadowCenter) {
+            val shadowRy = (if (lightKeycap) 3.6.dp else 3.dp).toPx()
+            val shadowRx = (if (lightKeycap) 23.5.dp else 23.dp).toPx()
+            val shadowPeak = if (lightKeycap) 0.16f else 0.30f
+            scale(scaleX = shadowRx / shadowRy, scaleY = 1f, pivot = shadowCenter) {
                 drawCircle(
                     brush = Brush.radialGradient(
                         colorStops = arrayOf(
-                            0.00f to Color.Black.copy(alpha = 0.30f),
-                            0.55f to Color.Black.copy(alpha = 0.135f),
+                            0.00f to Color.Black.copy(alpha = shadowPeak),
+                            0.55f to Color.Black.copy(alpha = shadowPeak * 0.45f),
                             1.00f to Color.Transparent
                         ),
                         center = shadowCenter,
@@ -1269,6 +1277,31 @@ private fun TranslucentKeycapScore(
                     radius = shadowRy,
                     center = shadowCenter
                 )
+            }
+
+            // 1b. 浅色白卡上的冷调环境微晕：用径向渐变“柔光垫”把冰瓷白键帽从白卡上托出来，
+            //     补足白底上缺失的轮廓与接地感（深色卡 / 焦点深色聚光卡不需要）
+            if (lightKeycap) {
+                val haloCenter = Offset(size.width / 2f, topMarginDp.toPx() + faceH / 2f + 1.2.dp.toPx())
+                val haloRy = 29.dp.toPx()
+                val haloRx = 33.dp.toPx()
+                val haloColor = Color(0xFF1E3A5F)
+                scale(scaleX = haloRx / haloRy, scaleY = 1f, pivot = haloCenter) {
+                    drawCircle(
+                        brush = Brush.radialGradient(
+                            colorStops = arrayOf(
+                                0.00f to haloColor.copy(alpha = 0.11f),
+                                0.55f to haloColor.copy(alpha = 0.086f),
+                                0.85f to haloColor.copy(alpha = 0.028f),
+                                1.00f to Color.Transparent
+                            ),
+                            center = haloCenter,
+                            radius = haloRy
+                        ),
+                        radius = haloRy,
+                        center = haloCenter
+                    )
+                }
             }
 
             // 配色（常态瓷白 PBT / 单击预备温润奶黄瓷 / 双击锁定薄荷青瓷釉）
@@ -1287,7 +1320,13 @@ private fun TranslucentKeycapScore(
                 f0 = Color(0xFFFFFAEB); f1 = Color(0xFFFDEBB6); f2 = Color(0xFFF9DA8C)
                 sk0 = Color(0xFFD4B871); sk1 = Color(0xFFEBD08C); sk2 = Color(0xFFF9E7B0)
                 bevAlpha = 0.88f
+            } else if (lightKeycap) {
+                // 浅色白卡上的冰瓷白：顶面更冷更亮，侧壁改浅雾蓝灰，避免深灰金属托在白卡上显脏
+                f0 = Color(0xFFFFFFFF); f1 = Color(0xFFEEF4FB); f2 = Color(0xFFD3E1F2)
+                sk0 = Color(0xFFA9BDD6); sk1 = Color(0xFFC3D3E6); sk2 = Color(0xFFE2EBF5)
+                bevAlpha = 0.95f
             } else {
+                // 深色卡 / 焦点深色聚光卡上的瓷白 PBT（原稿配色）
                 f0 = Color(0xFFFCFDFE); f1 = Color(0xFFF2F5FA); f2 = Color(0xFFE3E9F2)
                 sk0 = Color(0xFF9BA8BC); sk1 = Color(0xFFB6C2D3); sk2 = Color(0xFFD4DCE8)
                 bevAlpha = 0.90f
@@ -1322,7 +1361,7 @@ private fun TranslucentKeycapScore(
                         0.00f to Color.White.copy(alpha = 0.42f),
                         0.35f to Color.Transparent,
                         0.80f to Color.Transparent,
-                        1.00f to Color.Black.copy(alpha = 0.035f)
+                        1.00f to if (lightKeycap) Color(0xFF64748B).copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.035f)
                     ),
                     startY = faceTopY,
                     endY = faceTopY + faceH
@@ -2363,6 +2402,7 @@ fun MetallicSpotlightTaskCard(
                     status = task.status,
                     isTempFocus = isTempFocusMode,
                     compact = true,
+                    onDarkCard = true,
                     onDoubleTap = {
                         if (isTempFocusMode) onClearTempFocus() else onActivateTempFocus()
                     }
